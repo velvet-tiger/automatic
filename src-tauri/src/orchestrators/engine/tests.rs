@@ -162,6 +162,69 @@ fn a_review_the_user_paused_is_still_pending_and_asks_nothing_of_the_user() {
     assert!(engine.work.read(AUTHOR).unwrap().pending_review.is_none(), "the verdict counts after the restart");
 }
 
+/// Set what the review worker of a [`review_fixture`] is doing.
+fn set_reviewer(f: &Fixture, activity: SessionActivity, background_tasks: usize) {
+    let mut workers = f.control.workers.lock().unwrap();
+    let reviewer = workers.iter_mut().find(|w| w.id == REVIEWER).unwrap();
+    reviewer.activity = Some(activity);
+    reviewer.background_tasks = background_tasks;
+}
+
+#[test]
+fn a_review_still_waiting_on_its_own_work_asks_nothing_of_the_user() {
+    // A test run in the background, then a subagent or a turn that has
+    // already started again: the reviewer goes on by itself.
+    for (activity, tasks) in [(SessionActivity::Waiting, 1), (SessionActivity::Working, 0)] {
+        let (f, engine) = review_fixture();
+        set_reviewer(&f, activity, tasks);
+        f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("Both runs are going. I'll read the results when they finish."));
+        engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.approvals.is_empty(), "{:?} with {} tasks: {:?}", activity, tasks, ledger.approvals);
+        assert!(!ledger.decisions.iter().any(|d| d.outcome == "no verdict line"));
+
+        set_reviewer(&f, SessionActivity::Waiting, 0);
+        f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("All pass.\nVERDICT: approved"));
+        engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+        assert!(engine.work.read(AUTHOR).unwrap().approved("h1"), "the later turn's verdict counts");
+    }
+}
+
+#[test]
+fn a_verdict_clears_the_notice_that_it_was_missing() {
+    let (f, engine) = review_fixture();
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("I am done."));
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    let approvals = f.ledgers.read(ORCH).unwrap().approvals;
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].summary, "A review ended without a verdict line", "a review with nothing left to do still asks");
+
+    f.control.transcripts.lock().unwrap().insert(REVIEWER.into(), reply("VERDICT: changes_requested"));
+    engine.after_turn(REVIEWER, TurnStop::Completed).unwrap();
+    assert!(f.ledgers.read(ORCH).unwrap().approvals.is_empty(), "nothing is left for the user to do");
+}
+
+#[test]
+fn a_new_review_or_a_merge_clears_the_notice_from_every_orchestrator() {
+    let (f, engine) = review_fixture();
+    let mut other = f.records.load(ORCH).unwrap();
+    other.id = OTHER_ORCH.into();
+    f.records.insert(&other).unwrap();
+    let ask = || {
+        for id in [ORCH, OTHER_ORCH] {
+            f.ledgers.update(id, |l| Ok(l.upsert_approval(&review_need(AUTHOR), "s", None, Some(AUTHOR), &[], "t"))).unwrap();
+        }
+    };
+    let left = || [ORCH, OTHER_ORCH].map(|id| f.ledgers.read(id).unwrap().approvals.len());
+    ask();
+    engine.expect_review(AUTHOR, REVIEWER, "h1").unwrap();
+    assert_eq!(left(), [0, 0], "a new review");
+    ask();
+    f.control.places.lock().unwrap().insert(AUTHOR.into(), fake_place(Readiness::Merged));
+    engine.refresh(AUTHOR, &mut Outcome::default()).unwrap();
+    assert_eq!(left(), [0, 0], "a merge");
+}
+
 #[test]
 fn every_ledger_write_by_the_engine_tells_the_open_view() {
     let (f, _) = review_fixture();
@@ -863,6 +926,33 @@ fn a_review_stalls_only_while_its_verdict_is_awaited() {
     }
     engine.work.update(AUTHOR, |s| s.pending_review = None).unwrap();
     assert!(stalled_ids(&engine, &f, "2026-12-12T10:00:00Z").is_empty(), "a review that gave its verdict is finished");
+}
+
+#[test]
+fn a_review_left_waiting_on_a_background_task_stalls_once() {
+    let (f, engine) = review_fixture();
+    set_reviewer(&f, SessionActivity::Waiting, 1);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:29:00Z").is_empty());
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![REVIEWER.to_string()], "a server it left open never wakes it");
+    assert!(stalled_ids(&engine, &f, "2026-12-12T11:30:00Z").is_empty());
+
+    // The ledger the orchestrator reads says so too.
+    let workers = f.control.workers.lock().unwrap().clone();
+    let ledger = f.ledgers.read(ORCH).unwrap();
+    let rows = work_rows(ORCH, &workers, &ledger, &Stages::new());
+    let text = ledger.render("t", "running", &rows);
+    assert!(text.contains("(a review waiting on its own subagent or background task with no finished work since"), "{}", text);
+}
+
+#[test]
+fn a_review_whose_subagent_never_ends_stalls_but_one_mid_turn_does_not() {
+    let (f, engine) = review_fixture();
+    set_reviewer(&f, SessionActivity::Working, 0);
+    let set_turn = |on: bool| f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == REVIEWER).unwrap().turn_active = on;
+    set_turn(true);
+    assert!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z").is_empty());
+    set_turn(false);
+    assert_eq!(stalled_ids(&engine, &f, "2026-12-12T10:30:00Z"), vec![REVIEWER.to_string()]);
 }
 
 #[test]

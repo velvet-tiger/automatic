@@ -190,6 +190,7 @@ pub(crate) fn workers_from(
             WorkerInfo {
                 running: activity.is_some(),
                 activity,
+                turn_active: live.is_some_and(|a| a.turn_active),
                 background_tasks: live.map_or(0, |a| a.background_tasks),
                 awaited_background_tasks: live.map_or(0, |a| a.awaited_background_tasks),
                 project,

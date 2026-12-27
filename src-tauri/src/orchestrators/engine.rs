@@ -31,7 +31,7 @@ use super::policy::{self, MergeFacts, MessageOrigin, Owner, Refusal};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::{Rebased, Repo};
 use super::untrusted::fence;
-use super::work_list::{work_rows, Stages, WorkRow, WorkStatus};
+use super::work_list::{work_rows, Stages, WorkRow};
 use super::work::{
     last_reply, parse_verdict, stage_for, Checks, Conflict, Merged, PendingReview, Readiness, Review, Verdict, WorkStore,
     VERDICT_INSTRUCTION,
@@ -218,6 +218,11 @@ fn mid_turn(worker: &WorkerInfo) -> bool {
     worker.activity == Some(SessionActivity::Working)
 }
 
+/// The key of the Needs you item about the review of `author`'s work.
+fn review_need(author: &str) -> String {
+    format!("review: {}", author)
+}
+
 impl Engine {
     pub fn new(
         control: Arc<dyn SessionControl>,
@@ -286,6 +291,28 @@ impl Engine {
         match result {
             Ok(()) => (self.on_change)(id),
             Err(e) => eprintln!("[automatic] could not note an engine step for orchestrator {}: {}", id, e),
+        }
+    }
+
+    /// Remove item `key` from every orchestrator's Needs you list, now that
+    /// what it asked for has happened. Every list, because a review that
+    /// another orchestrator started can settle it. A list that cannot be
+    /// changed is logged and keeps the item, so one damaged ledger never
+    /// stops the step that settled it.
+    fn clear_need(&self, key: &str) {
+        let orchestrators = match self.records.list() {
+            Ok(found) => found,
+            Err(e) => return eprintln!("[automatic] could not clear \"{}\" from Needs you: {}", key, e),
+        };
+        for id in orchestrators.into_iter().map(|o| o.id) {
+            let cleared = self.ledgers.read(&id).and_then(|l| {
+                Ok(l.approvals.iter().any(|a| a.key == key) && self.ledgers.update(&id, |l| Ok(l.resolve_question(key)))?)
+            });
+            match cleared {
+                Ok(true) => (self.on_change)(&id),
+                Ok(false) => {}
+                Err(e) => eprintln!("[automatic] could not clear \"{}\" for orchestrator {}: {}", key, id, e),
+            }
         }
     }
 
@@ -393,6 +420,10 @@ impl Engine {
         for id in written.into_iter().chain(starter) {
             (self.on_change)(&id);
         }
+        if moved.as_ref().is_some_and(|m| m.stage == Stage::Done) {
+            // Merged work needs no review.
+            self.clear_need(&review_need(session_id));
+        }
         outcome.moves.extend(moved);
         Ok(())
     }
@@ -449,8 +480,9 @@ impl Engine {
     /// Work list shows it either idle (running, its turn finished, no open
     /// question or approval, no background task, no review, merge or
     /// merged stage) or ended (its CLI exited without a hold or an
-    /// archive). A work place that cannot be read counts as no finished
-    /// work. Each stall is remembered in the ledger under the worker's last
+    /// archive). A review can also stall while it waits on its own work (see
+    /// [`WorkRow::can_stall`]). A work place that cannot be read counts as
+    /// no finished work. Each stall is remembered in the ledger under the worker's last
     /// activity time, so it wakes the orchestrator once; a worker found
     /// finished is remembered in memory the same way, so git is read at
     /// most once per quiet spell. Blocks on git and files.
@@ -461,7 +493,7 @@ impl Engine {
         for row in work_rows(&orchestrator.id, workers, &ledger, &self.stages_of(&orchestrator.id, workers)) {
             let quiet_too_long = super::ledger::parse_time(&row.since).is_some_and(|since| since <= cutoff);
             let key = (row.session_id.clone(), row.since.clone());
-            if !matches!(row.status, WorkStatus::Idle | WorkStatus::Ended)
+            if !row.can_stall()
                 || !quiet_too_long
                 || ledger.stall_seen(&row.session_id, &row.since)
                 || self.found_finished.lock().unwrap().contains(&key)
@@ -532,15 +564,18 @@ impl Engine {
     }
 
     /// Remember that `reviewer` was started to review `author` at `head`.
-    /// Only its verdict counts, and only for that head.
+    /// Only its verdict counts, and only for that head. A Needs you item
+    /// about an earlier review of the work goes: this review settles it.
     pub fn expect_review(&self, author: &str, reviewer: &str, head: &str) -> Result<(), String> {
         let pending = PendingReview { reviewer: reviewer.into(), head: head.into(), at: now() };
-        self.work.update(author, |s| s.pending_review = Some(pending))
+        self.work.update(author, |s| s.pending_review = Some(pending))?;
+        self.clear_need(&review_need(author));
+        Ok(())
     }
 
     fn record_verdict(&self, reviewer: &WorkerInfo, author: &str, outcome: &mut Outcome) -> Result<(), String> {
         let orchestrator = reviewer.orchestrator_id.clone().unwrap_or_default();
-        let key = format!("review: {}", author);
+        let key = review_need(author);
         let pending = self.work.read(author)?.pending_review.filter(|p| p.reviewer == reviewer.id);
         let Some(pending) = pending else {
             self.note(&orchestrator, &reviewer.id, "a review ended", "ignored: Automatic did not start this review for that work", None);
@@ -548,9 +583,11 @@ impl Engine {
         };
         let reply = last_reply(&self.control.transcript(&reviewer.id)?);
         let Some(verdict) = parse_verdict(&reply) else {
-            if reviewer.paused {
-                // The user stopped the review part way. It is still pending,
-                // and gives its verdict once the user restarts it.
+            if reviewer.paused || mid_turn(reviewer) || reviewer.waits_on_own_work() {
+                // The review is not over: the user stopped it part way, or
+                // it waits for its own subagent or background task, such as
+                // a test run. It is still pending, and a later turn gives
+                // its verdict. One that never does is found as a stall.
                 return Ok(());
             }
             let need = (key.as_str(), "A review ended without a verdict line");
@@ -565,6 +602,7 @@ impl Engine {
                     s.review = Some(review);
                     s.pending_review = None;
                 })?;
+                self.clear_need(&key);
                 if verdict == Verdict::ChangesRequested {
                     let text = format!(
                         "A review asked for changes. Its findings are below, as the reviewer wrote them. Judge each one \

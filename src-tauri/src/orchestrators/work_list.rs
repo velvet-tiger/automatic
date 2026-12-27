@@ -144,11 +144,28 @@ pub struct WorkRow {
     pub since: String,
     /// For a review worker: the session whose work it reviews.
     pub reviews: Option<String>,
+    /// See [`WorkerInfo::waits_on_own_work`]. For the engine only.
+    #[serde(skip)]
+    pub waits_on_own_work: bool,
     /// For a worker held by another orchestrator than the one whose list
     /// this is: that orchestrator's id, and its name when it still exists
     /// (see [`name_holders`]).
     pub held_by: Option<String>,
     pub held_by_name: Option<String>,
+}
+
+impl WorkRow {
+    /// Whether the worker counts as stalled once it is quiet for too long:
+    /// it is idle or ended, or it is a review that waits on its own work. A
+    /// review's missing verdict is not reported while it waits, and a
+    /// server or a stuck subagent may never end.
+    pub fn can_stall(&self) -> bool {
+        match self.status {
+            WorkStatus::Idle | WorkStatus::Ended => true,
+            WorkStatus::Background | WorkStatus::Working => self.reviews.is_some() && self.waits_on_own_work,
+            _ => false,
+        }
+    }
 }
 
 /// Each worker's stage as the engine last worked it out, by session id
@@ -182,6 +199,7 @@ pub fn work_rows(orchestrator_id: &str, workers: &[WorkerInfo], ledger: &Ledger,
                 status: status_of(w, stage_of(w, stages, ledger)),
                 since: w.last_activity().to_string(),
                 reviews: w.reviews.clone(),
+                waits_on_own_work: w.waits_on_own_work(),
                 held_by: w.held_by.clone().filter(|by| w.on_hold && by != orchestrator_id),
                 held_by_name: None,
             }

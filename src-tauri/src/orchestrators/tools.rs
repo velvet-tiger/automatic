@@ -3306,6 +3306,7 @@ pub(crate) mod tests {
             agent: AgentKind::Claude,
             running: true,
             activity: Some(SessionActivity::Waiting),
+            turn_active: false,
             background_tasks: 0,
             awaited_background_tasks: 0,
             on_hold: false,

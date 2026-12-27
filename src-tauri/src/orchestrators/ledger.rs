@@ -570,11 +570,10 @@ impl Ledger {
             out.push_str(&format!("- and {} more finished. orch_list_sessions lists them.\n", finished_left));
         }
         out.push_str("\n### Stalled\n");
-        // Still stalled: idle or ended, with no activity since the engine
-        // noticed.
+        // Still stalled, with no activity since the engine noticed.
         let stalled: Vec<&WorkRow> = work
             .iter()
-            .filter(|w| matches!(w.status, WorkStatus::Idle | WorkStatus::Ended) && self.stall_seen(&w.session_id, &w.since))
+            .filter(|w| w.can_stall() && self.stall_seen(&w.session_id, &w.since))
             .collect();
         if stalled.is_empty() {
             out.push_str("None.\n");
@@ -587,7 +586,11 @@ impl Ledger {
                 reference,
                 w.project,
                 row_text(&w.title),
-                if w.status == WorkStatus::Ended { "ended" } else { "idle" },
+                match w.status {
+                    WorkStatus::Ended => "ended",
+                    WorkStatus::Idle => "idle",
+                    _ => "a review waiting on its own subagent or background task",
+                },
                 w.since
             ));
         }
@@ -889,6 +892,7 @@ mod tests {
             status,
             since: "2026-12-12T10:00:00Z".into(),
             reviews: None,
+            waits_on_own_work: false,
             held_by: None,
             held_by_name: None,
         }

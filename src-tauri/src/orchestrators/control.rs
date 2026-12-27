@@ -54,6 +54,10 @@ pub struct WorkerInfo {
     pub running: bool,
     /// What a running session is doing. `None` when it is not running.
     pub activity: Option<SessionActivity>,
+    /// Whether a turn is in progress. A session whose subagent runs on
+    /// after its turn is working with no turn. For the engine only.
+    #[serde(skip)]
+    pub turn_active: bool,
     /// Background tasks, other than subagents, that it has open. The agent
     /// starts a turn by itself when one ends.
     pub background_tasks: usize,
@@ -100,6 +104,17 @@ impl WorkerInfo {
         match self.active_since.as_deref() {
             Some(since) if parse(since).is_some_and(|s| parse(&self.updated_at).is_none_or(|u| s > u)) => since,
             _ => &self.updated_at,
+        }
+    }
+
+    /// Whether its turn ended and something it started still runs: a
+    /// subagent, or a background task such as a test run or a server. The
+    /// agent starts a turn by itself when that ends.
+    pub fn waits_on_own_work(&self) -> bool {
+        match self.activity {
+            Some(SessionActivity::Working) => !self.turn_active,
+            Some(SessionActivity::Waiting) => self.background_tasks > 0,
+            _ => false,
         }
     }
 

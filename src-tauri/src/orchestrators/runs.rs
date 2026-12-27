@@ -30,6 +30,7 @@ use super::record::{Orchestrator, OrchestratorStore, Preset};
 use super::engine::{Engine, StageMove};
 use super::tools::{is_open_worker_of, Clock};
 use super::untrusted::{fence, WORKER_DATA_RULE};
+use super::work_list::WorkStatus;
 
 /// How the router batches and rotates. [`RouterConfig::default`] has the
 /// plan's values.
@@ -1260,14 +1261,12 @@ impl Router {
                     continue;
                 }
                 let project = projects.iter().find(|p| p.key == row.project).map_or(row.project.clone(), |p| p.name.clone());
-                let text = format!(
-                    "session {} in {} has stalled: nothing has happened since {}, it has no open question, \
-                     no background task and no finished work{}",
-                    row.session_id,
-                    project,
-                    row.since,
-                    if row.status == super::work_list::WorkStatus::Ended { ", and its CLI is not running" } else { "" }
-                );
+                let state = match row.status {
+                    WorkStatus::Ended => "it has no open question, no background task and no finished work, and its CLI is not running",
+                    WorkStatus::Idle => "it has no open question, no background task and no finished work",
+                    _ => "it is a review that gave no verdict, and a subagent or background task it started is still open",
+                };
+                let text = format!("session {} in {} has stalled: nothing has happened since {}, {}", row.session_id, project, row.since, state);
                 let event = OrchEvent::about(at.clone(), EventKind::Stalled, text, &row.session_id, &project, Some(&id));
                 self.states.entry(id).or_default().batch.push(event, now, false);
             }
