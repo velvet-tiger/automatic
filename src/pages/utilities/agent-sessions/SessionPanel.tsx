@@ -168,7 +168,7 @@ export default function SessionPanel({
   onOpenGitArea,
   onOpenServer,
   onOpenInNewSession,
-  openSessions = 1,
+  hasMergeQueue = true,
 }: {
   session: SessionSummary;
   /** Every agent CLI and whether it can start, for the agent picker. */
@@ -238,10 +238,9 @@ export default function SessionPanel({
   /** Open the new-session form with `text` as its message. Undefined hides
    * the item, as for a project that cannot take a new session. */
   onOpenInNewSession?: (text: string) => void;
-  /** How many sessions of the project are open, this one included. More
-   * than one offers the project's merge queue. 0 for an orchestrator run,
-   * which has no place in it. */
-  openSessions?: number;
+  /** The session can join the project's merge queue. False for an
+   * orchestrator run, which has no place in it. */
+  hasMergeQueue?: boolean;
 }) {
   const ui2 = useUi2();
   const [input, setInput] = useState("");
@@ -497,12 +496,12 @@ export default function SessionPanel({
   const nextStep = useNextStep(session.id, nextStepWanted, `${gitVersion}:${gitResults}:${gitTick}`);
   const stepActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
   const stepInGitFolder = nextStep !== null && directGitApplies(nextStep, Boolean(session.worktreeBranch));
-  // Read whatever the session does and whatever the session count or the Git
-  // plugin say now: the queue merges in the background, so a session queued
+  // Read whatever the session does and whatever the Git plugin
+  // says now: the queue merges in the background, so a session queued
   // before must show its place and be able to leave.
-  const mergeQueue = useMergeQueue(session.project, session.id, hasRail && openSessions > 0, gitChanged);
+  const mergeQueue = useMergeQueue(session.project, session.id, hasRail && hasMergeQueue, gitChanged);
   const directActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions) : stepActions;
-  const offerQueue = nextStep !== null && offersMergeQueue(nextStep.state, stepInGitFolder && directGit, openSessions);
+  const offerQueue = nextStep !== null && offersMergeQueue(nextStep.state, stepInGitFolder && directGit);
   const mergeActions = directActions !== null && mergeQueue.known ? withMergeAndArchive(directActions) : directActions;
   const nextActions =
     mergeActions === null

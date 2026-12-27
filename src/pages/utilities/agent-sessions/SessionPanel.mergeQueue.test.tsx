@@ -66,7 +66,7 @@ const ahead = row("other");
 
 /** Render the panel as {@link renderPanel} does, without waiting for the Next Step bar. */
 async function renderSession(
-  openSessions: number | undefined,
+  hasMergeQueue: boolean,
   over: Record<string, InvokeRoute> = {},
   gitPlugin = true,
   shown: { session?: Partial<SessionSummary>; view?: Partial<SessionView> } = {},
@@ -85,7 +85,7 @@ async function renderSession(
   const panel = (view: Partial<SessionView> = {}) => (
     <SessionPanel
       session={{ ...session, ...shown.session }}
-      openSessions={openSessions}
+      hasMergeQueue={hasMergeQueue}
       agents={[]}
       projectName="App"
       projectDirectory={DIRECTORY}
@@ -113,8 +113,8 @@ async function renderSession(
   return { unmount, showView: (view: Partial<SessionView>) => rerender(panel(view)) };
 }
 
-async function renderPanel(openSessions: number | undefined, over: Record<string, InvokeRoute> = {}, gitPlugin = true) {
-  const shown = await renderSession(openSessions, over, gitPlugin);
+async function renderPanel(hasMergeQueue: boolean, over: Record<string, InvokeRoute> = {}, gitPlugin = true) {
+  const shown = await renderSession(hasMergeQueue, over, gitPlugin);
   await screen.findByRole("region", { name: "Next step" });
   await waitFor(() => expect(calls("agent_session_next_step").length).toBeGreaterThan(0));
   return shown;
@@ -146,7 +146,7 @@ describe("Merge and archive", () => {
 
   it("merges and then archives the only open session, from the merge button's menu", async () => {
     let queue: unknown[] = [];
-    await renderPanel(1, {
+    await renderPanel(true, {
       session_merge_queue_list: () => queue,
       session_merge_queue_add: () => {
         queue = [row(SESSION_ID, { archiveAfter: true })];
@@ -161,7 +161,7 @@ describe("Merge and archive", () => {
   });
 
   it("does not change the queue button's saved choice", async () => {
-    await renderPanel(2, { session_merge_queue_list: [], session_merge_queue_add: null });
+    await renderPanel(true, { session_merge_queue_list: [], session_merge_queue_add: null });
     await openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Merge and archive" }));
     await waitFor(() => expect(calls("session_merge_queue_add")).toHaveLength(1));
@@ -170,15 +170,15 @@ describe("Merge and archive", () => {
   });
 
   it("is not offered when the Git plugin is off, because the agent does the merge", async () => {
-    await renderPanel(1, {}, false);
+    await renderPanel(true, {}, false);
     fireEvent.click(await screen.findByRole("button", { name: "Other ways to merge to main" }));
     expect(screen.queryByRole("menuitem", { name: "Merge and archive" })).toBeNull();
   });
 });
 
 describe("Add to merge queue", () => {
-  it("shows after the merge button when the project has another open session", async () => {
-    await renderPanel(2);
+  it("shows after the merge button for unmerged work", async () => {
+    await renderPanel(true);
     await waitFor(() => expect(addButton()).toBeInTheDocument());
     const labels = screen.getAllByRole("button").map((b) => b.textContent);
     expect(labels.indexOf("Merge to main…")).toBeGreaterThanOrEqual(0);
@@ -187,21 +187,26 @@ describe("Add to merge queue", () => {
   });
 
   it.each([
-    ["this is the only open session", 1, {}, true],
-    ["the count is not given", undefined, {}, true],
-    ["the Git plugin is off", 2, {}, false],
-    ["the work is not committed", 2, { agent_session_next_step: { ...unmerged, state: "uncommitted", uncommittedFiles: 1 } }, true],
-    ["the agent made the worktree itself", 2, { agent_session_next_step: { ...unmerged, inWorktree: false } }, true],
-  ] as const)("does not show when %s", async (_why, count, over, gitPlugin) => {
-    await renderPanel(count, over, gitPlugin);
+    ["the Git plugin is off", {}, false],
+    ["the work is not committed", { agent_session_next_step: { ...unmerged, state: "uncommitted", uncommittedFiles: 1 } }, true],
+    ["the agent made the worktree itself", { agent_session_next_step: { ...unmerged, inWorktree: false } }, true],
+  ] as const)("does not show when %s", async (_why, over, gitPlugin) => {
+    await renderPanel(true, over, gitPlugin);
     await waitFor(() => expect(calls("session_merge_queue_list").length).toBeGreaterThan(0));
     await screen.findByRole("button", { name: "Explain changes" });
     expect(addButton()).toBeNull();
   });
 
+  it("does not show, or read the queue, for a session with no place in it", async () => {
+    await renderPanel(false);
+    await screen.findByRole("button", { name: "Explain changes" });
+    expect(addButton()).toBeNull();
+    expect(calls("session_merge_queue_list")).toEqual([]);
+  });
+
   it("adds the session by its ids only, then shows its place", async () => {
     let queue = [ahead];
-    await renderPanel(2, {
+    await renderPanel(true, {
       session_merge_queue_list: () => queue,
       session_merge_queue_add: () => {
         queue = [ahead, row(SESSION_ID)];
@@ -220,7 +225,7 @@ describe("Add to merge queue", () => {
 
   it("adds the session to be archived after its merge, from the button's menu", async () => {
     let queue = [ahead];
-    await renderPanel(2, {
+    await renderPanel(true, {
       session_merge_queue_list: () => queue,
       session_merge_queue_add: () => {
         queue = [ahead, row(SESSION_ID, { archiveAfter: true })];
@@ -235,7 +240,7 @@ describe("Add to merge queue", () => {
   });
 
   it("leads with the way last chosen in this project, and keeps the menu's order", async () => {
-    await renderPanel(2, { session_merge_queue_list: [], session_merge_queue_add: null });
+    await renderPanel(true, { session_merge_queue_list: [], session_merge_queue_add: null });
     const names = () => screen.getAllByRole("menuitem").map((i) => i.textContent);
     fireEvent.click(await screen.findByRole("button", { name: "Other ways to add to merge queue" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to queue and archive" }));
@@ -255,29 +260,29 @@ describe("Add to merge queue", () => {
 
   it("uses the stored choice in a new chat, and ignores another project's", async () => {
     saveQueueArchive("another-project", true);
-    const first = await renderPanel(2);
+    const first = await renderPanel(true);
     await waitFor(() => expect(addButton()).toBeInTheDocument());
     first.unmount();
     saveQueueArchive(PROJECT_KEY, true);
-    await renderPanel(2);
+    await renderPanel(true);
     expect(await screen.findByRole("button", { name: "Add to queue and archive" })).toBeInTheDocument();
   });
 
   it("shows why it could not be added", async () => {
-    await renderPanel(2, { session_merge_queue_add: () => Promise.reject("This session is archived.") });
+    await renderPanel(true, { session_merge_queue_add: () => Promise.reject("This session is archived.") });
     fireEvent.click(await screen.findByRole("button", { name: "Add to merge queue" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This session is archived.");
     expect(addButton()).toBeInTheDocument();
   });
 
   it("shows a queue that cannot be read, and a reply it does not know", async () => {
-    await renderPanel(2, { session_merge_queue_list: () => Promise.reject("The merge queue file is damaged.") });
+    await renderPanel(true, { session_merge_queue_list: () => Promise.reject("The merge queue file is damaged.") });
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the merge queue: The merge queue file is damaged.");
     expect(addButton()).toBeNull();
   });
 
   it("rejects a reply it does not know", async () => {
-    await renderPanel(2, { session_merge_queue_list: { items: [] } });
+    await renderPanel(true, { session_merge_queue_list: { items: [] } });
     expect(await screen.findByRole("alert")).toHaveTextContent("The merge queue reply is not a list.");
   });
 });
@@ -289,7 +294,7 @@ describe("Fix with agent", () => {
 
   it("asks this chat's agent to clear the block, and keeps the place in the queue", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
-    await renderSession(2, { session_merge_queue_list: [blocked] }, true, {}, onSend);
+    await renderSession(true, { session_merge_queue_list: [blocked] }, true, {}, onSend);
     fireEvent.click(await screen.findByRole("button", { name: "Fix with agent" }));
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend).toHaveBeenCalledWith(expect.stringContaining(waiting), []);
@@ -298,14 +303,14 @@ describe("Fix with agent", () => {
   });
 
   it("stays when the bar is closed", async () => {
-    await renderPanel(2, { session_merge_queue_list: [blocked] });
+    await renderPanel(true, { session_merge_queue_list: [blocked] });
     await screen.findByRole("button", { name: "Fix with agent" });
     fireEvent.click(screen.getByRole("button", { name: "Hide until the next reply" }));
     expect(screen.getByRole("region", { name: "Merge queue" })).toContainElement(fixButton());
   });
 
   it("does not show for a wait that passes by itself", async () => {
-    await renderPanel(2, { session_merge_queue_list: [{ ...blocked, agentCanFix: false }] });
+    await renderPanel(true, { session_merge_queue_list: [{ ...blocked, agentCanFix: false }] });
     await screen.findByText("In merge queue · 1st");
     expect(fixButton()).toBeNull();
   });
@@ -315,7 +320,7 @@ describe("Fix with agent", () => {
     ["paused", { session: { paused: true } }],
     ["in a turn", { view: { turnActive: true } }],
   ] as const)("does not show while the session is %s", async (_state, shown) => {
-    await renderSession(2, { session_merge_queue_list: [blocked] }, true, shown);
+    await renderSession(true, { session_merge_queue_list: [blocked] }, true, shown);
     await screen.findByText("In merge queue · 1st");
     expect(fixButton()).toBeNull();
   });
@@ -324,7 +329,7 @@ describe("Fix with agent", () => {
 describe("a queued session", () => {
   it("shows its place, why it waits and Remove, even as the last open session", async () => {
     let queue = [row(SESSION_ID, { waiting: "main is not checked out in any folder." })];
-    await renderPanel(1, {
+    await renderPanel(true, {
       session_merge_queue_list: () => queue,
       session_merge_queue_remove: () => {
         queue = [];
@@ -341,7 +346,7 @@ describe("a queued session", () => {
 
   it("archives when done, not now, while it merges", async () => {
     let queue = [row(SESSION_ID, { merging: true })];
-    await renderPanel(2, {
+    await renderPanel(true, {
       session_merge_queue_list: () => queue,
       session_merge_queue_archive_when_done: () => {
         queue = [row(SESSION_ID, { merging: true, archiveAfter: true })];
@@ -357,7 +362,7 @@ describe("a queued session", () => {
   it("cannot be removed while it merges, and reads the git step again once it leaves", async () => {
     let queue = [row(SESSION_ID)];
     let step: Record<string, unknown> = unmerged;
-    await renderPanel(2, { session_merge_queue_list: () => queue, agent_session_next_step: () => step });
+    await renderPanel(true, { session_merge_queue_list: () => queue, agent_session_next_step: () => step });
     await screen.findByText("In merge queue · 1st");
     queue = [row(SESSION_ID, { merging: true })];
     await queueChanged();
@@ -385,7 +390,7 @@ describe("a queued session", () => {
         return null;
       },
     };
-    await renderSession(2, routes, true, shown);
+    await renderSession(true, routes, true, shown);
     expect(await screen.findByRole("region", { name: "Merge queue" })).toHaveTextContent("In merge queue · 2nd");
     expect(screen.getByText("Another git action is running in this project.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Next step" })).toBeNull();
@@ -394,13 +399,13 @@ describe("a queued session", () => {
   });
 
   it("shows nothing for a stopped session that is not queued", async () => {
-    await renderSession(2, { session_merge_queue_list: [ahead] }, true, { session: { running: false } });
+    await renderSession(true, { session_merge_queue_list: [ahead] }, true, { session: { running: false } });
     await waitFor(() => expect(calls("session_merge_queue_list").length).toBeGreaterThan(1));
     expect(screen.queryByRole("region", { name: "Merge queue" })).toBeNull();
   });
 
   it("keeps its place when the bar is closed", async () => {
-    await renderPanel(2, { session_merge_queue_list: [row(SESSION_ID)] });
+    await renderPanel(true, { session_merge_queue_list: [row(SESSION_ID)] });
     await screen.findByText("In merge queue · 1st");
     fireEvent.click(screen.getByRole("button", { name: "Hide until the next reply" }));
     expect(screen.queryByRole("region", { name: "Next step" })).toBeNull();
@@ -414,7 +419,7 @@ describe("a queued session", () => {
       name === MERGE_QUEUE_EVENT ? new Promise((resolve) => (hears = resolve)) : Promise.resolve(() => {}),
     );
     try {
-      await renderPanel(2, { session_merge_queue_list: () => queue });
+      await renderPanel(true, { session_merge_queue_list: () => queue });
       await screen.findByText("In merge queue · 2nd");
       queue = [row(SESSION_ID)];
       await act(async () => hears(() => {}));
@@ -426,7 +431,7 @@ describe("a queued session", () => {
 
   it("drops an error about a place the session no longer has", async () => {
     let queue = [ahead, row(SESSION_ID)];
-    await renderPanel(2, {
+    await renderPanel(true, {
       session_merge_queue_list: () => queue,
       session_merge_queue_remove: () => Promise.reject("This session is being merged now."),
     });
@@ -444,7 +449,7 @@ describe("a merge the panel did not start", () => {
 
   it("shows as merged when the queue finishes before the session is seen in it", async () => {
     let step: Record<string, unknown> = unmerged;
-    const { showView } = await renderPanel(2, {
+    const { showView } = await renderPanel(true, {
       session_merge_queue_list: [],
       agent_session_next_step: () => step,
       session_merge_queue_add: () => {
@@ -461,7 +466,7 @@ describe("a merge the panel did not start", () => {
 
   it("shows as merged when the window gains focus after a merge elsewhere", async () => {
     let step: Record<string, unknown> = unmerged;
-    await renderPanel(2, { agent_session_next_step: () => step });
+    await renderPanel(true, { agent_session_next_step: () => step });
     await waitFor(() => expect(mergeButton()).toBeInTheDocument());
     step = merged;
     fireEvent.focus(window);
@@ -469,7 +474,7 @@ describe("a merge the panel did not start", () => {
   });
 
   it("does not read git on focus while the bar is closed", async () => {
-    await renderPanel(2);
+    await renderPanel(true);
     fireEvent.click(await screen.findByRole("button", { name: "Hide until the next reply" }));
     const before = calls("agent_session_next_step").length;
     fireEvent.focus(window);

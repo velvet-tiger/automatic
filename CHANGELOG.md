@@ -15,6 +15,7 @@ All notable changes to Automatic are documented here.
 - Terminal in the right panel opens there, not in the bottom panel. It is a plain shell in your home folder, whatever project or session is open.
 - The warning about MCP keys in agent files has a Remove values button. It cleans every listed file in the project and its worktrees, also for agents the project no longer uses. It tells you which files need a commit, and leaves servers that are not in your library.
 - A project's Pull Requests tab lists every open pull request in its GitHub repositories, also ones that do not involve you. The Review requested, Mine, Assigned and Mentioned filters start off there.
+- The merge queue button also shows when a project has only one open session.
 - The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.
 - While a session is in the merge queue or merging, the Next Step bar shows Archive when done. The chat is archived after its merge.
 

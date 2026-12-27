@@ -96,11 +96,10 @@ describe("fixRequest", () => {
 });
 
 describe("the bar's buttons", () => {
-  it("offers the queue only for unmerged work, direct git and more than one open session", () => {
-    expect(offersMergeQueue("unmerged", true, 2)).toBe(true);
-    expect(offersMergeQueue("unmerged", true, 1)).toBe(false);
-    expect(offersMergeQueue("unmerged", false, 2)).toBe(false);
-    expect(offersMergeQueue("uncommitted", true, 2)).toBe(false);
+  it("offers the queue only for unmerged work and direct git", () => {
+    expect(offersMergeQueue("unmerged", true)).toBe(true);
+    expect(offersMergeQueue("unmerged", false)).toBe(false);
+    expect(offersMergeQueue("uncommitted", true)).toBe(false);
   });
 
   it("puts it after the merge button, and drops both once queued", () => {

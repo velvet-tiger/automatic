@@ -18,7 +18,6 @@ import {
   setChoice,
   startingChoice,
   switchAgent,
-  sessionsForProject,
   setPermissionMode,
   trustWorktree,
   worktreeTrust,
@@ -211,12 +210,8 @@ export default function AgentSessions({
       projectName={projectName(openSession.project)}
       projectDirectory={projectDirectory(openSession.project)}
       orchestratorScope={orchestratorScope}
-      openSessions={
-        // An orchestrator run is not in the list and takes no place in the queue.
-        orchestratorScope === null
-          ? sessionsForProject(sessions, openSession.project, projectName(openSession.project)).filter((s) => !s.archived).length
-          : 0
-      }
+      // An orchestrator run takes no place in the queue.
+      hasMergeQueue={orchestratorScope === null}
       onOpenProject={(tab) => onOpenSettings(openSession.project, tab)}
       onOpenGitArea={onOpenGit ? () => onOpenGit(openSession.project) : undefined}
       onOpenServer={onOpenServer ? (serverId) => onOpenServer(openSession.project, serverId) : undefined}

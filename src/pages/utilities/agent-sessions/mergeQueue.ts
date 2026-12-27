@@ -100,12 +100,12 @@ export function fixRequest(place: QueuePlace): string | null {
 }
 
 /**
- * Whether the bar offers "Add to merge queue": there are commits to merge,
- * Automatic's own git actions apply (`directGit`), and the project has more
- * than one open session, this one included.
+ * Whether the bar offers "Add to merge queue": there are commits to merge
+ * and Automatic's own git actions apply (`directGit`). The number of open
+ * sessions does not matter: the queue also merges a lone session.
  */
-export function offersMergeQueue(state: NextStepState, directGit: boolean, openSessions: number): boolean {
-  return state === "unmerged" && directGit && openSessions > 1;
+export function offersMergeQueue(state: NextStepState, directGit: boolean): boolean {
+  return state === "unmerged" && directGit;
 }
 
 const ADD_ONLY: NextStepQueue = { id: "mergeQueue", label: "Add to merge queue", kind: "mergeQueue", archiveAfter: false };
@@ -127,7 +127,7 @@ export function withMergeQueue(actions: NextStepActions, archiveAfter: boolean):
   return { ...actions, actions: actions.actions.flatMap((a) => (a.id === "merge" ? [a, add] : [a])) };
 }
 
-/** Merges through the queue even with one open session, because the queue is what archives a chat after its merge. */
+/** Merges through the queue, because the queue is what archives a chat after its merge. */
 export const MERGE_AND_ARCHIVE: NextStepQueue = {
   id: "mergeArchive",
   label: "Merge and archive",

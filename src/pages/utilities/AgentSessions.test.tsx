@@ -120,7 +120,7 @@ describe("AgentSessions", () => {
     resetSessionDefaultsForTests();
   });
 
-  it("offers the merge queue only while the project has another open session", async () => {
+  it("offers the merge queue whether or not the project has another open session", async () => {
     const OTHER_ID = "1e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c12";
     const step = { state: "unmerged", folder: "/work/app", inWorktree: false, branch: "fix/x", mainBranch: "main", aheadOfMain: 1 };
     const shownWith = async (other: Partial<SessionSummary>) => {
@@ -145,8 +145,8 @@ describe("AgentSessions", () => {
       return found;
     };
     expect(await shownWith({})).toBe(true);
-    expect(await shownWith({ archived: true })).toBe(false);
-    expect(await shownWith({ project: "key-other" })).toBe(false);
+    expect(await shownWith({ archived: true })).toBe(true);
+    expect(await shownWith({ project: "key-other" })).toBe(true);
   });
 
   it("leaves read-only projects out of the All sessions form, as a project's own area refuses them", async () => {
