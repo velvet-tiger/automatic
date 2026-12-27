@@ -12,25 +12,48 @@ Global MCP discovery paths were corrected 2026-08-26.
 
 | Agent | Last checked | Findings |
 |---|---|---|
-| Claude Code | 2026-12-20 | 2.1.347 to 2.1.353 (Dec 14-18): with `CLAUDE_CONFIG_DIR` set, `~/.claude` instructions and rules stop loading (2.1.347), which affects extra agent plans. Behavioral, VEL-752. `$N` in commands is one digit; skills over MCP generally available (VEL-742). No other action.
-| Codex CLI | 2026-12-20 | 0.178.0, 0.179.0 (Dec 15, 17): opt-in `includeWorkspaceRoots` on hooks (#66725), `skills.list` covers all sources. Gap noted, no ticket.
-| Cursor | 2026-12-20 | No changelog entry after Dec 7. No relevant change.
-| Kiro | 2026-12-20 | CLI 3.10.3 to 3.13.0, IDE 1.7.43 and 1.7.54, Crew 0.16.0 (Dec 14-18): V3 `postToolUse` hooks can send findings to the model; `--workspace-trust=untrusted` skips workspace config. Behavioral, no ticket.
-| Gemini CLI | 2026-12-20 | v0.74.0, v0.74.1, v0.75.0-preview.1 (Dec 15-17). No relevant change.
-| GitHub Copilot | 2026-12-20 | CLI 1.0.126 to 1.0.129 (Dec 14-18), VS Code 1.151 (Dec 15): CLI also loads `.copilot/skills/` and `.copilot/mcp-config.json` in trusted workspaces, adds `auth.redirectPath`, and supports Agent Plugins 1.1 (VEL-753). Local harness removal still Feb 2027.
-| Cline | 2026-12-20 | v4.1.29, v4.1.30, CLI 3.0.77 (Dec 16): folder trust prompt; headless runs in untrusted folders exit 1. Behavioral, VEL-754.
-| Kilo Code | 2026-12-20 | v7.9.0, v7.10.0 (Dec 15, 18): organization MCP and shell policy, autocomplete removed. No relevant change.
-| Junie | 2026-12-20 | All 51 docs pages now carry the date Dec 15, so no change can be dated. Documented MCP paths match `junie.rs`. No relevant change found.
-| Kimi Code | 2026-12-20 | CLI 2.10.1, Desktop 1.7.1 (Dec 15): MCP config changes apply automatically, `[[skills.config]]` disables skills in the user `config.toml`. No action.
-| Warp | 2026-12-20 | No release after 2026.12.10. MCP paths unchanged. No relevant change.
-| Goose | 2026-12-20 | v1.64.0 (Dec 17): `PostToolUse` hooks get the tool result and error; skill discovery skips hidden folders below each root. No relevant change.
-| OpenCode | 2026-12-20 | v2.6.0 to v2.6.5 (Dec 17-19): MCP server skills on by default, subagent nesting depth 2, GUI plugins rewritten. No relevant change.
-| Droid | 2026-12-20 | v1.33.0 (Dec 12): older MCP tool names accepted again, untrusted workspace settings cannot allowlist commands. No relevant change.
-| Antigravity | 2026-12-20 | App v2.40.1 to v2.42.0, CLI 1.5.30 (Dec 12-17): MCP paths unchanged. No relevant change.
-| Z Code | 2026-12-20 | 4.2.1 (Dec 15): fixes only. MCP docs match `zcode.rs` (`mcp.servers`). No relevant change.
-| ThinkRail | 2026-12-20 | v0.6.0-nightly.11 to .16 (Dec 13-18): UI work, pi 1.10.0. Nightly only. No action.
-| Pi | 2026-12-20 | No pi release after v1.10.0 (Dec 11) and no adapter commit since Nov 21. No relevant change.
-| Zed | 2026-12-20 | v1.33.0, v1.34.0-pre (Dec 16). No `context_servers` change. No relevant change.
+| Claude Code | 2026-12-27 | 2.1.354 to 2.1.358 (Dec 21-24): `mcp_tool` hooks retry and take `onFailure: block`; Automatic writes no `mcp_tool` handlers. No relevant change.
+| Codex CLI | 2026-12-27 | 0.180.0 (Dec 23), 0.181.0 alphas without notes: MCP task progress, `codex exec` flags. No relevant change.
+| Cursor | 2026-12-27 | No changelog entry after Dec 7. No relevant change.
+| Kiro | 2026-12-27 | IDE 1.7.76, CLI 3.14.0, Crew 0.17.0 (Dec 22-24): Session Start hooks without a matcher skip sub-agents (`session_type` matcher). Hooks are off in `kiro.rs`; note for VEL-400. No ticket.
+| Gemini CLI | 2026-12-27 | No release after v0.75.0-preview.1 and the Dec 18 nightly. No relevant change.
+| GitHub Copilot | 2026-12-27 | CLI v1.0.130-0 to -12 prereleases (Dec 21-26): MCP hook matchers use `server-tool`, workspace `.mcp.json` loaded. Behavioral, VEL-794. No VS Code release after 1.151.1.
+| Cline | 2026-12-27 | No release after v4.1.30 / CLI 3.0.77. No relevant change.
+| Kilo Code | 2026-12-27 | v7.11.2, v7.11.3 (Dec 22-23): v1 stops once v2 takes over. Automatic already targets v2. No relevant change.
+| Junie | 2026-12-27 | All docs pages re-dated Dec 21 with no content change (four pages compared with archived copies). Sitemap links now 301 to the docs root. No relevant change.
+| Kimi Code | 2026-12-27 | CLI 2.10.2, 2.11.0, Desktop 1.7.2, 1.8.0 (Dec 21-23): sub-agent model moves to `[secondary_model]`; spec and `kimi_code.rs` doc comment list a `model_preference` field the docs lack (VEL-795).
+| Warp | 2026-12-27 | No release after 2026.12.17. No relevant change.
+| Goose | 2026-12-27 | No release after v1.64.0. No relevant change.
+| OpenCode | 2026-12-27 | v2.6.6, v2.6.7, cli-rs previews (Dec 20-26): `env_secrets` experiment removed (unused by Automatic). No relevant change.
+| Droid | 2026-12-27 | v1.34.0 to v1.42.0 (Dec 15-25): sessions use only their own folder's skills and instructions; SessionEnd hook fix. No relevant change.
+| Antigravity | 2026-12-27 | App 2.43.0, 2.43.1, CLI 1.6.2 to 1.6.4 (Dec 22-24): Restricted Mode blocks project MCP, hooks and agents until trusted (VEL-792); `mcp_config.json` with comments or BOM now read (VEL-793).
+| Z Code | 2026-12-27 | No release after 4.2.1. MCP docs say workspace servers must be trusted; note lacks it (VEL-795).
+| ThinkRail | 2026-12-27 | v0.6.0 stable, v0.6.1, v0.7.0 nightlies (Dec 22-24): managed worktree folder now configurable; `mcp_note` wording (VEL-795).
+| Pi | 2026-12-27 | v1.11.0 (Dec 21), v1.12.0 (Dec 25): no config change. No adapter release or commit. No relevant change.
+| Zed | 2026-12-27 | No release after v1.34.0-pre. No relevant change.
+
+## Run 2026-12-27 (window 2026-12-20 to 2026-12-27)
+
+Tickets: **VEL-792** (new, Antigravity Restricted Mode ignores project config until trusted, Medium), **VEL-793** (new, Antigravity global `mcp_config.json` with comments or BOM fails sync, Low), **VEL-794** (new, Copilot CLI MCP hook matcher format and `.mcp.json` loading, prerelease, Low), **VEL-795** (new, note and doc-comment drift for ThinkRail, Z Code and Kimi, Low).
+
+Comment candidates, not posted because this routine only creates tickets: **VEL-400** (Kiro IDE 1.7.76 `session_type` matcher; Session Start hooks without a matcher skip sub-agents), **VEL-423** (Copilot CLI 1.0.130 prerelease loads workspace `.mcp.json`).
+
+## Spec corrections needed, 2026-12-27
+
+- `automatic-meta/general/agents/antigravity.md`: Restricted Mode for untrusted folders (VEL-792). `antigravity.rs` doc comments still say `AGENTS.md` is not read.
+- `automatic-meta/general/agents/github-copilot.md`: `server-tool` MCP matcher format, `permissionRequest` event, `.mcp.json` loading (VEL-794).
+- `automatic-meta/general/agents/kiro.md`: `session_type` hook matcher.
+- `automatic-meta/general/agents/kimi-code.md`: drop `model_preference`, record `[secondary_model]` (VEL-795).
+- `automatic-meta/general/agents/zcode.md`: workspace MCP trust (VEL-795).
+- Task source list: fetch Junie pages from `junie.jetbrains.com/docs/<page>.html`; sitemap links now redirect to the docs root. OpenCode releases are at `anomalyco/opencode`.
+
+## Sources unreachable or limited, 2026-12-27
+
+- Research used `gh api` release bodies, the raw Claude Code CHANGELOG (dated by commit), the Antigravity changelog JSON, and direct page fetches. Long notes were filtered by keyword: ThinkRail v0.6.0, OpenCode cli-rs previews.
+- Not read: Codex 0.181.0 alphas (no notes), Antigravity CLI 1.6.4 (empty body), vendor docs sites for Claude Code, Codex, Cursor and Antigravity, Warp and Droid MCP docs, Kimi MCP page diff, Copilot changelog post bodies other than the Dec 24 JetBrains post.
+- Not checked: whether Antigravity permission rules (CLI 1.6.2, `ask` now beats a saved `allow`) touch anything Automatic writes.
+- Claims behind all four tickets were checked against vendor text and Automatic's code. None was tested in a live agent.
+- agent-config.com Week 52 (Dec 21) covers releases from Dec 14 to 18, which the last run covered. Week 53 is not out.
 
 ## Run 2026-12-20 (window 2026-12-13 to 2026-12-20)
 
