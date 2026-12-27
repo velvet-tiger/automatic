@@ -262,7 +262,7 @@ fn starts_a_repository(dir: &Path, root: &Path, common: Option<&Path>) -> bool {
             if is_linked_worktree(dir, common) {
                 return false;
             }
-            if !is_nested_session_worktree(root, dir) {
+            if !is_nested_session_worktree(root, dir) && !is_session_set_worktree(root, dir) {
                 return true;
             }
         }
@@ -334,11 +334,36 @@ pub(crate) fn is_nested_session_worktree(root: &Path, dir: &Path) -> bool {
     if repo_folder.parent() != Some(root.join(SESSION_WORKTREE_DIR).as_path()) {
         return false;
     }
-    let Some(repo) = repo_folder.file_name() else {
+    repo_folder.file_name().is_some_and(|repo| is_worktree_of_nested(root, repo, dir))
+}
+
+/// The folder below [`SESSION_WORKTREE_DIR`] that holds session sets. It
+/// starts with a dot, and a hidden folder is never a nested repository, so
+/// it cannot take a repository's place.
+pub(crate) const SESSION_SETS: &str = ".sets";
+
+/// Whether `dir` is a worktree in a session set of the project folder
+/// `root`: a linked worktree at
+/// `<root>/.automatic/worktrees/.sets/<set>/<repo>` of the main checkout
+/// `<root>/<repo>`, which git's own record confirms. `root` and `dir` must
+/// be canonical paths.
+pub(crate) fn is_session_set_worktree(root: &Path, dir: &Path) -> bool {
+    let (Some(set), Some(repo)) = (dir.parent(), dir.file_name()) else {
         return false;
     };
+    is_session_set_folder(root, set) && is_worktree_of_nested(root, repo, dir)
+}
+
+/// Whether `set` is where a session set of the project folder `root` goes:
+/// `<root>/.automatic/worktrees/.sets/<name>`. Compares paths only.
+pub(crate) fn is_session_set_folder(root: &Path, set: &Path) -> bool {
+    set.parent() == Some(root.join(SESSION_WORKTREE_DIR).join(SESSION_SETS).as_path())
+}
+
+/// Whether `dir` is a linked worktree of the main checkout `<root>/<repo>`.
+fn is_worktree_of_nested(root: &Path, repo: &std::ffi::OsStr, dir: &Path) -> bool {
     let main = root.join(repo);
-    if !is_main_checkout(&main) {
+    if repo.to_string_lossy().starts_with('.') || !is_main_checkout(&main) {
         return false;
     }
     let Ok(common) = std::fs::canonicalize(main.join(".git")) else {
@@ -350,7 +375,8 @@ pub(crate) fn is_nested_session_worktree(root: &Path, dir: &Path) -> bool {
 /// The main checkout the session worktree at `worktree` was made from, for
 /// the project folder `project_dir`: a repository directly inside it when
 /// the folder is not one itself and `worktree` is at
-/// `.automatic/worktrees/<repo>/<name>`, else `project_dir`.
+/// `.automatic/worktrees/<repo>/<name>` or, in a session set, at
+/// `.automatic/worktrees/.sets/<set>/<repo>`, else `project_dir`.
 ///
 /// `worktree` is the folder Automatic recorded. The answer comes from that
 /// path and never from the worktree's `.git` file, which an agent can
@@ -372,8 +398,10 @@ fn nested_session_main_checkout(project_dir: &Path, worktree: &Path) -> Option<P
         worktree.strip_prefix(root).ok().map(Path::to_path_buf)
     })?;
     let mut parts = relative.strip_prefix(SESSION_WORKTREE_DIR).ok()?.components();
-    let (Some(Component::Normal(repo)), Some(Component::Normal(_)), None) = (parts.next(), parts.next(), parts.next()) else {
-        return None;
+    let repo = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Component::Normal(repo)), Some(Component::Normal(_)), None, None) => repo,
+        (Some(Component::Normal(sets)), Some(Component::Normal(_)), Some(Component::Normal(repo)), None) if sets == SESSION_SETS => repo,
+        _ => return None,
     };
     let main = project_dir.join(repo);
     (!repo.to_string_lossy().starts_with('.') && is_main_checkout(&main)).then_some(main)
@@ -1226,5 +1254,33 @@ mod tests {
         let id_only = current(Some(ID_A), None);
         let marked: Vec<bool> = summaries.iter().map(|s| id_only.includes(s)).collect();
         assert_eq!(marked, vec![false, true, true]);
+    }
+
+    #[test]
+    fn a_session_set_path_names_its_repositorys_main_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for repository in ["crm", ".hidden"] {
+            std::fs::create_dir_all(root.join(repository).join(".git/objects")).unwrap();
+            std::fs::create_dir_all(root.join(repository).join(".git/refs")).unwrap();
+            std::fs::write(root.join(repository).join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let main_of = |path: &str| session_main_checkout(&root, &root.join(path));
+        assert_eq!(main_of(".automatic/worktrees/.sets/one/crm"), root.join("crm"));
+        for other in [
+            ".automatic/worktrees/.sets/one",
+            ".automatic/worktrees/.sets/one/web",
+            ".automatic/worktrees/.sets/one/.hidden",
+            ".automatic/worktrees/.sets/one/crm/src",
+            ".automatic/worktrees/sets/one/crm",
+        ] {
+            assert_eq!(main_of(other), root, "{other}");
+        }
+        assert!(is_session_set_folder(&root, &root.join(".automatic/worktrees/.sets/one")));
+        assert!(!is_session_set_folder(&root, &root.join(".automatic/worktrees/one")));
+        // Nothing there is a worktree that git knows.
+        let planted = root.join(".automatic/worktrees/.sets/one/crm");
+        std::fs::create_dir_all(planted.join(".git")).unwrap();
+        assert!(!is_session_set_worktree(&root, &planted));
     }
 }

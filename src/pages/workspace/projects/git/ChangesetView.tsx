@@ -12,6 +12,8 @@ import { GitWriteProvider, useGitWrite } from "./useGitWrite";
 
 const PLAIN = "h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover disabled:opacity-40";
 
+const NO_FILES: readonly string[] = [];
+
 /** The engine checks each repository's own trust. This view turns controls off by it too. */
 const CHECKED_PER_REPOSITORY = { trustCheckedElsewhere: true };
 
@@ -20,12 +22,15 @@ const CHECKED_PER_REPOSITORY = { trustCheckedElsewhere: true };
  * them all. Each repository has its own branch, trust and staged files, and
  * gets its own commit with the shared message. With `session`, each is that
  * agent session's checkout of the repository. `onOpen` shows one repository
- * alone. `tick` changes when everything should be read again.
+ * alone. `beforeSession` names files that were changed before the session
+ * started: they are marked, and Stage all leaves them out. `tick` changes
+ * when everything should be read again.
  */
 export function ChangesetView({
   projectKey,
   session,
   repositories,
+  beforeSession,
   tick,
   onChanged,
   onOpen,
@@ -33,6 +38,7 @@ export function ChangesetView({
   projectKey: string;
   session?: string;
   repositories: readonly string[];
+  beforeSession?: ReadonlyMap<string, readonly string[]>;
   tick: number;
   onChanged: () => void;
   onOpen?: (repository: string) => void;
@@ -44,7 +50,7 @@ export function ChangesetView({
       <div className="space-y-3">
         {repositories.map((name) => (
           <RepositoryProvider key={name} name={name}>
-            <RepositorySection projectKey={projectKey} session={session} name={name} tick={tick} onChanged={onChanged} onOpen={onOpen} onState={report} />
+            <RepositorySection projectKey={projectKey} session={session} name={name} before={beforeSession?.get(name) ?? NO_FILES} tick={tick} onChanged={onChanged} onOpen={onOpen} onState={report} />
           </RepositoryProvider>
         ))}
         <WriteError />
@@ -69,6 +75,7 @@ function RepositorySection({
   projectKey,
   session,
   name,
+  before,
   tick,
   onChanged,
   onOpen,
@@ -77,6 +84,7 @@ function RepositorySection({
   projectKey: string;
   session?: string;
   name: string;
+  before: readonly string[];
   tick: number;
   onChanged: () => void;
   onOpen?: (repository: string) => void;
@@ -104,6 +112,9 @@ function RepositorySection({
           ...[...status.unstaged, ...status.untracked].map((entry) => ({ entry, staged: false, conflict: false })),
         ];
 
+  const notStaged = status === null ? [] : [...status.unstaged, ...status.untracked].map((entry) => entry.path);
+  const toStage = notStaged.filter((path) => !before.includes(path));
+
   return (
     <section aria-label={name} className="rounded-lg border border-border-strong/40 bg-bg-input">
       <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-[12px]">
@@ -120,8 +131,8 @@ function RepositorySection({
           </>
         )}
         <span className="flex-1" />
-        {status !== null && status.unstaged.length + status.untracked.length > 0 && (
-          <button type="button" disabled={off || status.conflicted.length > 0} onClick={() => stage(null, true)} aria-label={`Stage all in ${name}`} className={PLAIN}>
+        {status !== null && toStage.length > 0 && (
+          <button type="button" disabled={off || status.conflicted.length > 0} onClick={() => stage(before.length === 0 ? null : toStage, true)} aria-label={`Stage all in ${name}`} className={PLAIN}>
             Stage all
           </button>
         )}
@@ -152,6 +163,7 @@ function RepositorySection({
               <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-base" title={entry.path}>
                 {entry.path}
               </span>
+              {before.includes(entry.path) && <span className="shrink-0 text-[10px] text-text-muted">from before</span>}
               {conflict && <Pill tone="warn">Conflict</Pill>}
             </li>
           ))}

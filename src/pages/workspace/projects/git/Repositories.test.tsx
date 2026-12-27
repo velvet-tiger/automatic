@@ -153,6 +153,11 @@ describe("the repository rules", () => {
       sessions: [session("a", "/k/.automatic/worktrees/crm/x"), session("b", "/k/.automatic/worktrees/web/x"), session("c", "/k/.automatic/worktrees/crm-old/x")],
       askAgent,
     };
+    const inSet = { ...session("set", "/k/.automatic/worktrees/.sets/x"), worktreeBranch: null, repositories: [{ name: "web", folder: "/k/.automatic/worktrees/.sets/x/web", branch: "session/s" }] };
+    const inFolder = { ...session("folder", "/k"), worktreeBranch: null, repositories: [{ name: "web", folder: "/k/web", branch: null }] };
+    const web = linksForRepository({ sessions: [inSet, inFolder] }, "web").sessions;
+    expect(web?.map((s) => [s.id, s.folder, s.worktreeBranch])).toEqual([["set", "/k/.automatic/worktrees/.sets/x/web", "session/s"]]);
+    expect(linksForRepository({ sessions: [inSet, inFolder] }, "crm").sessions).toEqual([]);
     const scoped = linksForRepository(links, "crm");
     expect(scoped.sessions?.map((s) => s.id)).toEqual(["a"]);
     void scoped.askAgent?.({ title: "t", prompt: "Review it.", edits: false });

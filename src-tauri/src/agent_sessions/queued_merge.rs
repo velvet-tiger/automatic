@@ -57,6 +57,9 @@ pub enum MergeWait {
     IntoMoved { into: String },
     /// The session's agent is in a turn.
     AgentWorking,
+    /// The repository of this name in the session waits. A session that
+    /// works on several merges all of them or none.
+    InRepository(String, Box<MergeWait>),
 }
 
 /// Which other items of the queue a [`MergeWait`] holds up too.
@@ -81,6 +84,7 @@ impl MergeWait {
             | Self::OtherBranch { .. }
             | Self::IntoMoved { .. } => WaitScope::SameTarget,
             Self::AgentWorking => WaitScope::Session,
+            Self::InRepository(_, wait) => wait.scope(),
         }
     }
 
@@ -90,6 +94,7 @@ impl MergeWait {
         match self {
             Self::Locked(_) | Self::OperationInProgress | Self::Uncommitted { .. } | Self::OtherBranch { .. } => true,
             Self::GitBusy | Self::IntoMoved { .. } | Self::AgentWorking => false,
+            Self::InRepository(_, wait) => wait.agent_can_fix(),
         }
     }
 }
@@ -106,6 +111,7 @@ impl std::fmt::Display for MergeWait {
             Self::OtherBranch { into } => write!(f, "{into} is not checked out in any folder."),
             Self::IntoMoved { into } => write!(f, "{into} changed while the merge was prepared."),
             Self::AgentWorking => f.write_str("The agent is working on a turn."),
+            Self::InRepository(name, wait) => write!(f, "{name}: {wait}"),
         }
     }
 }
@@ -122,6 +128,9 @@ pub enum QueueStep {
     /// The merge stopped and could not be undone, so the main checkout is
     /// left part way through it. The events are the chat's record.
     HalfMerged(Vec<SessionEvent>),
+    /// The session works on several repositories, and this is what became of
+    /// them. Its `wait` is `None`: a session that waits is [`Self::Wait`].
+    Set(super::set_merge::SetMerge),
     /// It cannot merge yet.
     Wait(MergeWait),
     /// The item left the queue, or was queued again at a new commit, before
@@ -133,16 +142,26 @@ pub enum QueueStep {
 /// reason when it has no branch to merge, nowhere it could ever merge, or no
 /// commits the other branch lacks. `hints` are as for [`super::session_git::merge_target`].
 pub fn branch_to_queue(checkout: &GitCheckout, hints: MergeHints) -> Result<QueuedBranch, String> {
+    match work_now(checkout, hints)? {
+        (work, false) => Ok(work),
+        (work, true) => {
+            Err(format!("{} has no commits that {} lacks, so there is nothing to merge.", work.branch, work.into))
+        }
+    }
+}
+
+/// The branch the session in `checkout` would merge now, and whether the
+/// branch it merges into has all of it already. Refused as
+/// [`branch_to_queue`] is, except for that.
+pub(super) fn work_now(checkout: &GitCheckout, hints: MergeHints) -> Result<(QueuedBranch, bool), String> {
     let repo = open_session_repo(checkout)?;
     let pair = merge_pair_in(&repo.branches()?, hints)?;
     if let Some(reason) = never_checked_out(checkout, &pair) {
         return Err(reason);
     }
     let head = branch_commit(&repo, &pair.branch)?;
-    if is_merged(&repo, &head, &pair.main)? {
-        return Err(format!("{} has no commits that {} lacks, so there is nothing to merge.", pair.branch, pair.main));
-    }
-    Ok(QueuedBranch { branch: pair.branch, head, into: pair.main })
+    let merged = is_merged(&repo, &head, &pair.main)?;
+    Ok((QueuedBranch { branch: pair.branch, head, into: pair.main }, merged))
 }
 
 /// Why the branch `pair` merges into can never be checked out while the
@@ -165,6 +184,39 @@ pub struct CheckedMerge {
     main_repo: GitRepo,
     /// The commit that branch was at.
     into_head: String,
+    /// How many commits come in.
+    commits: u64,
+}
+
+impl CheckedMerge {
+    /// How many commits the merge brings in.
+    pub fn commits(&self) -> u64 {
+        self.commits
+    }
+
+    /// The files git does not track in the main checkout that merging
+    /// `queued` would write over. Git refuses such a merge once it starts,
+    /// which is too late when it is one of several. Files git ignores are
+    /// left out, as git itself writes over those.
+    pub(super) fn untracked_in_the_way(&self, queued: &QueuedBranch) -> Result<Vec<String>, String> {
+        let range = format!("{}...{}", self.into_head, queued.head);
+        let added = self.main_repo.output(&["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", &range, "--"], "list the files the merge adds")?;
+        let added = crate::core::git_ops::diff::split_nul(&added);
+        if added.is_empty() {
+            return Ok(Vec::new());
+        }
+        let untracked = self.main_repo.output(&["ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"], "list the untracked files")?;
+        let inside = |path: &str, folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+        // A file where the merge needs a folder stops it too, and the reverse.
+        let mut found = crate::core::git_ops::diff::split_nul(&untracked);
+        let added_set: std::collections::HashSet<&str> = added.iter().map(String::as_str).collect();
+        found.retain(|file| {
+            added_set.contains(file.as_str())
+                || file.match_indices('/').any(|(at, _)| added_set.contains(&file[..at]))
+                || added.iter().any(|path| inside(path, file))
+        });
+        Ok(found)
+    }
 }
 
 /// What [`check_queued`] found.
@@ -231,7 +283,7 @@ fn ready_to_merge(store: &TrustStore, checkout: &GitCheckout, hints: MergeHints,
     let preview = main_repo.integrate_preview(IntegrateAction::Merge, &target.branch)?;
     Ok(match stopped_by_preview(&preview, queued) {
         Some(step) => Checked::Done(step),
-        None => Checked::Merge(CheckedMerge { folder: target.folder, main_repo, into_head: preview.current_head }),
+        None => Checked::Merge(CheckedMerge { folder: target.folder, main_repo, into_head: preview.current_head, commits: preview.total }),
     })
 }
 
@@ -394,7 +446,7 @@ pub fn conflict_event(queued: &QueuedBranch, files: usize, nothing_merged: bool)
 }
 
 /// The chat's record of a queued merge that did not happen, and why.
-fn refused(queued: &QueuedBranch, reason: &str) -> SessionEvent {
+pub(super) fn refused(queued: &QueuedBranch, reason: &str) -> SessionEvent {
     SessionEvent::GitStopped {
         action: SessionGitAction::Merge,
         reason: GitStopReason::Failed,

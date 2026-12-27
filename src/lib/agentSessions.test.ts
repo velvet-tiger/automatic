@@ -124,7 +124,9 @@ import {
   resolveStart,
   type SessionDefaults,
   archiveCleanupMessage,
-  parseArchiveCleanup,
+  archiveCleanupsMessage,
+  sessionBranch,
+  parseArchiveCleanups,
   type ArchiveCleanup,
   type AgentId,
   type PermissionMode,
@@ -1968,6 +1970,7 @@ describe("details sidebar width", () => {
 
 describe("archive cleanup", () => {
   const cleanup = (over: Partial<ArchiveCleanup> = {}): ArchiveCleanup => ({
+    repository: null,
     folder: "/work/app/.automatic/worktrees/session-x",
     branchName: "session/x",
     worktree: "removed",
@@ -1989,18 +1992,28 @@ describe("archive cleanup", () => {
     keptFileCount: 1,
   };
 
+  const one = (raw: unknown) => parseArchiveCleanups([raw])[0];
+
   it("reads the flat object the backend sends", () => {
-    expect(parseArchiveCleanup(wire)).toEqual(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree", keptFiles: ["a.txt"], keptFileCount: 1 }));
+    expect(one(wire)).toEqual(cleanup({ worktree: "kept_changes", branch: "kept_with_worktree", keptFiles: ["a.txt"], keptFileCount: 1 }));
   });
 
   it("reads the other branch the worktree was on, and refuses one that is not a name", () => {
-    expect(parseArchiveCleanup({ ...wire, otherBranch: "feature/y" })?.otherBranch).toBe("feature/y");
-    expect(parseArchiveCleanup({ ...wire, otherBranch: null })?.otherBranch).toBeNull();
-    expect(() => parseArchiveCleanup({ ...wire, otherBranch: 3 })).toThrow(/not a name/);
+    expect(one({ ...wire, otherBranch: "feature/y" })?.otherBranch).toBe("feature/y");
+    expect(one({ ...wire, otherBranch: null })?.otherBranch).toBeNull();
+    expect(() => one({ ...wire, otherBranch: 3 })).toThrow(/not a name/);
   });
 
-  it("reads null as archiving that left the worktree alone", () => {
-    expect(parseArchiveCleanup(null)).toBeNull();
+  it("reads an empty list as archiving that left the worktree alone, and refuses anything but a list", () => {
+    expect(parseArchiveCleanups([])).toEqual([]);
+    expect(() => parseArchiveCleanups(null)).toThrow(/not a list/);
+    expect(() => parseArchiveCleanups(wire)).toThrow(/not a list/);
+  });
+
+  it("reads which repository each worktree belongs to", () => {
+    const read = parseArchiveCleanups([{ ...wire, repository: "api" }, { ...wire, repository: "web" }]);
+    expect(read.map((c) => c.repository)).toEqual(["api", "web"]);
+    expect(() => parseArchiveCleanups([{ ...wire, repository: 3 }])).toThrow(/not a name/);
   });
 
   it("accepts every worktree and branch outcome, and a problem", () => {
@@ -2021,7 +2034,7 @@ describe("archive cleanup", () => {
     const branches = ["deleted", "already_gone", "kept_unmerged", "kept_with_worktree", "failed"] as const;
     for (const worktree of worktrees) {
       for (const branch of branches) {
-        expect(parseArchiveCleanup({ ...wire, worktree, branch, problem: "git said no" })).toEqual(
+        expect(one({ ...wire, worktree, branch, problem: "git said no" })).toEqual(
           cleanup({ worktree, branch, problem: "git said no", keptFiles: ["a.txt"], keptFileCount: 1 }),
         );
       }
@@ -2029,26 +2042,48 @@ describe("archive cleanup", () => {
   });
 
   it("rejects an unknown worktree or branch outcome", () => {
-    expect(() => parseArchiveCleanup({ ...wire, worktree: "wiped" })).toThrow(/unknown worktree outcome wiped/);
-    expect(() => parseArchiveCleanup({ ...wire, branch: "gone" })).toThrow(/unknown branch outcome gone/);
+    expect(() => one({ ...wire, worktree: "wiped" })).toThrow(/unknown worktree outcome wiped/);
+    expect(() => one({ ...wire, branch: "gone" })).toThrow(/unknown branch outcome gone/);
   });
 
   it("rejects a value that is not an object, a missing folder, or a problem that is not text", () => {
-    expect(() => parseArchiveCleanup("removed")).toThrow(/not an object/);
-    expect(() => parseArchiveCleanup({ ...wire, folder: undefined })).toThrow(/no folder or branch name/);
-    expect(() => parseArchiveCleanup({ ...wire, problem: 3 })).toThrow(/not text/);
+    expect(() => one("removed")).toThrow(/not an object/);
+    expect(() => one({ ...wire, folder: undefined })).toThrow(/no folder or branch name/);
+    expect(() => one({ ...wire, problem: 3 })).toThrow(/not text/);
   });
 
   it("rejects kept files that are not names, or a count that is not a number", () => {
-    expect(() => parseArchiveCleanup({ ...wire, keptFiles: undefined })).toThrow(/not a list of names/);
-    expect(() => parseArchiveCleanup({ ...wire, keptFiles: [3] })).toThrow(/not a list of names/);
-    expect(() => parseArchiveCleanup({ ...wire, keptFileCount: "1" })).toThrow(/not a number/);
+    expect(() => one({ ...wire, keptFiles: undefined })).toThrow(/not a list of names/);
+    expect(() => one({ ...wire, keptFiles: [3] })).toThrow(/not a list of names/);
+    expect(() => one({ ...wire, keptFileCount: "1" })).toThrow(/not a number/);
+  });
+});
+
+describe("sessions over several repositories", () => {
+  it("names the repository on a git result, and leaves the other notices alone", () => {
+    const first = applyEvent(EMPTY_SESSION, { type: "repositoriesAdded", repositories: [{ name: "crm", folder: "/k/crm" }] });
+    const view = applyEvent(first, {
+      type: "inRepository",
+      repository: "web",
+      event: { type: "gitActed", action: "commit", branch: "session/x", commit: "0123456789abcdef" },
+    });
+    expect(view.entries).toHaveLength(2);
+    expect(view.entries[0]).toMatchObject({ topic: "worktree", text: "Added crm to this session." });
+    expect(view.entries[1]).toMatchObject({ topic: "git", text: expect.stringMatching(/^web: /), git: { repository: "web", branch: "session/x" } });
+  });
+
+  it("finds the branch of its worktrees, and none for a session in the project folder", () => {
+    const repositories = [{ name: "crm", folder: "/k/crm" }];
+    expect(sessionBranch({ worktreeBranch: "session/x" })).toBe("session/x");
+    expect(sessionBranch({ worktreeBranch: null, repositories })).toBeNull();
+    expect(sessionBranch({ worktreeBranch: null, repositories: [{ ...repositories[0]!, branch: "session/y" }] })).toBe("session/y");
   });
 });
 
 describe("archive cleanup message", () => {
   const REMOVED = "Removed the worktree. Files git ignores in it, such as build output, went with it.";
   const cleanup = (over: Partial<ArchiveCleanup>): ArchiveCleanup => ({
+    repository: null,
     folder: "/work/app/.automatic/worktrees/session-x",
     branchName: "session/x",
     worktree: "removed",
@@ -2061,7 +2096,18 @@ describe("archive cleanup message", () => {
   });
 
   it("says nothing when archiving left the worktree alone", () => {
-    expect(archiveCleanupMessage(null)).toBeNull();
+    expect(archiveCleanupsMessage([])).toBeNull();
+  });
+
+  it("names the repository on each line of a session that works on several", () => {
+    const text = archiveCleanupsMessage([
+      cleanup({ repository: "api" }),
+      cleanup({ repository: "web", worktree: "kept_changes", branch: "kept_with_worktree", keptFiles: ["a.txt"], keptFileCount: 1 }),
+    ]);
+    const lines = text?.split("\n") ?? [];
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^api: Removed the worktree/);
+    expect(lines[1]).toMatch(/^web: .*a\.txt/);
   });
 
   it("says the worktree and branch went", () => {

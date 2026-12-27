@@ -12,6 +12,7 @@ import {
   projectPillClass,
   saveGrouping,
   savedGrouping,
+  sessionBranch,
   sessionDotState,
   sessionsForProject,
   sessionsForProjects,
@@ -118,7 +119,7 @@ const SETTLED_WORK: ReadonlySet<NextStepState> = new Set<NextStepState>(["merged
  * read, so one without a state is treated as unchecked.
  */
 function unsettledWork(session: SessionSummary): string | null {
-  if (!session.worktreeBranch) return null;
+  if (sessionBranch(session) === null) return null;
   const state = session.workState ?? null;
   if (state !== null && SETTLED_WORK.has(state)) return null;
   if (state === "uncommitted") return "It has uncommitted changes.";
@@ -148,7 +149,7 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
   const unsettled = action === "archive" ? unsettledWork(session) : null;
   if (unsettled !== null) return cutsOffWork(session) ? `Stops the session first. ${unsettled}` : unsettled;
   if (!cutsOffWork(session)) return "Are you sure?";
-  if (action === "archive" && session.worktreeBranch) return "Stops the session first. Its worktree may also be removed.";
+  if (action === "archive" && sessionBranch(session) !== null) return "Stops the session first. Its worktree may also be removed.";
   return "Stops the session first.";
 }
 

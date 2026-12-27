@@ -11,6 +11,7 @@ import type { AgentId, AgentSetup, ModelOption, SessionDefaults } from "../../..
 import { agentSetup } from "../../../test/agentSetup";
 import { chooseModel, openModelPicker } from "../../../test/footerPickers";
 import { OPEN_SETTINGS_PAGE_EVENT } from "../../../lib/settingsNavigation";
+import { untrustedFolder } from "../../../test/folderTrust";
 import { sessionFixture } from "../../../test/agentMapFixtures";
 import { deleteWorkType, GENERAL_WORK_TYPE, type WorkType } from "../../../lib/workTypes";
 
@@ -1038,5 +1039,94 @@ describe("NewSession work types", () => {
     window.removeEventListener(OPEN_SETTINGS_PAGE_EVENT, onOpen);
     expect(page).toBe("work-types");
     expect(typeButton()).toHaveTextContent("Work type: General");
+  });
+});
+
+describe("NewSession over several repositories", () => {
+  const SET = "/tmp/app/.automatic/worktrees/.sets/fix-1";
+  const calls = (command: string) => invokeMock.mock.calls.filter(([cmd]) => cmd === command).map(([, args]) => args);
+  const trustOf = (trusted: readonly string[]) => [
+    { repository: null, trust: untrustedFolder(SET, "set-fp", { trusted: true }) },
+    ...["crm", "web"].map((repository) => ({ repository, trust: untrustedFolder(`${SET}/${repository}`, `${repository}-fp`, { trusted: trusted.includes(repository) }) })),
+  ];
+  const made = (trusted: readonly string[]) => ({
+    folder: SET,
+    branch: "fix/1",
+    repositories: ["crm", "web"].map((name) => ({ name, folder: `${SET}/${name}`, startBranch: "main" })),
+    warnings: [],
+    trust: trustOf(trusted),
+  });
+
+  async function start(over: Parameters<typeof mockInvoke>[0]) {
+    mockInvoke({
+      read_settings: { agent_session_defaults: { ...DEFAULTS, agent: "claude" } },
+      agent_session_models: MODELS.claude,
+      agent_session_default_choice: { model: null, effort: null },
+      agent_session_worktree_repositories: { projectIsRepository: false, repositories: ["crm", "sdk", "web"] },
+      agent_session_start: "session-1",
+      agent_session_prompt: "sent",
+      ...over,
+    });
+    renderScreen();
+    // The first repository is chosen until the user picks others.
+    fireEvent.click(await screen.findByRole("button", { name: "Repositories: crm" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "web" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "New branch" }), { target: { value: "fix/1" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Add a field" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  }
+
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+  });
+
+  it("makes one folder with every picked repository and starts there", async () => {
+    await start({ agent_session_create_set: made(["crm", "web"]) });
+    await waitFor(() => expect(calls("agent_session_start")).toHaveLength(1));
+    expect(calls("agent_session_create_set")).toEqual([{ project: "key-app", branch: "fix/1", repositories: ["crm", "web"], agent: "claude" }]);
+    expect(calls("agent_session_start")[0]).toMatchObject({
+      worktree: null,
+      set: { folder: SET, branch: "fix/1", repositories: [{ name: "crm", startBranch: "main" }, { name: "web", startBranch: "main" }] },
+    });
+    expect(calls("agent_session_check_out_worktree")).toEqual([]);
+  });
+
+  it("reviews only the repositories that are not trusted, and does not start before they are", async () => {
+    await start({ agent_session_create_set: made(["crm"]), agent_session_trust_set: null });
+    expect(await screen.findByRole("region", { name: "web" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "crm" })).toBeNull();
+    expect(calls("agent_session_start")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Trust and start" }));
+    await waitFor(() => expect(calls("agent_session_start")).toHaveLength(1));
+    expect(calls("agent_session_trust_set")).toEqual([
+      { project: "key-app", folder: SET, accepted: [{ repository: "web", shown: expect.objectContaining({ fingerprint: "web-fp" }), shownProject: null }] },
+    ]);
+  });
+
+  it("starts nothing when the worktrees cannot be made, and makes them on the next try", async () => {
+    let fail = true;
+    await start({
+      agent_session_create_set: () => (fail ? Promise.reject("web: the branch exists") : made(["crm", "web"])),
+    });
+    expect(await screen.findByText(/web: the branch exists/)).toBeInTheDocument();
+    expect(calls("agent_session_start")).toEqual([]);
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(calls("agent_session_start")).toHaveLength(1));
+  });
+
+  it("keeps the folder after a cancelled review, and reads its trust again", async () => {
+    await start({ agent_session_create_set: made(["crm"]), agent_session_set_trust: trustOf(["crm", "web"]) });
+    await screen.findByRole("region", { name: "web" });
+    // The start's own Cancel is above the review's.
+    fireEvent.click(screen.getAllByRole("button", { name: "Cancel" }).slice(-1)[0]!);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(calls("agent_session_start")).toHaveLength(1));
+    expect(calls("agent_session_create_set")).toHaveLength(1);
+    expect(calls("agent_session_set_trust")).toEqual([{ project: "key-app", folder: SET, repositories: ["crm", "web"], agent: "claude" }]);
   });
 });

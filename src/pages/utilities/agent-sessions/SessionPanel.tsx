@@ -62,6 +62,8 @@ import {
   type PendingPermission,
   type PermissionMode,
   isPaused,
+  repositoryNames,
+  sessionBranch,
   sessionDotState,
   awaitedTasks,
   type SessionRequest,
@@ -495,13 +497,17 @@ export default function SessionPanel({
   const gitTick = useRefreshTick(NEXT_STEP_REFRESH_MS, nextStepWanted && !nextStepHidden);
   const nextStep = useNextStep(session.id, nextStepWanted, `${gitVersion}:${gitResults}:${gitTick}`);
   const stepActions = nextStep && nextStepWanted && !nextStepHidden ? nextStepActions(nextStep) : null;
-  const stepInGitFolder = nextStep !== null && directGitApplies(nextStep, Boolean(session.worktreeBranch));
+  // A session over several repositories in the project folder has no branch
+  // of its own, so neither the merge preview nor the queue can merge it.
+  const ownBranch = sessionBranch(session);
+  const canMerge = ownBranch !== null || !session.repositories?.length;
+  const stepInGitFolder = nextStep !== null && directGitApplies(nextStep, ownBranch !== null);
   // Read whatever the session does and whatever the Git plugin
   // says now: the queue merges in the background, so a session queued
   // before must show its place and be able to leave.
-  const mergeQueue = useMergeQueue(session.project, session.id, hasRail && hasMergeQueue, gitChanged);
-  const directActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions) : stepActions;
-  const offerQueue = nextStep !== null && offersMergeQueue(nextStep.state, stepInGitFolder && directGit);
+  const mergeQueue = useMergeQueue(session.project, session.id, hasRail && hasMergeQueue && canMerge, gitChanged);
+  const directActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions, canMerge) : stepActions;
+  const offerQueue = nextStep !== null && offersMergeQueue(nextStep.state, stepInGitFolder && directGit && canMerge);
   const mergeActions = directActions !== null && mergeQueue.known ? withMergeAndArchive(directActions) : directActions;
   const nextActions =
     mergeActions === null
@@ -524,6 +530,17 @@ export default function SessionPanel({
     setMainBranch(nextStep.mainBranch);
     setLastStep(nextStep);
   }, [nextStep, stepInGitFolder]);
+  // A session in the project folder lists the repositories it changed, once
+  // that is known. One in its own folder of worktrees lists them all.
+  const gitRepositories = useMemo(() => {
+    const steps = lastStep?.repositories ?? [];
+    const names = repositoryNames({ repositories: session.repositories });
+    const shown = ownBranch === null && steps.length > 0 ? names.filter((name) => steps.some((s) => s.name === name)) : names;
+    return shown.map((name) => {
+      const step = steps.find((s) => s.name === name);
+      return { name, beforeSession: step?.beforeSessionFiles ?? [], uncommitted: step?.uncommittedFiles ?? 0 };
+    });
+  }, [session.repositories, ownBranch, lastStep]);
   // Kept in a ref so askCommit changes only with the step and canSend,
   // which keeps the git context, and every git card, from changing each render.
   const sendRequest = useRef((message: string) => {
@@ -647,7 +664,7 @@ export default function SessionPanel({
               {session.title ?? "New session"}
             </span>
           )}
-          {session.worktreeBranch && <WorktreeLabel branch={session.worktreeBranch} folder={session.folder} />}
+          {ownBranch !== null && <WorktreeLabel branch={ownBranch} folder={session.folder} />}
           {ui2 && hasRail && <ContextRail />}
           <div className="ml-auto shrink-0 flex items-center gap-1">
             {!running && canResume && (
@@ -968,7 +985,7 @@ export default function SessionPanel({
             onCompact: compactable ? onCompact : undefined,
             support: usageSupport,
           }}
-          changes={orchestratorScope === null ? { sessionId: session.id, turnActive: turnRunning } : null}
+          changes={orchestratorScope === null ? { sessionId: session.id, projectKey: session.project, repositories: session.repositories, turnActive: turnRunning } : null}
           subagents={sidebarSubagents(view.entries)}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
@@ -1002,7 +1019,8 @@ export default function SessionPanel({
       sessionId={session.id}
       projectKey={session.project}
       directory={projectDirectory}
-      worktree={session.worktreeBranch ? { branch: session.worktreeBranch, folder: session.folder } : null}
+      worktree={ownBranch !== null ? { branch: ownBranch, folder: session.folder } : null}
+      repositories={session.repositories}
       turnActive={turnRunning}
       running={running}
       changesOn={orchestratorScope === null}
@@ -1021,6 +1039,8 @@ export default function SessionPanel({
         enabled={directGit}
         projectKey={session.project}
         sessionId={session.id}
+        repositories={gitRepositories}
+        inSet={ownBranch !== null}
         turnActive={turnRunning}
         beforeSession={beforeSession}
         mainBranch={mainBranch}

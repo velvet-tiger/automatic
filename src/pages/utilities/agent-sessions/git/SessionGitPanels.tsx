@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
+import { ChangesetView } from "../../../workspace/projects/git/ChangesetView";
 import { CommitBox } from "../../../workspace/projects/git/CommitBox";
 import { parseIntegrateOutcome, parseNothing, parseSessionMergePreview } from "../../../workspace/projects/git/gitTypes";
 import { shortHash } from "../../../workspace/projects/git/logic";
@@ -8,11 +9,9 @@ import { useGitRead } from "../../../workspace/projects/git/useGitRead";
 import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
 import { commitsText, integrateNotice, previewLines } from "../../../workspace/projects/git/writeLogic";
 import { commitFiles, mergeAskNote, sessionFilesToStage } from "./sessionGitLogic";
+import { AskInstead, LINK, PLAIN, PRIMARY } from "./panelParts";
+import { SetMergePanel } from "./SetMergePanel";
 import { useOptionalSessionGit, type SessionGit, type SessionGitOrigin } from "./SessionGit";
-
-const LINK = "text-[11px] text-text-muted underline decoration-dotted underline-offset-[3px] hover:text-text-base disabled:opacity-40";
-const PLAIN = "h-6 px-2 rounded-md border border-border-strong/50 text-[11px] text-text-base hover:bg-surface-hover disabled:opacity-40";
-const PRIMARY = "h-6 px-2 rounded-md bg-brand hover:bg-brand-hover text-[11px] text-white disabled:opacity-40 disabled:cursor-not-allowed";
 
 /**
  * When a panel opens: read the session's git state again, so it does not
@@ -42,20 +41,6 @@ export function SessionTrustNotice({ git }: { git: SessionGit }) {
 }
 
 /**
- * "Ask the agent instead": sends the message the button sent before. A
- * small link, or a full button when `prominent`, for a step Automatic
- * cannot finish on its own.
- */
-function AskInstead({ onAsk, prominent = false }: { onAsk?: () => void; prominent?: boolean }) {
-  if (onAsk === undefined) return null;
-  return (
-    <button type="button" onClick={() => onAsk()} className={prominent ? PLAIN : LINK}>
-      Ask the agent instead
-    </button>
-  );
-}
-
-/**
  * The session's commit box: its changed files, each staged with a check
  * box, then the Git area's own commit box. When it opens, it stages the
  * session's files once and then writes a message with AI, so a commit
@@ -78,7 +63,33 @@ export function SessionCommitBox({
 }) {
   const git = useOptionalSessionGit();
   if (git === null) return null;
+  if (git.repositories.length > 0) return <RepositoriesCommitPanel git={git} origin={origin} onAsk={onAsk} onDone={onDone} />;
   return <CommitPanel git={git} origin={origin} beforeSession={beforeSession ?? git.beforeSession} onAsk={onAsk} onDone={onDone} />;
+}
+
+/** The commit box of a session that works on several repositories: one message, and a commit in each one ticked. */
+function RepositoriesCommitPanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: SessionGitOrigin; onAsk?: () => void; onDone: () => void }) {
+  useOpenAt(git, origin);
+  const before = useMemo(() => new Map(git.repositories.map((r) => [r.name, r.beforeSession])), [git.repositories]);
+  return (
+    <div role="region" aria-label="Commit this session's changes" className="space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar p-2.5 text-[12px]">
+      <ChangesetView
+        projectKey={git.projectKey}
+        session={git.sessionId}
+        repositories={git.repositories.map((r) => r.name)}
+        beforeSession={before}
+        tick={git.version}
+        onChanged={git.changed}
+      />
+      <div className="flex items-center gap-3">
+        <AskInstead onAsk={onAsk} />
+        <span className="flex-1" />
+        <button type="button" onClick={onDone} className={PLAIN}>
+          Close
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function CommitPanel({
@@ -186,6 +197,7 @@ export function SessionMergePanel({
 }) {
   const git = useOptionalSessionGit();
   if (git === null) return null;
+  if (git.repositories.length > 0) return <RepositoriesMergePanel git={git} origin={origin} onAsk={onAsk} onDone={onDone} />;
   return <MergePanel git={git} origin={origin} onAsk={onAsk} onDone={onDone} />;
 }
 
@@ -201,6 +213,11 @@ export function useSessionMergePreview(git: SessionGit, enabled = true) {
     `${git.projectKey}\n${git.sessionId}`,
     git.version,
   );
+}
+
+function RepositoriesMergePanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: SessionGitOrigin; onAsk?: (note: string | null) => void; onDone: () => void }) {
+  useOpenAt(git, origin);
+  return <SetMergePanel git={git} onAsk={onAsk} onDone={onDone} />;
 }
 
 function MergePanel({

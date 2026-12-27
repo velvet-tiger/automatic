@@ -40,6 +40,16 @@ export interface NextStep {
   sessionCommits: number | null;
   /** The start of the HEAD commit's hash. */
   head: string | null;
+  /**
+   * For a session that works on several repositories, each one's own step.
+   * The fields above then sum them up. Missing for any other session.
+   */
+  repositories?: RepositoryStep[];
+}
+
+/** The next step of one repository of a session. */
+export interface RepositoryStep extends Omit<NextStep, "repositories"> {
+  name: string;
 }
 
 /** A button that sends `message` to the agent. */
@@ -172,6 +182,20 @@ function pathList(value: unknown): string[] {
 
 /** `agent_session_next_step`'s reply, checked. Throws with what was wrong. */
 export function parseNextStep(value: unknown): NextStep {
+  const step = parseOneStep(value);
+  const repositories = isRecord(value) ? value.repositories : undefined;
+  if (repositories === undefined) return step;
+  if (!Array.isArray(repositories)) throw new Error("The next step's repositories are not a list.");
+  return {
+    ...step,
+    repositories: repositories.map((entry: unknown) => {
+      if (!isRecord(entry) || typeof entry.name !== "string") throw new Error("A repository in the next step has no name.");
+      return { name: entry.name, ...parseOneStep(entry) };
+    }),
+  };
+}
+
+function parseOneStep(value: unknown): NextStep {
   if (!isRecord(value)) throw new Error("The next step reply is not an object.");
   const state = value.state;
   if (typeof state !== "string" || !STATES.includes(state as NextStepState)) {
@@ -326,6 +350,7 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
  * commit. The Next Step bar, the rail and the chat's git cards all send it.
  */
 export function mergeRequest(step: NextStep): NextStepSend {
+  if (repositoriesOf(step).length > 0) return mergeEachRequest(withCommits(repositoriesOf(step)));
   const branch = step.branch ?? "the current branch";
   const main = step.mainBranch ?? "main";
   const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
@@ -335,6 +360,128 @@ export function mergeRequest(step: NextStep): NextStepSend {
     kind: "send",
     message: `Merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}`,
   };
+}
+
+/** The repositories of `step`, when the session works on several. */
+function repositoriesOf(step: NextStep): RepositoryStep[] {
+  return step.repositories ?? [];
+}
+
+/**
+ * The repositories in `steps` as a list for a message to the agent: each
+ * one's folder and branch, and the branch it merges into. Names come from
+ * the project folder, so they are quoted as data.
+ */
+function repositoryList(steps: readonly RepositoryStep[]): string {
+  return steps
+    .map((r) => {
+      const into = r.mainBranch !== null && r.mainBranch !== r.branch ? `, main branch ${quotePath(r.mainBranch)}` : "";
+      return `\n- ${quotePath(r.name)}: folder ${quotePath(r.folder)}, branch ${quotePath(r.branch ?? "none")}${into}`;
+    })
+    .join("");
+}
+
+/** The repositories in `steps` with uncommitted work, or with commits to merge. */
+const withChanges = (steps: readonly RepositoryStep[]) => steps.filter((r) => r.state === "uncommitted");
+const withCommits = (steps: readonly RepositoryStep[]) =>
+  steps.filter((r) => r.state === "unmerged" || (r.state === "uncommitted" && (r.aheadOfMain ?? 0) > 0));
+
+/** The files from before the session in each of `steps`, for the agent to leave alone. */
+function repositoryFilesToLeave(steps: readonly RepositoryStep[]): string {
+  return steps
+    .filter((r) => r.beforeSessionFiles.length > 0)
+    .map((r) => `\n${pathsToLeave(r, `In ${quotePath(r.name)}, leave these file paths untouched.`).trim()}`)
+    .join("");
+}
+
+/** The opening of a commit message over several repositories. */
+function commitEachText(steps: readonly RepositoryStep[]): string {
+  return (
+    "Commit this session's changes in each of these repositories, with a commit of its own in each. " +
+    `Commit only the files this session changed, and leave any other uncommitted files alone.${repositoryList(steps)}`
+  );
+}
+
+/** What every merge over several repositories asks for. */
+const MERGE_EACH =
+  "Before you merge anything, check that every one of them can merge without conflicts. If one cannot, merge none and tell me why. " +
+  "Then run each project's checks on its main branch. Keep the worktrees and the branches: archiving this chat removes them.";
+
+function mergeEachRequest(steps: readonly RepositoryStep[]): NextStepSend {
+  return {
+    id: "merge",
+    label: "Merge",
+    kind: "send",
+    message: `Merge this session's branch into the main branch in each of these repositories. ${MERGE_EACH}${repositoryList(steps)}`,
+  };
+}
+
+/** The buttons for a session that works on several repositories. Archiving removes its worktrees, so there is no button to delete them. */
+function repositoriesActions(step: NextStep): NextStepActions | null {
+  const steps = repositoriesOf(step);
+  const explain = (what: string, before: string, list: readonly RepositoryStep[]): NextStepSend => ({
+    id: "explain",
+    label: "Explain changes",
+    kind: "send",
+    message:
+      `Explain what ${what} in each of these repositories do and why, in plain words, and how they fit together. ` +
+      `Say what I should check before I ${before}. Do not change any files.${repositoryList(list)}`,
+  });
+  switch (step.state) {
+    case "uncommitted": {
+      const changed = withChanges(steps);
+      const commit = commitRequest(step);
+      const branched = changed.every((r) => r.branch !== null && r.branch !== r.mainBranch);
+      const leave = repositoryFilesToLeave(changed);
+      const commitAndMerge: NextStepSend = {
+        id: "commitMerge",
+        label: "Commit and merge",
+        kind: "send",
+        message: `${commitEachText(changed)}\n\nThen merge the branch into the main branch in every repository of this session that has commits to merge. ${MERGE_EACH}${leave}`,
+      };
+      const commitAndPr: NextStepSend = {
+        id: "commitPr",
+        label: "Commit and open PRs",
+        kind: "send",
+        message:
+          `${commitEachText(changed)}\n\nThen push each branch and open one pull request per repository into its main branch, ` +
+          "with a title and description that sum up the branch's commits. Link the pull requests to each other. " +
+          `If a repository has no remote, or you cannot open a pull request, stop after its commit and tell me why.${leave}`,
+      };
+      return {
+        quiet: false,
+        actions: [
+          branched ? { ...commit, choices: [commit, commitAndMerge, commitAndPr] } : commit,
+          explain("this session's uncommitted changes", "commit", changed),
+          ARCHIVE,
+        ],
+      };
+    }
+    case "unmerged": {
+      const ahead = withCommits(steps);
+      return {
+        quiet: false,
+        actions: [{ ...mergeEachRequest(ahead), label: `Merge to ${step.mainBranch ?? "main branches"}` }, explain("the commits that are not merged yet", "merge", ahead), ARCHIVE],
+      };
+    }
+    case "merged":
+    case "clean":
+      return { quiet: false, actions: [ARCHIVE] };
+    case "untouched":
+    case "finished":
+      return { quiet: true, actions: [QUIET_ARCHIVE] };
+    case "none":
+      return null;
+  }
+}
+
+/** What one repository's line in the bar says after its name, such as "2 files not committed". */
+export function repositoryStepText(step: RepositoryStep): string {
+  if (step.state === "none") return "Automatic cannot tell where its work stands";
+  if (step.state === "untouched") return "No changes";
+  if (step.state === "finished") return "Worktree removed";
+  const { files, text } = nextStepSummary(step, step.folder);
+  return `${files ?? ""}${text}`;
 }
 
 /** The opening of every commit message: commit the session's own files, after the checks. */
@@ -351,6 +498,10 @@ function commitFirstText(step: NextStep, branch: string): string {
  * bar, the rail and the chat's git cards all send it.
  */
 export function commitRequest(step: NextStep): NextStepSend {
+  if (repositoriesOf(step).length > 0) {
+    const changed = withChanges(repositoriesOf(step));
+    return { id: "commit", label: "Commit", kind: "send", message: commitEachText(changed) + repositoryFilesToLeave(changed) };
+  }
   const message = commitFirstText(step, step.branch ?? "the current branch") + pathsToLeave(step, "Leave these file paths untouched.");
   return { id: "commit", label: "Commit", kind: "send", message };
 }
@@ -397,6 +548,7 @@ function commitAction(step: NextStep, branch: string, main: string): NextStepSen
  * no bar.
  */
 export function nextStepActions(step: NextStep): NextStepActions | null {
+  if (repositoriesOf(step).length > 0) return repositoriesActions(step);
   const branch = step.branch ?? "the current branch";
   const main = step.mainBranch ?? "main";
   switch (step.state) {
@@ -474,7 +626,8 @@ export function nextStepActions(step: NextStep): NextStepActions | null {
  * other states name the commit and branch, and the worktree.
  */
 export function nextStepSummary(step: NextStep, sessionFolder: string): NextStepSummary {
-  const main = step.mainBranch ?? "main";
+  const several = repositoriesOf(step).length > 0;
+  const main = step.mainBranch ?? (several ? "their main branches" : "main");
   const plain = (tone: NextStepTone, text: string): NextStepSummary => ({ files: null, text, detail: null, tone });
   const named = (tone: NextStepTone, text: string): NextStepSummary => ({
     files: null,
@@ -497,9 +650,9 @@ export function nextStepSummary(step: NextStep, sessionFolder: string): NextStep
     case "merged":
       return named("done", `Merged into ${main}`);
     case "untouched":
-      return plain("idle", "This worktree has not changed and can be deleted at any time.");
+      return plain("idle", several ? "This session's worktrees have not changed." : "This worktree has not changed and can be deleted at any time.");
     case "finished":
-      return plain("done", "This session's worktree has been removed. The chat can be archived.");
+      return plain("done", `This session's ${several ? "worktrees have" : "worktree has"} been removed. The chat can be archived.`);
     case "clean":
       if (doneOnMain(step)) return plain("done", `Done · ${plural(step.sessionCommits ?? 0, "commit")} in ${main}`);
       return named("idle", "Nothing to commit");
@@ -537,15 +690,16 @@ function primaryRequest(action: NextStepSend): NextStepSend {
  * opens Automatic's merge preview, so its label gains "…" and matches the
  * chat card's and rail's "Merge to main…". Its other choices stay in the
  * menu for the agent. Every other button is unchanged, so each state
- * keeps one primary button.
+ * keeps one primary button. With `canMerge` false, Merge still asks the
+ * agent, for a session with no worktrees of its own to merge.
  */
-export function withDirectGit(actions: NextStepActions): NextStepActions {
+export function withDirectGit(actions: NextStepActions, canMerge = true): NextStepActions {
   return {
     ...actions,
     actions: actions.actions.map((action): NextStepAction => {
       if (action.kind !== "send") return action;
       if (action.id === "commit") return withManualCommit(action);
-      if (action.id === "merge") return { id: action.id, label: `${action.label}…`, kind: "mergePreview", ...splitPrimary(action) };
+      if (action.id === "merge" && canMerge) return { id: action.id, label: `${action.label}…`, kind: "mergePreview", ...splitPrimary(action) };
       return action;
     }),
   };

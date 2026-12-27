@@ -11,13 +11,14 @@ import {
   subagentCountLabel,
   subagentElapsedMs,
   subagentTotalTokens,
+  type SessionRepository,
   type SessionUsage,
   type SubagentEntry,
   type UsageSupport,
 } from "../../../lib/agentSessions";
 import { useOptionalRail } from "./rail/RailContext";
 import { UsageBody } from "./rail/UsagePanel";
-import ChangesSection from "./changes/ChangesSection";
+import SessionChangesSection from "./changes/SessionChangesSection";
 import { STATUS_DOT, STATUS_LABEL, useNow } from "./SubagentGroup";
 
 /**
@@ -47,7 +48,7 @@ export default function SessionSidebar({
     support?: UsageSupport;
   };
   /** The session's changes, shown here only when the rail cannot show them. Null for a session that has none to show, such as an orchestrator run. */
-  changes: { sessionId: string; turnActive: boolean } | null;
+  changes: { sessionId: string; projectKey: string; repositories?: readonly SessionRepository[]; turnActive: boolean } | null;
   /** The session's subagents: the running ones first, then the finished ones. */
   subagents?: SubagentEntry[];
   /** Show a subagent in the transcript. Without it the rows are not buttons. */
@@ -90,7 +91,7 @@ export default function SessionSidebar({
             <FileDiff size={12} aria-hidden="true" />
             Changes
           </h2>
-          <ChangesSection sessionId={shownChanges.sessionId} turnActive={shownChanges.turnActive} />
+          <SessionChangesSection {...shownChanges} />
         </section>
       )}
       {children}

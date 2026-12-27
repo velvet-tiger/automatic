@@ -448,6 +448,18 @@ describe("the session that opened a pull request", () => {
     expect(authorSessionFor({ ...target, headRef: "" }, [session("s", { worktreeBranch: "" })])).toBeNull();
   });
 
+  it("matches a session over several repositories only for a repository it works on", () => {
+    const over = session("set", { worktreeBranch: null, repositories: [{ name: "crm", folder: "/k/crm", branch: "session/20261218-a1b2" }] });
+    const inRepo = (repository: string | null) => ({ ...target, projects: [{ ...web, repository }] });
+    expect(authorSessionFor(inRepo("crm"), [over])?.id).toBe("set");
+    expect(authorSessionFor(inRepo("site"), [over])).toBeNull();
+    expect(authorSessionFor(inRepo(null), [over])).toBeNull();
+
+    const pulls = ["crm", "site"].map((repository, i) => pull({ number: i + 1, headRef: "session/x", projects: [{ ...web, repository }] }));
+    expect(pullsForBranch(pulls, "session/x", "k-web", ["crm"]).map((p) => p.number)).toEqual([1]);
+    expect(pullsForBranch(pulls, "session/x", "k-web")).toHaveLength(2);
+  });
+
   it("knows the branch of an agent review or fix worktree", () => {
     expect(isPullWorkBranch("review/pr-135")).toBe(true);
     expect(isPullWorkBranch("fix/pr-135")).toBe(true);

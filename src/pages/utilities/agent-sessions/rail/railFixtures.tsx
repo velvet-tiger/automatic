@@ -5,7 +5,7 @@
 import type { ReactNode } from "react";
 import { vi, type Mock } from "vitest";
 import type { ProjectEditorTab } from "../../../../lib/contextRail";
-import type { SessionUsage } from "../../../../lib/agentSessions";
+import type { SessionRepository, SessionUsage } from "../../../../lib/agentSessions";
 import { render } from "@testing-library/react";
 import { mockInvoke, type InvokeRoute } from "../../../../test/tauriMock";
 import { refreshPlugins } from "../../../../plugins/usePlugin";
@@ -82,6 +82,8 @@ export interface RailSession {
   canCompact?: boolean;
   /** False for an orchestrator run, which has no Changes panel. */
   changesOn?: boolean;
+  /** For a session that works on several repositories. */
+  repositories?: readonly SessionRepository[];
 }
 
 /** Render `children` inside a rail for the test project. */
@@ -108,6 +110,7 @@ export function renderInRail(
       turnActive={false}
       running={session.running ?? true}
       changesOn={session.changesOn}
+      repositories={session.repositories}
       usage={session.usage ?? null}
       selectedModel={session.selectedModel ?? null}
       compact={session.canCompact === false ? undefined : spies.compact}

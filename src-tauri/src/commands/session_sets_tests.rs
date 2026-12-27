@@ -1,0 +1,220 @@
+//! Trust, launch, archive and restore of sessions over several repositories.
+
+use super::*;
+use crate::agent_sessions::queued_merge::tests::git;
+use crate::sync::session_sets::tests::{commit, names, SetProject};
+use crate::sync::{BranchRemoval, WorktreeRemoval};
+
+/// Give `repository` a hook of its own, which trust must cover.
+fn add_hook(repository: &Path) {
+    let hooks = repository.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(hooks.join("pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn shown(trust: &FolderTrust) -> ShownFolder {
+    let git = trust.git.as_ref().map(|git| serde_json::to_value(git).unwrap());
+    let git = git.map(|git| match git["scan"]["fingerprint"].as_str() {
+        Some(fingerprint) => serde_json::json!({ "state": "scanned", "fingerprint": fingerprint }),
+        None => serde_json::json!({ "state": git["state"] }),
+    });
+    serde_json::from_value(serde_json::json!({ "fingerprint": trust.fingerprint, "git": git })).expect("a shown folder")
+}
+
+fn accept_all(reviews: &[SetFolderTrust]) -> Vec<ShownSetFolder> {
+    reviews
+        .iter()
+        .map(|review| ShownSetFolder {
+            repository: review.repository.clone(),
+            shown: shown(&review.trust),
+            shown_project: review.trust.project.as_deref().map(shown),
+        })
+        .collect()
+}
+
+/// A saved session in a set of `repositories`, with every folder trusted.
+fn saved_session(f: &SetProject, repositories: &[&str]) -> SessionRecord {
+    let trust = TrustStore::default_location().unwrap();
+    let kind = Some(AgentKind::Claude);
+    let set = create_set(&f.name, "session/one", &names(repositories), kind, &trust).expect("create");
+    trust_set(&trust, &f.root, Path::new(&set.created.folder), &accept_all(&set.trust)).expect("trust");
+    let start = StartSet {
+        folder: set.created.folder.clone(),
+        branch: set.created.branch.clone(),
+        repositories: set
+            .created
+            .repositories
+            .iter()
+            .map(|r| StartSetRepository { name: r.name.clone(), start_branch: r.start_branch.clone() })
+            .collect(),
+    };
+    let (folder, repositories) = start.read(&f.root, &f.name).expect("read");
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut record =
+        SessionRecord::new(&id, AgentKind::Claude, &f.name, folder.to_str().unwrap(), &Default::default(), Default::default(), "t0");
+    record.repositories = repositories;
+    record.archived = true;
+    TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
+    record
+}
+
+fn load(record: &SessionRecord) -> SessionRecord {
+    TranscriptStore::default_location().unwrap().load_record(&record.id).unwrap()
+}
+
+#[test]
+fn one_review_lists_every_folder_and_trust_stays_with_its_own() {
+    let f = SetProject::new("sets-trust");
+    add_hook(&f.root.join("web"));
+    let trust = TrustStore::default_location().unwrap();
+    let kind = Some(AgentKind::Claude);
+    let set = create_set(&f.name, "session/one", &names(&["crm", "web"]), kind, &trust).expect("create");
+    let listed: Vec<Option<&str>> = set.trust.iter().map(|r| r.repository.as_deref()).collect();
+    assert_eq!(listed, [None, Some("crm"), Some("web")]);
+
+    // Accepting some of the folders leaves the others untrusted.
+    let folder = PathBuf::from(&set.created.folder);
+    let accepted = accept_all(&set.trust);
+    trust_set(&trust, &f.root, &folder, &accepted[..2]).expect("trust");
+    assert!(trust.is_trusted_for(&folder.join("crm"), AgentKind::Claude).unwrap());
+    assert!(!trust.is_trusted_for(&folder.join("web"), AgentKind::Claude).unwrap());
+    assert!(!trust.is_trusted(&f.root.join("web")).unwrap());
+
+    trust_set(&trust, &f.root, &folder, &accepted[2..]).expect("trust");
+    assert!(trust.is_trusted_for(&folder.join("web"), AgentKind::Claude).unwrap());
+}
+
+#[test]
+fn a_folder_that_changed_since_the_review_saves_no_trust_at_all() {
+    let f = SetProject::new("sets-changed");
+    let trust = TrustStore::default_location().unwrap();
+    let set = create_set(&f.name, "session/one", &names(&["crm", "web"]), Some(AgentKind::Claude), &trust).expect("create");
+    let accepted = accept_all(&set.trust);
+    add_hook(&f.root.join("web"));
+
+    let folder = PathBuf::from(&set.created.folder);
+    assert!(trust_set(&trust, &f.root, &folder, &accepted).is_err());
+    for untrusted in [folder.clone(), folder.join("crm"), folder.join("web")] {
+        assert!(!trust.is_trusted(&untrusted).unwrap(), "{}", untrusted.display());
+    }
+    // Names and folders outside the set are refused.
+    let elsewhere = ShownSetFolder { repository: Some("../../../../crm".into()), ..accepted[1].clone() };
+    assert!(trust_set(&trust, &f.root, &folder, &[elsewhere]).is_err());
+    assert!(trust_set(&trust, &f.root, &f.root, &accepted[..1]).is_err());
+}
+
+#[test]
+fn a_session_does_not_launch_while_one_repository_is_untrusted() {
+    let f = SetProject::new("sets-launch");
+    let record = saved_session(&f, &["crm", "web"]);
+    let trust = TrustStore::default_location().unwrap();
+    assert_eq!(check_set_trusted(&record, &trust), Ok(()));
+    trust.forget(Path::new(&record.folder).join("web").as_path()).unwrap();
+    let error = check_set_trusted(&record, &trust).unwrap_err();
+    assert!(error.contains("web"), "{error}");
+}
+
+#[test]
+fn a_start_refuses_folders_that_are_not_the_sets_worktrees() {
+    let f = SetProject::new("sets-start");
+    let set = f.create(&["crm"], "session/one").unwrap();
+    let start = |folder: &str, name: &str| StartSet {
+        folder: folder.into(),
+        branch: "session/one".into(),
+        repositories: vec![StartSetRepository { name: name.into(), start_branch: None }],
+    };
+    assert!(start(&set.folder, "crm").read(&f.root, &f.name).is_ok());
+    assert!(start(&set.folder, "web").read(&f.root, &f.name).is_err(), "it has no worktree of web");
+    assert!(start(&set.folder, "../session-one/crm").read(&f.root, &f.name).is_err());
+    assert!(start(f.root.to_str().unwrap(), "crm").read(&f.root, &f.name).is_err(), "the main checkouts");
+    // A folder put in a repository's place is not its worktree.
+    let planted = Path::new(&set.folder).join("web");
+    std::fs::create_dir(&planted).unwrap();
+    git(&planted, &["init", "-q"]);
+    assert!(start(&set.folder, "web").read(&f.root, &f.name).is_err());
+}
+
+#[test]
+fn a_repository_joins_a_session_with_a_review_of_its_own() {
+    let f = SetProject::new("sets-add");
+    let mut record = saved_session(&f, &["crm"]);
+    let trust = TrustStore::default_location().unwrap();
+    assert!(add_to_set(&record, &names(&["web"]), &trust).unwrap_err().contains("Unarchive"));
+    record.archived = false;
+
+    let (added, entries) = add_to_set(&record, &names(&["web"]), &trust).expect("add");
+    assert_eq!(added.trust.iter().map(|r| r.repository.as_deref()).collect::<Vec<_>>(), [Some("web")]);
+    assert!(!added.trust[0].trust.trusted, "trust in crm says nothing about web");
+    let next = record.with_added(&entries);
+    assert_eq!(next.repositories.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["crm", "web"]);
+    assert_eq!(next.repositories[1].branch.as_deref(), Some("session/one"));
+    assert_eq!(next.with_added(&entries), next, "safe to repeat");
+
+    let mut plain = record.clone();
+    plain.repositories.clear();
+    assert!(add_to_set(&plain, &names(&["api"]), &trust).is_err());
+}
+
+#[test]
+fn archiving_removes_the_clean_worktrees_and_keeps_the_ones_with_work() {
+    let f = SetProject::new("sets-archive");
+    let record = saved_session(&f, &["crm", "web", "api"]);
+    let set = PathBuf::from(&record.folder);
+    std::fs::write(set.join("web/a.txt"), "not committed\n").unwrap();
+    std::fs::write(set.join("api/new.txt"), "committed, not merged\n").unwrap();
+    commit(&set.join("api"), "work");
+    let api = git(&set.join("api"), &["rev-parse", "HEAD"]);
+
+    let cleanups = archive_set_cleanup(&SessionRegistry::default(), &record.id);
+    let removed: Vec<_> = cleanups.iter().map(|c| (c.repository.as_deref().unwrap(), c.removal.worktree, c.removal.branch)).collect();
+    assert_eq!(removed[0], ("crm", WorktreeRemoval::Removed, BranchRemoval::Deleted));
+    assert_eq!(removed[1].1, WorktreeRemoval::KeptChanges);
+    assert_eq!(removed[2].1, WorktreeRemoval::Removed);
+    assert!(!matches!(removed[2].2, BranchRemoval::Deleted), "{:?}", removed[2]);
+    assert_eq!(git(&f.root.join("api"), &["rev-parse", "session/one"]), api, "the commits are kept");
+    assert_eq!(std::fs::read_to_string(set.join("web/a.txt")).unwrap(), "not committed\n");
+    assert!(set.join(".mcp.json").is_file(), "the folder around kept work stays whole");
+}
+
+#[test]
+fn archiving_a_clean_session_removes_its_folder_and_resuming_brings_it_back() {
+    let f = SetProject::new("sets-resume");
+    let record = saved_session(&f, &["crm", "web"]);
+    let set = PathBuf::from(&record.folder);
+    let cleanups = archive_set_cleanup(&SessionRegistry::default(), &record.id);
+    assert!(cleanups.iter().all(|c| c.removal.worktree == WorktreeRemoval::Removed && c.removal.problem.is_none()), "{cleanups:?}");
+    assert!(!set.exists());
+    let trust = TrustStore::default_location().unwrap();
+
+    let mut resumed = load(&record);
+    match restore_set(&mut resumed) {
+        Ok(_) => {}
+        // The folders are there for the review the message asks for.
+        Err(e) => assert!(e.to_lowercase().contains("review") || e.contains("trust"), "{e}"),
+    }
+    for name in ["crm", "web"] {
+        assert_eq!(git(&set.join(name), &["branch", "--show-current"]), "session/one");
+    }
+    assert!(set.join(".mcp.json").is_file());
+    assert_eq!(load(&record).repositories.len(), 2);
+    // A second resume finds everything there and changes nothing.
+    assert_eq!(restore_set(&mut resumed), Ok(Vec::new()));
+    drop(trust);
+}
+
+#[test]
+fn archiving_keeps_a_file_beside_the_repositories_and_says_so() {
+    let f = SetProject::new("sets-notes");
+    let record = saved_session(&f, &["crm"]);
+    let set = PathBuf::from(&record.folder);
+    std::fs::write(set.join("plan.md"), "keep\n").unwrap();
+    let cleanups = archive_set_cleanup(&SessionRegistry::default(), &record.id);
+    assert_eq!(cleanups[0].removal.worktree, WorktreeRemoval::Removed);
+    assert!(cleanups[0].removal.problem.as_deref().is_some_and(|p| p.contains("plan.md")), "{cleanups:?}");
+    assert_eq!(std::fs::read_to_string(set.join("plan.md")).unwrap(), "keep\n");
+}

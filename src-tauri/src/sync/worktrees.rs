@@ -12,6 +12,11 @@
 //! They belong to that project, not to the repository (see
 //! `core::is_nested_session_worktree`).
 //!
+//! A session that works on several of those repositories runs in a session
+//! set, `<project>/.automatic/worktrees/.sets/<name>/`, which holds one
+//! worktree per repository. The config goes in the set, not in each
+//! worktree (see [`super::session_sets`]).
+//!
 //! These start that copy:
 //! - [`sync_linked_worktree`], which `automatic projects sync-worktree` and
 //!   the SessionStart hook of Automatic's Claude Code plugin call (see
@@ -357,13 +362,18 @@ pub fn check_out_session_worktree(
     repository: Option<&str>,
     branch: &str,
 ) -> Result<CreatedWorktree, String> {
+    check_out_at(project, &SessionPlace { repository: repository.map(str::to_string), in_set: false }, branch)
+}
+
+/// [`check_out_session_worktree`] at `place`.
+pub(super) fn check_out_at(project: &Project, place: &SessionPlace, branch: &str) -> Result<CreatedWorktree, String> {
     core::ensure_project_writable(project)?;
     let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
-    let (main, worktrees_dir) = session_repository(&root, repository)?;
+    let main = session_repository(&root, place.repository.as_deref())?;
     let git = WorktreeGit::open(&main, git_guard::git_install())?;
     let branch = checked_branch_name(&git, branch)?;
-    let folder = worktrees_dir.join(worktree_folder_name(&branch)?);
+    let folder = place.folder(&root, &branch)?;
     if let Some(reason) = project_write_refusal(&root, &folder) {
         return Err(format!("Cannot create the worktree: {}", reason));
     }
@@ -608,7 +618,7 @@ fn create_review_worktree_with(
     core::github::check_base_ref(pull.base_ref)?;
     let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
-    let (main, worktrees_dir) = session_repository(&root, repository)?;
+    let main = session_repository(&root, repository)?;
     let git = WorktreeGit::open(&main, git_guard::git_install())?;
     match origin_repo(&git)? {
         Some(origin) if origin.same_repo(pull.repo) => {}
@@ -621,7 +631,8 @@ fn create_review_worktree_with(
         }
     }
     let branch = checked_branch_name(&git, &purpose.branch(number))?;
-    let folder = worktrees_dir.join(worktree_folder_name(&branch)?);
+    let place = SessionPlace { repository: repository.map(str::to_string), in_set: false };
+    let folder = place.folder(&root, &branch)?;
     if let Some(reason) = project_write_refusal(&root, &folder) {
         return Err(format!("Cannot create the worktree: {}", reason));
     }
@@ -687,8 +698,9 @@ pub fn review_worktree_folder(
     let number = core::github::check_number(number)?;
     let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
-    let (_, worktrees_dir) = session_repository(&root, repository)?;
-    Ok(worktrees_dir.join(worktree_folder_name(&purpose.branch(number))?))
+    session_repository(&root, repository)?;
+    let place = SessionPlace { repository: repository.map(str::to_string), in_set: false };
+    place.folder(&root, &purpose.branch(number))
 }
 
 /// Remove an earlier review or fix of the same pull request: its worktree at
@@ -1432,7 +1444,8 @@ pub struct RestoredWorktree {
 /// removed, when that is given and can be checked out. If it cannot, a
 /// warning says why, and the worktree checks out `branch` when it still
 /// exists, or else a new `branch` from the main checkout's `HEAD`. Then the
-/// project's agent config is copied in. A folder that holds only Finder's
+/// project's agent config is copied in, except in a session set, whose own
+/// folder holds it. A folder that holds only Finder's
 /// `.DS_Store` counts as removed and is cleared first.
 ///
 /// git's record of a worktree whose folder was deleted by hand can name
@@ -1460,11 +1473,11 @@ pub fn restore_session_worktree(
     core::ensure_project_writable(project)?;
     let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
-    let repository = session_worktree_repository(&root, folder)?;
-    let (main, worktrees_dir) = session_repository(&root, repository.as_deref())?;
+    let place = SessionPlace::of(&root, folder)?;
+    let main = session_repository(&root, place.repository.as_deref())?;
     let git = WorktreeGit::open(&main, git_guard::git_install())?;
     let branch = checked_branch_name(&git, branch)?;
-    if folder != worktrees_dir.join(worktree_folder_name(&branch)?) {
+    if folder != place.folder(&root, &branch)? {
         return Err(format!(
             "{} is not the session worktree of branch {}",
             folder.display(),
@@ -1498,7 +1511,9 @@ pub fn restore_session_worktree(
     if let Some(other) = recorded.as_deref().or(other_branch).filter(|other| *other != branch) {
         match add_on_other_branch(&git, &main, folder, other)? {
             None => {
-                finish_session_worktree(project, folder, &mut warnings)?;
+                if !place.in_set {
+        finish_session_worktree(project, folder, &mut warnings)?;
+    }
                 return Ok(RestoredWorktree {
                     branch_recreated: false,
                     warnings,
@@ -1524,7 +1539,9 @@ pub fn restore_session_worktree(
     } else {
         worktree_add(restore_command(&git, &branch)?, &main, folder, &[], &branch)?;
     }
-    finish_session_worktree(project, folder, &mut warnings)?;
+    if !place.in_set {
+        finish_session_worktree(project, folder, &mut warnings)?;
+    }
     Ok(RestoredWorktree {
         branch_recreated,
         warnings,
@@ -1655,26 +1672,53 @@ fn clear_ds_store_folder(folder: &Path) -> Result<(), String> {
     fs::remove_dir(folder).map_err(failed)
 }
 
-/// The repository a session worktree path belongs to: `None` for
-/// `<root>/.automatic/worktrees/<name>`, the repository's folder name for
-/// `<root>/.automatic/worktrees/<repository>/<name>`. Any other path is
-/// refused.
-fn session_worktree_repository(root: &Path, folder: &Path) -> Result<Option<String>, String> {
-    let refused = || format!("{} is not a session worktree of this project", folder.display());
-    let below = folder
-        .strip_prefix(root.join(core::SESSION_WORKTREE_DIR))
-        .map_err(|_| refused())?;
-    let parts: Vec<&str> = below
-        .components()
-        .map(|c| match c {
-            std::path::Component::Normal(name) => name.to_str().ok_or_else(refused),
+/// Where a session worktree of a project goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SessionPlace {
+    /// The repository inside the project folder it is made from. `None`: the
+    /// project folder itself.
+    pub(super) repository: Option<String>,
+    /// It is part of a session set, which has one folder for the branch and
+    /// a worktree of each repository in it. Needs a `repository`.
+    pub(super) in_set: bool,
+}
+
+impl SessionPlace {
+    /// The place of `folder`, a session worktree of the project folder
+    /// `root`: `<root>/.automatic/worktrees/` followed by `<name>`,
+    /// `<repository>/<name>` or `.sets/<name>/<repository>`. Any other path
+    /// is refused.
+    fn of(root: &Path, folder: &Path) -> Result<Self, String> {
+        let refused = || format!("{} is not a session worktree of this project", folder.display());
+        let below = folder
+            .strip_prefix(root.join(core::SESSION_WORKTREE_DIR))
+            .map_err(|_| refused())?;
+        let parts: Vec<&str> = below
+            .components()
+            .map(|c| match c {
+                std::path::Component::Normal(name) => name.to_str().ok_or_else(refused),
+                _ => Err(refused()),
+            })
+            .collect::<Result<_, _>>()?;
+        match parts.as_slice() {
+            [_] => Ok(Self { repository: None, in_set: false }),
+            [repository, _] => Ok(Self { repository: Some((*repository).to_string()), in_set: false }),
+            [sets, _, repository] if *sets == core::SESSION_SETS => {
+                Ok(Self { repository: Some((*repository).to_string()), in_set: true })
+            }
             _ => Err(refused()),
+        }
+    }
+
+    /// The folder of the worktree on `branch` here.
+    fn folder(&self, root: &Path, branch: &str) -> Result<PathBuf, String> {
+        let worktrees = root.join(core::SESSION_WORKTREE_DIR);
+        let name = worktree_folder_name(branch)?;
+        Ok(match (&self.repository, self.in_set) {
+            (Some(repository), true) => worktrees.join(core::SESSION_SETS).join(name).join(repository),
+            (Some(repository), false) => worktrees.join(repository).join(name),
+            (None, _) => worktrees.join(name),
         })
-        .collect::<Result<_, _>>()?;
-    match parts.as_slice() {
-        [_] => Ok(None),
-        [repository, _] => Ok(Some((*repository).to_string())),
-        _ => Err(refused()),
     }
 }
 
@@ -2031,11 +2075,11 @@ fn try_remove_session_worktree(
     core::ensure_project_writable(project)?;
     let root = fs::canonicalize(&project.directory)
         .map_err(|e| format!("Cannot resolve the project folder {}: {}", project.directory, e))?;
-    let repository = session_worktree_repository(&root, folder)?;
-    let (main, worktrees_dir) = session_repository(&root, repository.as_deref())?;
+    let place = SessionPlace::of(&root, folder)?;
+    let main = session_repository(&root, place.repository.as_deref())?;
     let git = WorktreeGit::open(&main, git_guard::git_install())?;
     let branch = checked_branch_name(&git, branch)?;
-    if folder != worktrees_dir.join(worktree_folder_name(&branch)?) {
+    if folder != place.folder(&root, &branch)? {
         return Err(format!(
             "{} is not the session worktree of branch {}",
             folder.display(),
@@ -3183,7 +3227,7 @@ const MAX_WALK_DEPTH: usize = 32;
 /// link below it when it is a folder. Links are not followed. A path that
 /// is gone adds nothing. `depth` is how far below the first `path` this
 /// is; past [`MAX_WALK_DEPTH`] it fails, so nothing is recorded on a guess.
-fn files_at(path: &Path, files: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
+pub(super) fn files_at(path: &Path, files: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
     if depth > MAX_WALK_DEPTH {
         return Err(format!("{} is nested too deep to record", path.display()));
     }
@@ -3213,14 +3257,13 @@ fn recorded_written(folder: &Path) -> Vec<String> {
 }
 
 /// The main checkout a session worktree of the project folder `root`
-/// branches from, and the folder the worktree goes in. `repository` is
+/// branches from. `repository` is
 /// matched against the names [`session_repositories`] lists, so it cannot
 /// name a path.
-fn session_repository(root: &Path, repository: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
-    let worktrees_dir = root.join(core::SESSION_WORKTREE_DIR);
+pub(super) fn session_repository(root: &Path, repository: Option<&str>) -> Result<PathBuf, String> {
     let root_is_repository = root.join(".git").is_dir();
     match repository {
-        None if root_is_repository => Ok((root.to_path_buf(), worktrees_dir)),
+        None if root_is_repository => Ok(root.to_path_buf()),
         None if core::nested_repositories(root).is_empty() => Err(format!(
             "{} is not a git repository and holds none, so Automatic cannot make a worktree for it",
             root.display()
@@ -3236,7 +3279,6 @@ fn session_repository(root: &Path, repository: Option<&str>) -> Result<(PathBuf,
         Some(name) => core::nested_repositories(root)
             .into_iter()
             .find(|dir| dir.file_name().and_then(|n| n.to_str()) == Some(name))
-            .map(|main| (main, worktrees_dir.join(name)))
             .ok_or_else(|| format!("'{}' is not a git repository in {}", name, root.display())),
     }
 }
@@ -3266,7 +3308,7 @@ fn checked_branch_name(git: &WorktreeGit, branch: &str) -> Result<String, String
 /// digit, `.`, `_` or `-` becomes `-`, so `feature/x` becomes `feature-x`.
 /// Leading dots and dashes are dropped, so the folder is never hidden and
 /// never `.` or `..`.
-fn worktree_folder_name(branch: &str) -> Result<String, String> {
+pub(super) fn worktree_folder_name(branch: &str) -> Result<String, String> {
     let name: String = branch
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
@@ -3324,6 +3366,13 @@ fn refuse_exclude_links(info: &Path, path: &Path) -> Result<(), String> {
 /// sync already happened and still reports success. Returns one line for each
 /// worktree that was not synced, for a caller that must know.
 pub(crate) fn sync_project_worktrees(project: &Project) -> Vec<String> {
+    let mut failures = sync_project_checkouts(project);
+    failures.extend(super::session_sets::sync_project_sets(project));
+    failures
+}
+
+/// [`sync_project_worktrees`], without the session sets.
+fn sync_project_checkouts(project: &Project) -> Vec<String> {
     let (repositories, worktrees) = project_worktrees(Path::new(&project.directory));
     if !project.manage_gitignore {
         for repository in &repositories {
@@ -6387,7 +6436,7 @@ mod tests {
         let _home = core::temp_test_home();
         let tmp = tempfile::tempdir().unwrap();
         let root = folder_of_repositories(&tmp, "wt-review-lend-nested");
-        let (main, _) = session_repository(&root, Some("web")).expect("repository");
+        let main = session_repository(&root, Some("web")).expect("repository");
         let install = git_guard::git_install().expect("git");
         let repo = WorktreeGit::open(&main, Some(install)).expect("open");
         let lent = LentObjects::read(&repo, "main").expect("read");

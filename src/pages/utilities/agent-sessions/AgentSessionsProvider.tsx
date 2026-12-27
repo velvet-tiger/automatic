@@ -12,7 +12,7 @@ import {
   moveSessionToProject,
   newFeed,
   ArchiveCleanupUnreadable,
-  archiveCleanupMessage,
+  archiveCleanupsMessage,
   setSessionArchived,
   renameSession,
   setSessionComplete,
@@ -629,8 +629,8 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       setSessionError(null);
       setNotice(null);
       try {
-        const cleanup = await setSessionArchived(sessionId, archived, from);
-        setNotice(archiveCleanupMessage(cleanup));
+        const cleanups = await setSessionArchived(sessionId, archived, from);
+        setNotice(archiveCleanupsMessage(cleanups));
       } catch (e: unknown) {
         if (e instanceof ArchiveCleanupUnreadable) {
           setNotice(`The session was ${archived ? "archived" : "unarchived"}, but Automatic could not tell what happened to its worktree.`);

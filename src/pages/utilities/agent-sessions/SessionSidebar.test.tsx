@@ -51,7 +51,7 @@ const session: SessionSummary = {
 
 const view: SessionView = { ...EMPTY_SESSION, usage };
 
-const changes = { sessionId: "s1", turnActive: false };
+const changes = { sessionId: "s1", projectKey: "key-app", turnActive: false };
 
 const changesReply = {
   available: true,

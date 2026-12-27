@@ -44,6 +44,7 @@ use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
 use crate::agent_sessions::events::SessionGitAction;
 use crate::agent_sessions::session_git::{self, GitCheckout};
+use crate::agent_sessions::set_merge::{self, RepositoryMerge, RepositoryWork};
 use crate::agent_sessions::transcript::TranscriptStore;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
 
@@ -54,7 +55,8 @@ use std::sync::{Arc, Mutex};
 /// project `project`'s folder, or the repository named `repository` inside
 /// it ([`crate::core::project_repository`]). With it, the folder that session's direct
 /// git actions use ([`GitCheckout::for_session`]): read from its saved
-/// record, which must belong to `project`.
+/// record, which must belong to `project`. For a session that works on
+/// several repositories, `repository` then names one of those.
 fn checkout_for(project: &str, session: Option<&str>, repository: Option<&str>) -> Result<GitCheckout, String> {
     Ok(project_checkout(project, session, repository)?.checkout)
 }
@@ -88,13 +90,36 @@ pub(super) fn project_checkout(project: &str, session: Option<&str>, repository:
         let dir = crate::core::project_repository(&dir, repository)?;
         return Ok(ProjectCheckout { checkout: GitCheckout::Own(dir), project: found, record: None });
     };
-    if let Some(name) = repository {
-        return Err(format!("This session does not work in a repository named {}.", crate::sync::shown_path(name)));
-    }
-    let record = TranscriptStore::default_location()?.load_record(id)?;
+    let record = TranscriptStore::default_location()?.load_record(id)?.checkout_view(repository)?;
     let record_ident = crate::core::canonical_project_ident(&record.project)?;
+    let dir = match (repository, &record.worktree_branch) {
+        // A session in the project folder works in the repository itself.
+        (Some(_), None) => crate::core::project_repository(&dir, repository)?,
+        _ => dir,
+    };
     let checkout = session_git::session_checkout(&ident, &dir, &record, &record_ident)?;
     Ok(ProjectCheckout { checkout, project: found, record: Some(record) })
+}
+
+/// A session that runs in a session set, with what merging it needs.
+pub(super) struct SessionSetRecord {
+    pub(super) record: crate::agent_sessions::transcript::SessionRecord,
+    pub(super) project: crate::core::Project,
+    /// The project's folder.
+    pub(super) dir: std::path::PathBuf,
+}
+
+/// Session `session` of `project` when it runs in a session set, or `None`
+/// for any other session. Refused when it belongs to another project.
+pub(super) fn session_set(project: &str, session: &str) -> Result<Option<SessionSetRecord>, String> {
+    let record = TranscriptStore::default_location()?.load_record(session)?;
+    if !record.runs_in_set() {
+        return Ok(None);
+    }
+    let ident = crate::agent_sessions::rail::check_session_project(&record, project)?;
+    let project = crate::agent_sessions::rail::read_project(&ident)?;
+    let dir = crate::core::git_activity::project_git_dir(&project)?;
+    Ok(Some(SessionSetRecord { record, project, dir }))
 }
 
 /// Run `read` on the project's repository, with the project, on a
@@ -491,6 +516,7 @@ pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<
     let Some(session) = session else {
         return write_repo(project, repository, move |w| w.commit(&message, amend)).await;
     };
+    let named = repository.clone();
     let made = write_at(project, Some(session.clone()), repository, move |w| {
         let result = w.commit(&message, amend)?;
         // The commit is made, so a branch that cannot be read only leaves
@@ -504,13 +530,13 @@ pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<
     .await;
     match made {
         Ok((result, branch)) => {
-            let event = session_git::committed_event(branch, &result.hash, amend);
+            let event = session_git::committed_event(branch, &result.hash, amend).in_repository(named.as_deref());
             super::agent_sessions::record_in_session(&app, &session, event).await;
             Ok(result)
         }
         Err(e) => {
             let action = if amend { SessionGitAction::Amend } else { SessionGitAction::Commit };
-            super::agent_sessions::record_in_session(&app, &session, session_git::failed_event(action, &e)).await;
+            super::agent_sessions::record_in_session(&app, &session, session_git::failed_event(action, &e).in_repository(named.as_deref())).await;
             Err(e)
         }
     }
@@ -741,6 +767,7 @@ pub async fn git_push(
         expected,
     };
     let progress = progress_for(app.clone(), &project);
+    let named = repository.clone();
     let pushed = write_at(project, session.clone(), repository, move |w| push_branch(w, &request, &progress)).await;
     if let Some(session) = session {
         let event = match &pushed {
@@ -748,7 +775,7 @@ pub async fn git_push(
             Err(e) => Some(session_git::failed_event(SessionGitAction::Push, e)),
         };
         if let Some(event) = event {
-            super::agent_sessions::record_in_session(&app, &session, event).await;
+            super::agent_sessions::record_in_session(&app, &session, event.in_repository(named.as_deref())).await;
         }
     }
     pushed
@@ -959,6 +986,56 @@ pub struct SessionMergePreview {
     /// The folder the main branch is checked out in, where the merge runs.
     pub folder: String,
     pub preview: IntegratePreview,
+}
+
+/// What "Merge" would do in each repository of `session`, which works on
+/// several. It merges all of them or none, so one that is blocked or
+/// conflicts holds up the rest.
+#[tauri::command]
+pub async fn git_session_merge_set_preview(project: String, session: String) -> Result<Vec<RepositoryMerge>, String> {
+    let store = TrustStore::default_location()?;
+    tokio::task::spawn_blocking(move || {
+        let set = session_set(&project, &session)?.ok_or(NO_SET)?;
+        set_merge::preview_set(&store, &set.record, &set.project, &set.dir)
+    })
+    .await
+    .map_err(|e| format!("Git read task failed: {}", e))?
+}
+
+/// Why a command for a session set refuses any other session.
+const NO_SET: &str = "This session does not have a worktree of several repositories.";
+
+/// Merge every repository of `session` at the commits `work` names, which
+/// [`git_session_merge_set_preview`] returned. Nothing is merged when one
+/// cannot. The reply says what became of each, and so does the chat.
+#[tauri::command]
+pub async fn git_session_merge_set(
+    app: tauri::AppHandle,
+    project: String,
+    session: String,
+    work: Vec<RepositoryWork>,
+) -> Result<Vec<RepositoryMerge>, String> {
+    let (key, id) = (project.clone(), session.clone());
+    let merged = run_write(&key, move |cancel| {
+        let set = session_set(&project, &session)?.ok_or(NO_SET)?;
+        let store = TrustStore::default_location()?;
+        set_merge::merge_set(&store, &set.record, &set.project, &set.dir, &work, cancel, with_undo, || true)
+    })
+    .await;
+    match merged {
+        Ok(merged) => {
+            // `None` only when the claim refuses, and this one never does.
+            let merged = merged.ok_or("The merge did not start.")?;
+            for event in merged.events {
+                super::agent_sessions::record_in_session(&app, &id, event).await;
+            }
+            Ok(merged.repositories)
+        }
+        Err(e) => {
+            super::agent_sessions::record_in_session(&app, &id, session_git::failed_event(SessionGitAction::Merge, &e)).await;
+            Err(e)
+        }
+    }
 }
 
 /// What merging `session`'s branch into the main branch would do: the

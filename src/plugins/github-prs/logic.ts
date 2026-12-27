@@ -370,10 +370,21 @@ export function authorSessionFor(
   if (pull.headRef === "" || pull.isCrossRepository) return null;
   const inProject = (project: string) => pull.projects.some((p) => p.key === project || p.name === project);
   const matches = sessions.filter(
-    (s) => !s.orchestratorId && s.worktreeBranch === pull.headRef && inProject(s.project),
+    (s) => !s.orchestratorId && inProject(s.project) && openedPull(s, pull),
   );
   if (matches.length === 0) return null;
   return [...matches].sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]!;
+}
+
+/**
+ * Whether `session` works on the head branch of `pull`. A session over
+ * several repositories has the same branch name in each, so it counts only
+ * for a pull request of a repository it works on.
+ */
+function openedPull(session: SessionSummary, pull: Pick<PullSummary, "headRef" | "projects">): boolean {
+  if (!session.repositories?.length) return session.worktreeBranch === pull.headRef;
+  const inPull = (name: string) => pull.projects.some((p) => (p.key === session.project || p.name === session.project) && p.repository === name);
+  return session.repositories.some((r) => r.branch === pull.headRef && inPull(r.name));
 }
 
 /**
@@ -390,16 +401,19 @@ export function isPullWorkBranch(branch: string): boolean {
  * The open pull requests in `pulls` whose head branch is `branch`, in
  * project `project` (its local key or name). The reverse of
  * [`authorSessionFor`], for the session's own Pull request panel. Pull
- * requests from forks are left out, as there. Newest update first.
+ * requests from forks are left out, as there. With `repositories`, only
+ * those of the project's repositories count. Newest update first.
  */
-export function pullsForBranch(pulls: readonly PullSummary[], branch: string, project: string): PullSummary[] {
+export function pullsForBranch(pulls: readonly PullSummary[], branch: string, project: string, repositories: readonly string[] = []): PullSummary[] {
   if (branch === "") return [];
   return pulls
     .filter(
       (p) =>
         !p.isCrossRepository &&
         p.headRef === branch &&
-        p.projects.some((t) => t.key === project || t.name === project),
+        p.projects.some(
+          (t) => (t.key === project || t.name === project) && (repositories.length === 0 || (t.repository !== null && repositories.includes(t.repository))),
+        ),
     )
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }

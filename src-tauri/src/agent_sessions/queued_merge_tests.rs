@@ -95,7 +95,7 @@ impl Fixture {
     /// A checked merge into main, with its conflicts not looked at.
     fn unpredicted(&self) -> CheckedMerge {
         let main_repo = GitRepo::open(&self.project).unwrap().unwrap();
-        CheckedMerge { folder: self.project.clone(), main_repo, into_head: self.main_head() }
+        CheckedMerge { folder: self.project.clone(), main_repo, into_head: self.main_head(), commits: 1 }
     }
 
     pub(crate) fn main_head(&self) -> String {

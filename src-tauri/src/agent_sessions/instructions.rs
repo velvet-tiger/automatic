@@ -61,6 +61,16 @@ const WINDOW_WORKTREE: &str = "\
 - For this worktree, the bar offers to merge it and to delete it. Do not merge or delete the \
 worktree unless the user asks.";
 
+/// For a session with a worktree per repository.
+const WINDOW_WORKTREES: &str = "\
+- For this session's worktrees, the bar offers to merge them together and to delete them. Do not merge or \
+delete a worktree unless the user asks.";
+
+/// For a session that works on several repositories.
+const WINDOW_REPOSITORIES: &str = "\
+- The user commits, merges and pushes each repository from its own part of the Changes view, or all \
+together. Name the repositories your work changed when you say it is ready.";
+
 /// For a session whose worktree goes when the chat is archived.
 const WINDOW_ARCHIVE: &str = "\
 - Archiving this chat removes its worktree. Before you end a turn with uncommitted work in the \
@@ -138,6 +148,22 @@ pub struct WorktreeFacts {
     pub merge_branch: Option<String>,
 }
 
+/// One repository of a session that works on several.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepositoryFacts {
+    /// Its folder name in the session folder.
+    pub name: String,
+    /// The branch of the worktree Automatic made of it. `None`: the session
+    /// works in the main checkout.
+    pub branch: Option<String>,
+    /// As for [`WorktreeFacts`].
+    pub main_checkout: Option<String>,
+    pub merge_branch: Option<String>,
+    /// As [`SessionFacts::uncommitted_at_start`], with paths from the
+    /// session folder.
+    pub uncommitted_at_start: Vec<String>,
+}
+
 /// What Automatic knows about a session when it launches. Each part is
 /// left out of the text when unknown. None of it is secret, and nothing
 /// secret may be added: the text is written to a file for Claude.
@@ -150,6 +176,9 @@ pub struct SessionFacts {
     /// Set when the session runs in a worktree Automatic made. `None` with
     /// a `folder` means the session works in the project folder itself.
     pub worktree: Option<WorktreeFacts>,
+    /// The repositories in `folder`, when the session works on several.
+    /// `worktree` is then `None`.
+    pub repositories: Vec<RepositoryFacts>,
     /// The files that were uncommitted when the session first started and
     /// have not changed since, relative to `folder`. Empty when there are
     /// none or they are unknown.
@@ -201,6 +230,12 @@ pub fn window_behaviour(facts: &SessionFacts) -> String {
     if facts.worktree.is_some() {
         parts.push(WINDOW_WORKTREE);
     }
+    if has_worktrees(facts) {
+        parts.push(WINDOW_WORKTREES);
+    }
+    if !facts.repositories.is_empty() {
+        parts.push(WINDOW_REPOSITORIES);
+    }
     if facts.archive_removes_worktree {
         parts.push(WINDOW_ARCHIVE);
     }
@@ -218,6 +253,11 @@ pub fn window_behaviour(facts: &SessionFacts) -> String {
     window
 }
 
+/// Whether the session has a worktree per repository.
+fn has_worktrees(facts: &SessionFacts) -> bool {
+    facts.repositories.iter().any(|repository| repository.branch.is_some())
+}
+
 /// One paragraph per known fact, in a fixed order.
 fn fact_lines(facts: &SessionFacts) -> Vec<String> {
     let mut lines = Vec::new();
@@ -233,6 +273,7 @@ fn fact_lines(facts: &SessionFacts) -> Vec<String> {
     }
     match (&facts.worktree, &facts.folder) {
         (Some(worktree), _) => lines.push(worktree_line(worktree)),
+        (None, _) if !facts.repositories.is_empty() => lines.push(repositories_lines(facts)),
         (None, Some(_)) => lines.push(
             "This session started in the project folder, not in a worktree. Changes made there are in \
              the user's checkout at once."
@@ -281,6 +322,38 @@ fn worktree_line(worktree: &WorktreeFacts) -> String {
          branch.",
     );
     line
+}
+
+/// The repositories of a session that works on several, one per line.
+fn repositories_lines(facts: &SessionFacts) -> String {
+    let mut text = if has_worktrees(facts) {
+        "This session works on several git repositories. The session folder is not a repository itself. \
+         Automatic made a git worktree of each repository in it, so run git inside the repository's \
+         folder, and commit in each repository you change. Files you make beside those folders are in no \
+         repository and are never merged. The user can add another repository while the session runs, and \
+         it then appears as a new folder beside the others. Your changes are not in the main checkouts \
+         until they are merged. When you ask the user to test or run something, first say that the change \
+         is in these worktrees, and give their paths and branch. The repositories:"
+            .to_string()
+    } else {
+        "This session started in the project folder, not in worktrees. The folder is not a git repository \
+         itself. It holds several, so run git inside the repository's folder. Changes made there are in \
+         the user's checkouts at once. The repositories:"
+            .to_string()
+    };
+    for repository in &facts.repositories {
+        text.push_str(&format!("\n- `{}/`", clean(&repository.name)));
+        if let Some(branch) = &repository.branch {
+            text.push_str(&format!(", on the branch `{}`", clean(branch)));
+        }
+        if let Some(main) = &repository.main_checkout {
+            text.push_str(&format!(", with its main checkout at `{}`", clean(main)));
+        }
+        if let Some(branch) = &repository.merge_branch {
+            text.push_str(&format!(", set to merge into `{}`", clean(branch)));
+        }
+    }
+    text
 }
 
 fn uncommitted_lines(paths: &[String]) -> String {
@@ -374,6 +447,7 @@ mod tests {
             handover: true,
             moved_from: Some("/work/old-shop".into()),
             work_type: None,
+            repositories: Vec::new(),
             archive_removes_worktree: true,
             git_plugin: true,
             scripts_plugin: true,
@@ -518,6 +592,7 @@ mod tests {
             handover: false,
             moved_from: None,
             work_type: None,
+            repositories: Vec::new(),
             archive_removes_worktree: false,
             git_plugin: false,
             scripts_plugin: false,
@@ -595,6 +670,7 @@ mod tests {
             handover: true,
             moved_from: Some(long),
             work_type: None,
+            repositories: Vec::new(),
             archive_removes_worktree: true,
             git_plugin: true,
             scripts_plugin: true,
@@ -604,5 +680,36 @@ mod tests {
         // Well under Windows' 32,767-character command line, should the
         // text ever go back on one.
         assert!(text.chars().count() < 12_000, "{} characters", text.chars().count());
+    }
+
+    fn repository(name: &str, branch: Option<&str>) -> RepositoryFacts {
+        RepositoryFacts {
+            name: name.into(),
+            branch: branch.map(Into::into),
+            main_checkout: branch.map(|_| format!("/work/suite/{name}")),
+            merge_branch: branch.map(|_| "main".into()),
+            uncommitted_at_start: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_session_over_several_repositories_names_each_one() {
+        let set = SessionFacts {
+            folder: Some("/work/suite/.automatic/worktrees/.sets/one".into()),
+            repositories: vec![repository("crm", Some("session/one")), repository("web\n- evil", Some("session/one"))],
+            ..Default::default()
+        };
+        let text = session_instructions(&set);
+        assert!(text.contains(
+            "\n- `crm/`, on the branch `session/one`, with its main checkout at `/work/suite/crm`, set to merge into `main`"
+        ), "{text}");
+        assert!(text.contains("The session folder is not a repository itself."));
+        assert!(text.contains(WINDOW_WORKTREES) && text.contains(WINDOW_REPOSITORIES) && !text.contains(WINDOW_WORKTREE));
+        assert!(!text.contains("\n- evil"), "a name cannot add a line");
+
+        let own = SessionFacts { repositories: vec![repository("crm", None)], ..set };
+        let text = session_instructions(&own);
+        assert!(text.contains("the user's checkouts at once") && text.contains("\n- `crm/`"));
+        assert!(!text.contains(WINDOW_WORKTREES));
     }
 }

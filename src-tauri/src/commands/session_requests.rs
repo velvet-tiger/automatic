@@ -250,6 +250,7 @@ impl<S: Sessions> SessionHost<S> {
             project: request.project.clone(),
             folder,
             worktree: made.as_ref().map(|(branch, made)| (branch.clone(), made.start_branch.clone())),
+            repositories: Vec::new(),
             title: Some(request.title.clone()),
             external_ref: None,
             work_type: None,
