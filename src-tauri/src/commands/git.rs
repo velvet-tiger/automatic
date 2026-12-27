@@ -5,6 +5,10 @@
 //! runs on a blocking worker. Each read returns `None` when git is not
 //! installed or the project folder is not in a git repository.
 //!
+//! A project folder that only holds repositories has none of its own. Its
+//! commands take `repository`, a name [`git_repositories`] listed. It is
+//! matched against the folder's repositories, so it cannot name a path.
+//!
 //! Reads work in any folder. Writes are git actions the user starts, so,
 //! like their terminal, they also run in read-only and archived projects.
 //! Each write checks, right before it runs, that the folder is trusted for
@@ -47,11 +51,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// The checkout a command acts on. Without `session`, the registered
-/// project `project`'s folder. With it, the folder that session's direct
+/// project `project`'s folder, or the repository named `repository` inside
+/// it ([`crate::core::project_repository`]). With it, the folder that session's direct
 /// git actions use ([`GitCheckout::for_session`]): read from its saved
 /// record, which must belong to `project`.
-fn checkout_for(project: &str, session: Option<&str>) -> Result<GitCheckout, String> {
-    Ok(project_checkout(project, session)?.checkout)
+fn checkout_for(project: &str, session: Option<&str>, repository: Option<&str>) -> Result<GitCheckout, String> {
+    Ok(project_checkout(project, session, repository)?.checkout)
 }
 
 /// What [`project_checkout`] read.
@@ -73,15 +78,19 @@ impl ProjectCheckout {
 }
 
 /// [`checkout_for`], with the project and record it read.
-pub(super) fn project_checkout(project: &str, session: Option<&str>) -> Result<ProjectCheckout, String> {
+pub(super) fn project_checkout(project: &str, session: Option<&str>, repository: Option<&str>) -> Result<ProjectCheckout, String> {
     let ident = crate::core::canonical_project_ident(project)?;
     let raw = crate::core::read_project(&ident)?;
     let found: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
     let dir = crate::core::git_activity::project_git_dir(&found)?;
     let Some(id) = session else {
+        let dir = crate::core::project_repository(&dir, repository)?;
         return Ok(ProjectCheckout { checkout: GitCheckout::Own(dir), project: found, record: None });
     };
+    if let Some(name) = repository {
+        return Err(format!("This session does not work in a repository named {}.", crate::sync::shown_path(name)));
+    }
     let record = TranscriptStore::default_location()?.load_record(id)?;
     let record_ident = crate::core::canonical_project_ident(&record.project)?;
     let checkout = session_git::session_checkout(&ident, &dir, &record, &record_ident)?;
@@ -90,13 +99,13 @@ pub(super) fn project_checkout(project: &str, session: Option<&str>) -> Result<P
 
 /// Run `read` on the project's repository, with the project, on a
 /// blocking worker.
-async fn read_with_project<T, F>(project: String, read: F) -> Result<Option<T>, String>
+async fn read_with_project<T, F>(project: String, repository: Option<String>, read: F) -> Result<Option<T>, String>
 where
     T: Send + 'static,
     F: FnOnce(&GitRepo, &crate::core::Project) -> Result<T, String> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
-        let found = project_checkout(&project, None)?;
+        let found = project_checkout(&project, None, repository.as_deref())?;
         match GitRepo::open(found.checkout.dir())? {
             Some(repo) => read(&repo, &found.project).map(Some),
             None => Ok(None),
@@ -108,13 +117,13 @@ where
 
 /// Run `read` on the repository of [`checkout_for`]'s checkout on a
 /// blocking worker.
-async fn read_at<T, F>(project: String, session: Option<String>, read: F) -> Result<Option<T>, String>
+async fn read_at<T, F>(project: String, session: Option<String>, repository: Option<String>, read: F) -> Result<Option<T>, String>
 where
     T: Send + 'static,
     F: FnOnce(&GitRepo, &GitCheckout) -> Result<T, String> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
-        let checkout = checkout_for(&project, session.as_deref())?;
+        let checkout = checkout_for(&project, session.as_deref(), repository.as_deref())?;
         match GitRepo::open(checkout.dir())? {
             Some(repo) => read(&repo, &checkout).map(Some),
             None => Ok(None),
@@ -125,26 +134,53 @@ where
 }
 
 /// Run `read` on the project's repository on a blocking worker.
-async fn read_repo<T, F>(project: String, read: F) -> Result<Option<T>, String>
+async fn read_repo<T, F>(project: String, repository: Option<String>, read: F) -> Result<Option<T>, String>
 where
     T: Send + 'static,
     F: FnOnce(&GitRepo) -> Result<T, String> + Send + 'static,
 {
-    read_at(project, None, move |repo, _| read(repo)).await
+    read_at(project, None, repository, move |repo, _| read(repo)).await
+}
+
+/// The repositories of `project` the Git area and Summary can show.
+#[tauri::command]
+pub async fn git_repositories(project: String) -> Result<ProjectRepositories, String> {
+    tokio::task::spawn_blocking(move || {
+        let found = project_checkout(&project, None, None)?;
+        // Asks git, not the folder: a project inside a larger repository
+        // has no `.git` of its own, and its commands read that repository.
+        if GitRepo::open(found.checkout.dir())?.is_some() {
+            return Ok(ProjectRepositories { project_is_repository: true, repositories: Vec::new() });
+        }
+        let repositories = crate::core::nested_repository_names(found.checkout.dir());
+        Ok(ProjectRepositories { project_is_repository: false, repositories })
+    })
+    .await
+    .map_err(|e| format!("Git read task failed: {}", e))?
+}
+
+/// Which repositories a project's git commands can act on.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRepositories {
+    /// The project folder is in a repository, so the commands need no name.
+    pub project_is_repository: bool,
+    /// When it is not: the names to pass as `repository`.
+    pub repositories: Vec<String>,
 }
 
 /// The working tree's state: changed files, branch, upstream, any operation
 /// in progress and the last fetch. With `session`, the session's checkout.
 #[tauri::command]
-pub async fn git_status(project: String, session: Option<String>) -> Result<Option<GitStatus>, String> {
-    read_at(project, session, |repo, _| repo.status()).await
+pub async fn git_status(project: String, session: Option<String>, repository: Option<String>) -> Result<Option<GitStatus>, String> {
+    read_at(project, session, repository, |repo, _| repo.status()).await
 }
 
 /// Every local and remote branch. The main branch follows the project's
 /// "Merge into" setting.
 #[tauri::command]
-pub async fn git_branches(project: String) -> Result<Option<Branches>, String> {
-    read_with_project(project, |repo, found| {
+pub async fn git_branches(project: String, repository: Option<String>) -> Result<Option<Branches>, String> {
+    read_with_project(project, repository, |repo, found| {
         let mut branches = repo.branches()?;
         branches.apply_merge_setting(found.merge_branch.as_deref());
         Ok(branches)
@@ -155,8 +191,8 @@ pub async fn git_branches(project: String) -> Result<Option<Branches>, String> {
 /// Every remote with its addresses. With `session`, as the session's
 /// checkout sees them.
 #[tauri::command]
-pub async fn git_remotes(project: String, session: Option<String>) -> Result<Option<Vec<RemoteInfo>>, String> {
-    read_at(project, session, |repo, _| repo.remotes()).await
+pub async fn git_remotes(project: String, session: Option<String>, repository: Option<String>) -> Result<Option<Vec<RemoteInfo>>, String> {
+    read_at(project, session, repository, |repo, _| repo.remotes()).await
 }
 
 /// One page of history. `scope` is `all`, `current` or `branch`, with
@@ -165,6 +201,7 @@ pub async fn git_remotes(project: String, session: Option<String>) -> Result<Opt
 #[tauri::command]
 pub async fn git_log(
     project: String,
+    repository: Option<String>,
     scope: String,
     branch: Option<String>,
     find: Option<String>,
@@ -172,7 +209,7 @@ pub async fn git_log(
     limit: usize,
 ) -> Result<Option<LogPage>, String> {
     let scope = LogScope::parse(&scope, branch.as_deref())?;
-    read_with_project(project, move |repo, found| {
+    read_with_project(project, repository, move |repo, found| {
         repo.log(&scope, find.as_deref(), skip, limit, found.merge_branch.as_deref())
     })
     .await
@@ -182,9 +219,10 @@ pub async fn git_log(
 #[tauri::command]
 pub async fn git_commit_detail(
     project: String,
+    repository: Option<String>,
     hash: String,
 ) -> Result<Option<CommitDetail>, String> {
-    read_repo(project, move |repo| repo.commit_detail(&hash)).await
+    read_repo(project, repository, move |repo| repo.commit_detail(&hash)).await
 }
 
 /// The diff of one file. `source` is `unstaged`, `staged`, `untracked` or
@@ -192,24 +230,25 @@ pub async fn git_commit_detail(
 #[tauri::command]
 pub async fn git_file_diff(
     project: String,
+    repository: Option<String>,
     path: String,
     source: String,
     hash: Option<String>,
 ) -> Result<Option<GitFileDiff>, String> {
     let source = DiffSource::parse(&source, hash.as_deref())?;
-    read_repo(project, move |repo| repo.file_diff(&path, &source)).await
+    read_repo(project, repository, move |repo| repo.file_diff(&path, &source)).await
 }
 
 /// Every stash, named by its commit hash.
 #[tauri::command]
-pub async fn git_stashes(project: String) -> Result<Option<Vec<StashEntry>>, String> {
-    read_repo(project, |repo| repo.stashes()).await
+pub async fn git_stashes(project: String, repository: Option<String>) -> Result<Option<Vec<StashEntry>>, String> {
+    read_repo(project, repository, |repo| repo.stashes()).await
 }
 
 /// Every tag.
 #[tauri::command]
-pub async fn git_tags(project: String) -> Result<Option<Vec<TagInfo>>, String> {
-    read_repo(project, |repo| repo.tags()).await
+pub async fn git_tags(project: String, repository: Option<String>) -> Result<Option<Vec<TagInfo>>, String> {
+    read_repo(project, repository, |repo| repo.tags()).await
 }
 
 /// The trust of `project`'s folder for git actions.
@@ -238,9 +277,9 @@ pub struct GitTrustState {
 /// Whether git actions may run in `project`'s folder, or with `session` in
 /// the session's checkout, and what they would run there.
 #[tauri::command]
-pub async fn git_trust(project: String, session: Option<String>) -> Result<Option<GitTrustState>, String> {
+pub async fn git_trust(project: String, session: Option<String>, repository: Option<String>) -> Result<Option<GitTrustState>, String> {
     let store = TrustStore::default_location()?;
-    read_at(project, session, move |repo, checkout| {
+    read_at(project, session, repository, move |repo, checkout| {
         checkout.carry_over_trust(&store)?;
         let git = repo.trust_scan()?;
         let folder = store.folder_trust(repo.dir())?;
@@ -266,11 +305,12 @@ pub async fn git_trust(project: String, session: Option<String>) -> Result<Optio
 pub async fn git_trust_folder(
     project: String,
     session: Option<String>,
+    repository: Option<String>,
     settings_fingerprint: Option<String>,
     git_fingerprint: String,
 ) -> Result<(), String> {
     let store = TrustStore::default_location()?;
-    let done = read_at(project, session, move |repo, _| {
+    let done = read_at(project, session, repository, move |repo, _| {
         let watched = store.watch(repo.dir())?;
         // Read before the store's lock is taken: no git runs under it.
         let now = repo.trust_scan()?;
@@ -385,7 +425,7 @@ pub(super) fn with_undo(writer: WriteRepo<'_>) -> Result<WriteRepo<'_>, String> 
 
 /// Run `write` on the repository of [`checkout_for`]'s checkout, after the
 /// trust check ([`GitCheckout::git_trusted`]).
-async fn write_at<T, F>(project: String, session: Option<String>, write: F) -> Result<T, String>
+async fn write_at<T, F>(project: String, session: Option<String>, repository: Option<String>, write: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(&WriteRepo<'_>) -> Result<T, String> + Send + 'static,
@@ -393,7 +433,7 @@ where
     let store = TrustStore::default_location()?;
     let key = project.clone();
     run_write(&key, move |cancel| {
-        let checkout = checkout_for(&project, session.as_deref())?;
+        let checkout = checkout_for(&project, session.as_deref(), repository.as_deref())?;
         let Some(repo) = GitRepo::open(checkout.dir())? else {
             return Err("This folder is not in a git repository, or git is not installed.".to_string());
         };
@@ -406,12 +446,12 @@ where
 
 /// Run `write` on `project`'s repository, on a blocking worker, after the
 /// trust check. Refused while another write runs for the same project.
-async fn write_repo<T, F>(project: String, write: F) -> Result<T, String>
+async fn write_repo<T, F>(project: String, repository: Option<String>, write: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(&WriteRepo<'_>) -> Result<T, String> + Send + 'static,
 {
-    write_at(project, None, write).await
+    write_at(project, None, repository, write).await
 }
 
 /// Stop the git action running in `project`, if one is. Its command then
@@ -426,32 +466,32 @@ pub fn git_cancel(project: String) -> Result<(), String> {
 /// Stage `paths`, or every change when `paths` is `None`. With `session`,
 /// in the session's checkout.
 #[tauri::command]
-pub async fn git_stage(project: String, session: Option<String>, paths: Option<Vec<String>>) -> Result<(), String> {
-    write_at(project, session, move |w| w.stage(paths.as_deref())).await
+pub async fn git_stage(project: String, session: Option<String>, repository: Option<String>, paths: Option<Vec<String>>) -> Result<(), String> {
+    write_at(project, session, repository, move |w| w.stage(paths.as_deref())).await
 }
 
 /// Unstage `paths`, or everything when `paths` is `None`. With `session`,
 /// in the session's checkout.
 #[tauri::command]
-pub async fn git_unstage(project: String, session: Option<String>, paths: Option<Vec<String>>) -> Result<(), String> {
-    write_at(project, session, move |w| w.unstage(paths.as_deref())).await
+pub async fn git_unstage(project: String, session: Option<String>, repository: Option<String>, paths: Option<Vec<String>>) -> Result<(), String> {
+    write_at(project, session, repository, move |w| w.unstage(paths.as_deref())).await
 }
 
 /// Throw away the unstaged changes to `path`. An untracked file is deleted.
 #[tauri::command]
-pub async fn git_discard(project: String, path: String, untracked: bool) -> Result<(), String> {
-    write_repo(project, move |w| w.discard(&path, untracked)).await
+pub async fn git_discard(project: String, repository: Option<String>, path: String, untracked: bool) -> Result<(), String> {
+    write_repo(project, repository, move |w| w.discard(&path, untracked)).await
 }
 
 /// Commit the staged changes, or change the last commit when `amend`.
 /// With `session`, in the session's checkout, and the session's chat
 /// records the commit.
 #[tauri::command]
-pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<String>, message: String, amend: bool) -> Result<CommitResult, String> {
+pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<String>, repository: Option<String>, message: String, amend: bool) -> Result<CommitResult, String> {
     let Some(session) = session else {
-        return write_repo(project, move |w| w.commit(&message, amend)).await;
+        return write_repo(project, repository, move |w| w.commit(&message, amend)).await;
     };
-    let made = write_at(project, Some(session.clone()), move |w| {
+    let made = write_at(project, Some(session.clone()), repository, move |w| {
         let result = w.commit(&message, amend)?;
         // The commit is made, so a branch that cannot be read only leaves
         // it out of the chat's record.
@@ -479,15 +519,15 @@ pub async fn git_commit(app: tauri::AppHandle, project: String, session: Option<
 /// What "Change the last commit" would change. `None` inside when there is
 /// no commit yet. With `session`, in the session's checkout.
 #[tauri::command]
-pub async fn git_amend_info(project: String, session: Option<String>) -> Result<Option<Option<AmendInfo>>, String> {
-    read_at(project, session, |repo, _| repo.amend_info()).await
+pub async fn git_amend_info(project: String, session: Option<String>, repository: Option<String>) -> Result<Option<Option<AmendInfo>>, String> {
+    read_at(project, session, repository, |repo, _| repo.amend_info()).await
 }
 
 /// A commit message for the staged changes, written by the active agent.
 /// With `session`, the staged changes of the session's checkout.
 #[tauri::command]
-pub async fn git_ai_commit_message(project: String, session: Option<String>) -> Result<String, String> {
-    let staged = read_at(project, session, |repo, _| repo.staged_summary())
+pub async fn git_ai_commit_message(project: String, session: Option<String>, repository: Option<String>) -> Result<String, String> {
+    let staged = read_at(project, session, repository, |repo, _| repo.staged_summary())
         .await?
         .ok_or_else(|| "This project's folder is not in a git repository.".to_string())?;
     crate::core::ai_generate::generate_commit_message(&staged).await
@@ -499,6 +539,7 @@ pub async fn git_ai_commit_message(project: String, session: Option<String>) -> 
 #[tauri::command]
 pub async fn git_create_branch(
     project: String,
+    repository: Option<String>,
     name: String,
     start: Option<String>,
     switch: bool,
@@ -509,72 +550,72 @@ pub async fn git_create_branch(
         true => Some(SwitchChanges::parse(changes.as_deref().unwrap_or("bring"))?),
         false => None,
     };
-    write_repo(project, move |w| w.create_branch(&name, &start, switch)).await
+    write_repo(project, repository, move |w| w.create_branch(&name, &start, switch)).await
 }
 
 /// Switch to the local branch `name`. `changes` is `bring` or `stash`.
 #[tauri::command]
-pub async fn git_switch_branch(project: String, name: String, changes: String) -> Result<(), String> {
+pub async fn git_switch_branch(project: String, repository: Option<String>, name: String, changes: String) -> Result<(), String> {
     let changes = SwitchChanges::parse(&changes)?;
-    write_repo(project, move |w| w.switch_branch(&name, changes)).await
+    write_repo(project, repository, move |w| w.switch_branch(&name, changes)).await
 }
 
 /// Check out the remote branch `remote_ref` as the new local branch `local`
 /// that tracks it. `changes` is `bring` or `stash`.
 #[tauri::command]
-pub async fn git_checkout_remote(project: String, remote_ref: String, local: String, changes: Option<String>) -> Result<(), String> {
+pub async fn git_checkout_remote(project: String, repository: Option<String>, remote_ref: String, local: String, changes: Option<String>) -> Result<(), String> {
     let changes = SwitchChanges::parse(changes.as_deref().unwrap_or("bring"))?;
-    write_repo(project, move |w| w.checkout_remote(&remote_ref, &local, changes)).await
+    write_repo(project, repository, move |w| w.checkout_remote(&remote_ref, &local, changes)).await
 }
 
 /// Rename the local branch `from` to `to`.
 #[tauri::command]
-pub async fn git_rename_branch(project: String, from: String, to: String) -> Result<(), String> {
-    write_repo(project, move |w| w.rename_branch(&from, &to)).await
+pub async fn git_rename_branch(project: String, repository: Option<String>, from: String, to: String) -> Result<(), String> {
+    write_repo(project, repository, move |w| w.rename_branch(&from, &to)).await
 }
 
 /// Delete the local branch `name`. Without `force`, a branch that is not
 /// merged is kept and the reply says `notMerged`.
 #[tauri::command]
-pub async fn git_delete_branch(project: String, name: String, force: bool) -> Result<DeleteOutcome, String> {
-    write_repo(project, move |w| w.delete_branch(&name, force)).await
+pub async fn git_delete_branch(project: String, repository: Option<String>, name: String, force: bool) -> Result<DeleteOutcome, String> {
+    write_repo(project, repository, move |w| w.delete_branch(&name, force)).await
 }
 
 /// Stash the working tree's changes. Returns the stash's hash.
 #[tauri::command]
-pub async fn git_stash_push(project: String, message: Option<String>, include_untracked: bool) -> Result<String, String> {
-    write_repo(project, move |w| w.stash_push(message.as_deref(), include_untracked)).await
+pub async fn git_stash_push(project: String, repository: Option<String>, message: Option<String>, include_untracked: bool) -> Result<String, String> {
+    write_repo(project, repository, move |w| w.stash_push(message.as_deref(), include_untracked)).await
 }
 
 #[tauri::command]
-pub async fn git_stash_apply(project: String, hash: String) -> Result<(), String> {
-    write_repo(project, move |w| w.stash_apply(&hash)).await
+pub async fn git_stash_apply(project: String, repository: Option<String>, hash: String) -> Result<(), String> {
+    write_repo(project, repository, move |w| w.stash_apply(&hash)).await
 }
 
 /// Apply the stash, then drop it.
 #[tauri::command]
-pub async fn git_stash_pop(project: String, hash: String) -> Result<(), String> {
-    write_repo(project, move |w| w.stash_pop(&hash)).await
+pub async fn git_stash_pop(project: String, repository: Option<String>, hash: String) -> Result<(), String> {
+    write_repo(project, repository, move |w| w.stash_pop(&hash)).await
 }
 
 /// Drop the stash with commit `hash`.
 #[tauri::command]
-pub async fn git_stash_drop(project: String, hash: String) -> Result<(), String> {
-    write_repo(project, move |w| w.stash_drop(&hash)).await
+pub async fn git_stash_drop(project: String, repository: Option<String>, hash: String) -> Result<(), String> {
+    write_repo(project, repository, move |w| w.stash_drop(&hash)).await
 }
 
 /// Make tag `name` at `target` (a hash; `None` for the current commit),
 /// annotated when there is a `message`.
 #[tauri::command]
-pub async fn git_create_tag(project: String, name: String, target: Option<String>, message: Option<String>) -> Result<(), String> {
+pub async fn git_create_tag(project: String, repository: Option<String>, name: String, target: Option<String>, message: Option<String>) -> Result<(), String> {
     let target = StartPoint::parse(target.as_deref())?;
-    write_repo(project, move |w| w.create_tag(&name, &target, message.as_deref())).await
+    write_repo(project, repository, move |w| w.create_tag(&name, &target, message.as_deref())).await
 }
 
 /// Delete tag `name` here. A copy on a remote stays.
 #[tauri::command]
-pub async fn git_delete_tag(project: String, name: String) -> Result<(), String> {
-    write_repo(project, move |w| w.delete_tag(&name)).await
+pub async fn git_delete_tag(project: String, repository: Option<String>, name: String) -> Result<(), String> {
+    write_repo(project, repository, move |w| w.delete_tag(&name)).await
 }
 
 /// The event a network action's progress goes out as.
@@ -638,10 +679,10 @@ fn delete_tag_on_remote(w: &WriteRepo<'_>, name: &str, remote: &str, progress: &
 /// Fetch every remote, or `remote` alone, and prune remote branches that
 /// are gone there.
 #[tauri::command]
-pub async fn git_fetch(app: tauri::AppHandle, project: String, remote: Option<String>) -> Result<(), String> {
+pub async fn git_fetch(app: tauri::AppHandle, project: String, repository: Option<String>, remote: Option<String>) -> Result<(), String> {
     let target = FetchTarget::parse(remote.as_deref())?;
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| w.fetch(&target, &progress)).await
+    write_repo(project, repository, move |w| w.fetch(&target, &progress)).await
 }
 
 /// Bring the current branch up to its upstream, after fetching it.
@@ -650,10 +691,10 @@ pub async fn git_fetch(app: tauri::AppHandle, project: String, remote: Option<St
 /// commits other local branches point at runs only with `strand_ok`, which
 /// the user gives after seeing those branches; missing means not given.
 #[tauri::command]
-pub async fn git_pull(app: tauri::AppHandle, project: String, mode: Option<String>, strand_ok: Option<bool>) -> Result<PullOutcome, String> {
+pub async fn git_pull(app: tauri::AppHandle, project: String, repository: Option<String>, mode: Option<String>, strand_ok: Option<bool>) -> Result<PullOutcome, String> {
     let mode = PullMode::parse(mode.as_deref())?;
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| w.pull(mode, strand_ok.unwrap_or(false), &progress)).await
+    write_repo(project, repository, move |w| w.pull(mode, strand_ok.unwrap_or(false), &progress)).await
 }
 
 /// Push `branch` (the current one when `None`) to `remote` (its upstream
@@ -666,6 +707,7 @@ pub async fn git_push(
     app: tauri::AppHandle,
     project: String,
     session: Option<String>,
+    repository: Option<String>,
     branch: Option<String>,
     remote: Option<String>,
     track: bool,
@@ -678,7 +720,7 @@ pub async fn git_push(
         expected,
     };
     let progress = progress_for(app.clone(), &project);
-    let pushed = write_at(project, session.clone(), move |w| push_branch(w, &request, &progress)).await;
+    let pushed = write_at(project, session.clone(), repository, move |w| push_branch(w, &request, &progress)).await;
     if let Some(session) = session {
         let event = match &pushed {
             Ok(outcome) => session_git::pushed_event(outcome),
@@ -696,11 +738,12 @@ pub async fn git_push(
 pub async fn git_push_tag(
     app: tauri::AppHandle,
     project: String,
+    repository: Option<String>,
     name: String,
     remote: Option<String>,
 ) -> Result<PushOutcome, String> {
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| push_one_tag(w, &name, remote.as_deref(), &progress)).await
+    write_repo(project, repository, move |w| push_one_tag(w, &name, remote.as_deref(), &progress)).await
 }
 
 /// Delete tag `name` on `remote`. The tag here stays.
@@ -708,11 +751,12 @@ pub async fn git_push_tag(
 pub async fn git_delete_remote_tag(
     app: tauri::AppHandle,
     project: String,
+    repository: Option<String>,
     name: String,
     remote: String,
 ) -> Result<PushOutcome, String> {
     let progress = progress_for(app, &project);
-    write_repo(project, move |w| delete_tag_on_remote(w, &name, &remote, &progress)).await
+    write_repo(project, repository, move |w| delete_tag_on_remote(w, &name, &remote, &progress)).await
 }
 
 // ── Phase 4: merge, rebase, conflicts, history actions and Tools ─────────────
@@ -726,92 +770,92 @@ fn undo_log(top: &std::path::Path) -> Result<UndoLog, String> {
 /// The merge, rebase, cherry-pick or revert in progress, with its
 /// conflicted files. `None` inside when there is none.
 #[tauri::command]
-pub async fn git_operation(project: String) -> Result<Option<Option<OperationState>>, String> {
-    read_repo(project, |repo| repo.operation_state()).await
+pub async fn git_operation(project: String, repository: Option<String>) -> Result<Option<Option<OperationState>>, String> {
+    read_repo(project, repository, |repo| repo.operation_state()).await
 }
 
 /// What merging the local branch `branch` into the current branch, or
 /// rebasing it onto the current branch (`action` is `merge` or `rebase`),
 /// would do: the commits that come in and the files predicted to conflict.
 #[tauri::command]
-pub async fn git_integrate_preview(project: String, action: String, branch: String) -> Result<Option<IntegratePreview>, String> {
+pub async fn git_integrate_preview(project: String, repository: Option<String>, action: String, branch: String) -> Result<Option<IntegratePreview>, String> {
     let action = IntegrateAction::parse(&action)?;
-    read_repo(project, move |repo| repo.integrate_preview(action, &branch)).await
+    read_repo(project, repository, move |repo| repo.integrate_preview(action, &branch)).await
 }
 
 /// Merge the local branch `branch` into the current branch. The hashes
 /// are the preview's: either branch having moved since is refused.
 #[tauri::command]
-pub async fn git_merge_branch(project: String, branch: String, branch_head: String, current_head: String) -> Result<IntegrateOutcome, String> {
-    write_repo(project, move |w| w.merge_branch(&branch, &branch_head, &current_head)).await
+pub async fn git_merge_branch(project: String, repository: Option<String>, branch: String, branch_head: String, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, repository, move |w| w.merge_branch(&branch, &branch_head, &current_head)).await
 }
 
 /// Rebase the local branch `branch` onto the current branch. The hashes
 /// are the preview's. `branch` stays checked out after.
 #[tauri::command]
-pub async fn git_rebase_branch(project: String, branch: String, branch_head: String, current_head: String) -> Result<IntegrateOutcome, String> {
-    write_repo(project, move |w| w.rebase_branch(&branch, &branch_head, &current_head)).await
+pub async fn git_rebase_branch(project: String, repository: Option<String>, branch: String, branch_head: String, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, repository, move |w| w.rebase_branch(&branch, &branch_head, &current_head)).await
 }
 
 /// Cherry-pick commit `hash` onto the current branch, still at
 /// `current_head`. A merge commit needs `mainline`, its parent from 1.
 #[tauri::command]
-pub async fn git_cherry_pick(project: String, hash: String, mainline: Option<u32>, current_head: String) -> Result<IntegrateOutcome, String> {
-    write_repo(project, move |w| w.pick(PickAction::CherryPick, &hash, mainline, &current_head)).await
+pub async fn git_cherry_pick(project: String, repository: Option<String>, hash: String, mainline: Option<u32>, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, repository, move |w| w.pick(PickAction::CherryPick, &hash, mainline, &current_head)).await
 }
 
 /// Revert commit `hash` on the current branch, still at `current_head`.
 /// A merge commit needs `mainline`, its parent from 1.
 #[tauri::command]
-pub async fn git_revert(project: String, hash: String, mainline: Option<u32>, current_head: String) -> Result<IntegrateOutcome, String> {
-    write_repo(project, move |w| w.pick(PickAction::Revert, &hash, mainline, &current_head)).await
+pub async fn git_revert(project: String, repository: Option<String>, hash: String, mainline: Option<u32>, current_head: String) -> Result<IntegrateOutcome, String> {
+    write_repo(project, repository, move |w| w.pick(PickAction::Revert, &hash, mainline, &current_head)).await
 }
 
 /// Keep `side` (`ours` or `theirs`) of the conflicted file `path` and mark
 /// it resolved. `operation` is the one the user saw in progress.
 #[tauri::command]
-pub async fn git_keep_side(project: String, operation: String, path: String, side: String) -> Result<(), String> {
+pub async fn git_keep_side(project: String, repository: Option<String>, operation: String, path: String, side: String) -> Result<(), String> {
     let operation = parse_operation(&operation)?;
     let side = Side::parse(&side)?;
-    write_repo(project, move |w| w.keep_side(operation, &path, side)).await
+    write_repo(project, repository, move |w| w.keep_side(operation, &path, side)).await
 }
 
 /// Mark the conflicted file `path` resolved. Refused while it still holds
 /// conflict markers, unless `confirmed`.
 #[tauri::command]
-pub async fn git_mark_resolved(project: String, operation: String, path: String, confirmed: bool) -> Result<MarkOutcome, String> {
+pub async fn git_mark_resolved(project: String, repository: Option<String>, operation: String, path: String, confirmed: bool) -> Result<MarkOutcome, String> {
     let operation = parse_operation(&operation)?;
-    write_repo(project, move |w| w.mark_resolved(operation, &path, confirmed)).await
+    write_repo(project, repository, move |w| w.mark_resolved(operation, &path, confirmed)).await
 }
 
 /// Abort the operation in progress, which must be `operation`.
 #[tauri::command]
-pub async fn git_abort(project: String, operation: String) -> Result<(), String> {
+pub async fn git_abort(project: String, repository: Option<String>, operation: String) -> Result<(), String> {
     let operation = parse_operation(&operation)?;
-    write_repo(project, move |w| w.abort_operation(operation)).await
+    write_repo(project, repository, move |w| w.abort_operation(operation)).await
 }
 
 /// Continue the operation in progress, which must be `operation`, once no
 /// file is in conflict. Takes the commit message git prepared.
 #[tauri::command]
-pub async fn git_continue(project: String, operation: String) -> Result<IntegrateOutcome, String> {
+pub async fn git_continue(project: String, repository: Option<String>, operation: String) -> Result<IntegrateOutcome, String> {
     let operation = parse_operation(&operation)?;
-    write_repo(project, move |w| w.continue_operation(operation)).await
+    write_repo(project, repository, move |w| w.continue_operation(operation)).await
 }
 
 /// Skip the commit a cherry-pick or revert (`operation`) stopped on with
 /// nothing to commit, and go on with the rest of it.
 #[tauri::command]
-pub async fn git_skip(project: String, operation: String) -> Result<IntegrateOutcome, String> {
+pub async fn git_skip(project: String, repository: Option<String>, operation: String) -> Result<IntegrateOutcome, String> {
     let operation = parse_operation(&operation)?;
-    write_repo(project, move |w| w.skip_operation(operation)).await
+    write_repo(project, repository, move |w| w.skip_operation(operation)).await
 }
 
 /// What "Undo last action" would do now. `None` inside when the Git area
 /// has made no action in this checkout.
 #[tauri::command]
-pub async fn git_undo_preview(project: String) -> Result<Option<Option<UndoPreview>>, String> {
-    read_repo(project, |repo| {
+pub async fn git_undo_preview(project: String, repository: Option<String>) -> Result<Option<Option<UndoPreview>>, String> {
+    read_repo(project, repository, |repo| {
         let top = repo.write_paths()?.top;
         match undo_log(&top)?.last()? {
             Some(action) => repo.undo_preview(&action).map(Some),
@@ -824,8 +868,8 @@ pub async fn git_undo_preview(project: String) -> Result<Option<Option<UndoPrevi
 /// Undo the newest action, which must still be the one recorded `at` that
 /// the preview showed.
 #[tauri::command]
-pub async fn git_undo(project: String, at: String) -> Result<(), String> {
-    write_repo(project, move |w| {
+pub async fn git_undo(project: String, repository: Option<String>, at: String) -> Result<(), String> {
+    write_repo(project, repository, move |w| {
         let log = undo_log(w.top())?;
         let last = log
             .last()?
@@ -839,37 +883,37 @@ pub async fn git_undo(project: String, at: String) -> Result<(), String> {
 
 /// The untracked files "Remove untracked files" would delete.
 #[tauri::command]
-pub async fn git_clean_preview(project: String) -> Result<Option<CleanPreview>, String> {
-    read_repo(project, |repo| repo.clean_preview()).await
+pub async fn git_clean_preview(project: String, repository: Option<String>) -> Result<Option<CleanPreview>, String> {
+    read_repo(project, repository, |repo| repo.clean_preview()).await
 }
 
 /// Delete exactly `files`, the preview's list. Refused, deleting nothing,
 /// when the list changed. Returns how many went.
 #[tauri::command]
-pub async fn git_clean(project: String, files: Vec<String>) -> Result<usize, String> {
-    write_repo(project, move |w| w.clean(&files)).await
+pub async fn git_clean(project: String, repository: Option<String>, files: Vec<String>) -> Result<usize, String> {
+    write_repo(project, repository, move |w| w.clean(&files)).await
 }
 
 /// The repository's top `.gitignore`, split around Automatic's block.
 #[tauri::command]
-pub async fn git_gitignore(project: String) -> Result<Option<GitignoreView>, String> {
-    read_repo(project, |repo| repo.gitignore()).await
+pub async fn git_gitignore(project: String, repository: Option<String>) -> Result<Option<GitignoreView>, String> {
+    read_repo(project, repository, |repo| repo.gitignore()).await
 }
 
 /// Save the top `.gitignore` as `before`, Automatic's `block` unchanged,
 /// and `after`. Refused when the file changed since it was read, as
 /// `hash` (from `git_gitignore`) shows.
 #[tauri::command]
-pub async fn git_save_gitignore(project: String, before: String, after: String, block: Option<String>, hash: String) -> Result<(), String> {
-    write_repo(project, move |w| w.save_gitignore(&before, &after, block.as_deref(), &hash)).await
+pub async fn git_save_gitignore(project: String, repository: Option<String>, before: String, after: String, block: Option<String>, hash: String) -> Result<(), String> {
+    write_repo(project, repository, move |w| w.save_gitignore(&before, &after, block.as_deref(), &hash)).await
 }
 
 /// Open the file `path`, from the top of the project's repository, in the
 /// editor `editor_id` from `check_installed_editors`. The path must stay
 /// inside the repository.
 #[tauri::command]
-pub async fn git_open_file(app: tauri::AppHandle, project: String, path: String, editor_id: String) -> Result<(), String> {
-    let found = read_repo(project, move |repo| {
+pub async fn git_open_file(app: tauri::AppHandle, project: String, repository: Option<String>, path: String, editor_id: String) -> Result<(), String> {
+    let found = read_repo(project, repository, move |repo| {
         crate::core::git_ops::validate::check_repo_path(&path)?;
         let top = std::fs::canonicalize(repo.write_paths()?.top).map_err(|e| format!("Could not find the repository: {}", e))?;
         let file = path.split('/').fold(top.clone(), |acc, part| acc.join(part));
@@ -905,7 +949,7 @@ pub struct SessionMergePreview {
 pub async fn git_session_merge_preview(project: String, session: String) -> Result<SessionMergePreview, String> {
     let store = TrustStore::default_location()?;
     tokio::task::spawn_blocking(move || {
-        let found = project_checkout(&project, Some(&session))?;
+        let found = project_checkout(&project, Some(&session), None)?;
         let (folder, preview) = session_git::session_merge_preview(&store, &found.checkout, found.merge_hints())?;
         Ok(SessionMergePreview {
             folder: folder.to_string_lossy().into_owned(),
@@ -932,7 +976,7 @@ pub async fn git_session_merge(
     let key = project.clone();
     let id = session.clone();
     let merged = run_write(&key, move |cancel| {
-        let found = project_checkout(&project, Some(&session))?;
+        let found = project_checkout(&project, Some(&session), None)?;
         session_git::session_merge(&store, &found.checkout, found.merge_hints(), &branch_head, &main_head, cancel, with_undo)
     })
     .await;
@@ -961,12 +1005,12 @@ fn keep_trust(store: &TrustStore, folder: &std::path::Path, change: &RemoteChang
 
 /// Run a remote change, then keep the folder's trust when [`keep_trust`]
 /// allows it.
-async fn change_remote<F>(project: String, change: F) -> Result<(), String>
+async fn change_remote<F>(project: String, repository: Option<String>, change: F) -> Result<(), String>
 where
     F: FnOnce(&WriteRepo<'_>) -> Result<RemoteChange, String> + Send + 'static,
 {
     let store = TrustStore::default_location()?;
-    write_repo(project, move |w| {
+    write_repo(project, repository, move |w| {
         let made = change(w)?;
         keep_trust(&store, w.repo().dir(), &made).map(|_| ())
     })
@@ -975,26 +1019,26 @@ where
 
 /// Add remote `name` at `url`.
 #[tauri::command]
-pub async fn git_add_remote(project: String, name: String, url: String) -> Result<(), String> {
-    change_remote(project, move |w| w.add_remote(&name, &url)).await
+pub async fn git_add_remote(project: String, repository: Option<String>, name: String, url: String) -> Result<(), String> {
+    change_remote(project, repository, move |w| w.add_remote(&name, &url)).await
 }
 
 /// Set remote `name`'s addresses. `push_url` `None` pushes where it fetches.
 #[tauri::command]
-pub async fn git_set_remote_urls(project: String, name: String, url: String, push_url: Option<String>) -> Result<(), String> {
-    change_remote(project, move |w| w.set_remote_urls(&name, &url, push_url.as_deref())).await
+pub async fn git_set_remote_urls(project: String, repository: Option<String>, name: String, url: String, push_url: Option<String>) -> Result<(), String> {
+    change_remote(project, repository, move |w| w.set_remote_urls(&name, &url, push_url.as_deref())).await
 }
 
 /// Rename remote `from` to `to`; git moves its remote branches and settings.
 #[tauri::command]
-pub async fn git_rename_remote(project: String, from: String, to: String) -> Result<(), String> {
-    change_remote(project, move |w| w.rename_remote(&from, &to)).await
+pub async fn git_rename_remote(project: String, repository: Option<String>, from: String, to: String) -> Result<(), String> {
+    change_remote(project, repository, move |w| w.rename_remote(&from, &to)).await
 }
 
 /// Remove remote `name` and its remote branches here.
 #[tauri::command]
-pub async fn git_remove_remote(project: String, name: String) -> Result<(), String> {
-    change_remote(project, move |w| w.remove_remote(&name)).await
+pub async fn git_remove_remote(project: String, repository: Option<String>, name: String) -> Result<(), String> {
+    change_remote(project, repository, move |w| w.remove_remote(&name)).await
 }
 
 #[cfg(test)]
@@ -1028,6 +1072,60 @@ mod tests {
         drop(running);
         assert_eq!(run_write_unless_busy(&name, |_| Ok(7)).await, Ok(Some(7)));
         assert_eq!(run_write_unless_busy(&name, |_| Ok(8)).await, Ok(Some(8)), "the turn is given back");
+    }
+
+    /// Register a project at `dir` and return its name.
+    fn registered(dir: &Path) -> String {
+        let name = format!("repos-{}", uuid::Uuid::new_v4());
+        let project = crate::core::Project { name: name.clone(), directory: dir.to_string_lossy().into_owned(), ..Default::default() };
+        crate::core::save_project(&name, &serde_json::to_string(&project).unwrap()).unwrap();
+        name
+    }
+
+    #[tokio::test]
+    async fn a_command_reads_only_the_repository_it_names() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        for name in ["crm", "web"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            git(&root.join(name), &["init", "-q", "-b", &format!("{name}-main")]);
+        }
+        std::fs::write(root.join("crm/only-crm.txt"), "x").unwrap();
+        let project = registered(&root);
+        let found = git_repositories(project.clone()).await.unwrap();
+        assert_eq!(found, ProjectRepositories { project_is_repository: false, repositories: vec!["crm".into(), "web".into()] });
+
+        let status = |repository: Option<&str>| git_status(project.clone(), None, repository.map(str::to_string));
+        assert!(status(None).await.unwrap().is_none(), "the folder itself has no repository");
+        let crm = status(Some("crm")).await.unwrap().unwrap();
+        let web = status(Some("web")).await.unwrap().unwrap();
+        assert_eq!((crm.branch.as_deref(), web.branch.as_deref()), (Some("crm-main"), Some("web-main")));
+        assert!(status(Some("../crm")).await.unwrap_err().contains("is not a git repository in"));
+
+        // An untrusted repository refuses a write, whatever its sibling is.
+        let refused = git_stage(project.clone(), None, Some("crm".into()), None).await.unwrap_err();
+        assert!(!refused.is_empty());
+        let staged = Command::new("git").args(["diff", "--cached", "--name-only"]).current_dir(root.join("crm")).output().unwrap();
+        assert!(staged.stdout.is_empty(), "nothing was staged");
+    }
+
+    #[tokio::test]
+    async fn a_project_that_is_a_repository_offers_no_choice() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("part/vendored")).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root.join("part/vendored"), &["init", "-q"]);
+        for dir in [root.clone(), root.join("part")] {
+            let found = git_repositories(registered(&dir)).await.unwrap();
+            assert_eq!(found, ProjectRepositories { project_is_repository: true, repositories: Vec::new() }, "{}", dir.display());
+        }
     }
 
     /// The app's push, tag push and remote tag delete refuse every address

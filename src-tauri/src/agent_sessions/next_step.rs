@@ -311,14 +311,14 @@ fn newest_new_worktree(
 fn removed_worktree_step(record: &SessionRecord, branch: &str, project: &Project) -> Result<NextStep, String> {
     let mut step = NextStep::none(Path::new(&record.folder), true);
     step.branch = Some(branch.to_string());
-    let repo = Path::new(&project.directory);
+    let repo = crate::core::session_main_checkout(Path::new(&project.directory), Path::new(&record.folder));
     if !repo.is_dir() {
         return Ok(step);
     }
     let Some(install) = git_install() else {
         return Ok(step);
     };
-    let git = GuardedGit::open(install, repo, PURPOSE)?;
+    let git = GuardedGit::open(install, &repo, PURPOSE)?;
     if git.has_local_branch(branch)? {
         return Ok(step);
     }
@@ -991,6 +991,23 @@ mod tests {
         let step = next_step_for(&record, &p).unwrap();
         assert_eq!((step.state, step.branch.as_deref()), (NextStepState::None, Some("feature/y")));
         git(&root, &["merge", "-q", "--ff-only", "feature/y"]);
+        assert_eq!(next_step_for(&record, &p).unwrap().state, NextStepState::Finished);
+    }
+
+    #[test]
+    fn a_removed_worktree_of_a_nested_repository_is_finished_once_its_branch_is_gone() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let holder = root.parent().unwrap();
+        let wt = holder.join(".automatic/worktrees/app/session-one");
+        git(&root, &["worktree", "add", "-q", "-b", "session/one", &wt.to_string_lossy()]);
+        git(&root, &["worktree", "remove", &wt.to_string_lossy()]);
+        let record = SessionRecord { worktree_branch: Some("session/one".into()), ..record(&wt, None) };
+        let p = project(holder);
+        assert_eq!(next_step_for(&record, &p).unwrap().state, NextStepState::None);
+        git(&root, &["branch", "-d", "session/one"]);
         assert_eq!(next_step_for(&record, &p).unwrap().state, NextStepState::Finished);
     }
 

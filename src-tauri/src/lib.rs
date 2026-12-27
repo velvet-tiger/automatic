@@ -538,6 +538,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             get_project_activity_paged,
             get_project_activity_count,
             get_project_git_activity,
+            git_repositories,
             git_status,
             git_branches,
             git_remotes,

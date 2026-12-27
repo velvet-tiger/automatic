@@ -183,7 +183,7 @@ fn refuse_project(project: &Project) -> Result<(), String> {
 /// Read what session `session` of `project` would queue now, with the
 /// project's canonical identifier.
 fn read_work(project: &str, session: &str) -> Result<(String, QueuedBranch), String> {
-    let found = project_checkout(project, Some(session))?;
+    let found = project_checkout(project, Some(session), None)?;
     refuse_project(&found.project)?;
     let record = found.record.as_ref().ok_or("The session was not found.")?;
     refuse_to_queue(record)?;
@@ -366,7 +366,7 @@ fn step_of(tried: Result<Option<QueueStep>, String>) -> QueueStep {
 /// Check `queued` of session `session` of `project`, with everything read
 /// afresh. Blocks.
 fn check_item(project: &str, session: &str, queued: &QueuedBranch) -> Result<Checked, String> {
-    let found = project_checkout(project, Some(session))?;
+    let found = project_checkout(project, Some(session), None)?;
     refuse_project(&found.project)?;
     Ok(check_queued(&TrustStore::default_location()?, &found.checkout, found.merge_hints(), queued))
 }
