@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -18,10 +18,11 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
-import { MarkdownPreview } from "../../../components/MarkdownPreview";
+import { InlineMarkdown, LimitedMarkdown, MarkdownPreview } from "../../../components/MarkdownPreview";
 import {
   answerableOptions,
   draftAnswers,
+  splitQuestion,
   toggleChoice,
   typeOther,
   type Answers,
@@ -1361,9 +1362,12 @@ function AnswersEntry({ entry }: { entry: Extract<TranscriptEntry, { kind: "answ
         <dl className="space-y-1.5">
           {entry.questions.map((question, i) => (
             <div key={i}>
-              <dt className="text-[12px] text-text-muted whitespace-pre-wrap">
+              <dt className="text-[12px] text-text-muted">
                 {question.header && <span className="mr-1.5">{question.header}:</span>}
-                {question.question}
+                <LimitedMarkdown
+                  content={question.question}
+                  className="inline break-words [&>p:first-child]:inline [&>*:last-child]:mb-0 [&_:not(pre)>code]:bg-bg-base [&_:is(p,li,strong,em)]:text-text-muted [&_:is(p,li)]:text-[12px]"
+                />
               </dt>
               <dd className="whitespace-pre-wrap">
                 {entry.skipped ? (
@@ -1396,9 +1400,9 @@ function ToolStatusIcon({ status }: { status: ToolEntryStatus }) {
 }
 
 /** Which subagent asked, above a request card. */
-function AskerLine({ label }: { label: string }) {
+function AskerLine({ label, className = "" }: { label: string; className?: string }) {
   return (
-    <p className="flex items-center gap-1.5 text-[12px] text-text-muted">
+    <p className={`flex items-center gap-1.5 text-[12px] text-text-muted ${className}`}>
       <Bot size={12} className="shrink-0" />
       <span className="truncate">{label}</span>
     </p>
@@ -1454,7 +1458,8 @@ function PermissionCard({
  * ready once every question has an answer. `asker` names the subagent that
  * asked, when one did. `summary` is the Problem and Solution of the plan the
  * agent wrote just before asking, shown above the questions so a long plan
- * needs no scrolling back; null hides it.
+ * needs no scrolling back; null hides it. It looks like an orchestrator's
+ * Waiting on you item: the ask as a title, its background, then the answers.
  */
 function QuestionCard({
   pending,
@@ -1467,20 +1472,21 @@ function QuestionCard({
   summary?: string | null;
   onAnswer: (answers: Answers | null) => void;
 }) {
+  const cardId = useId();
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   const answers = draftAnswers(pending.questions, drafts);
   const draftOf = (id: string): QuestionDraft => drafts[id] ?? { chosen: [], other: "" };
   const update = (id: string, next: QuestionDraft) => setDrafts((prev) => ({ ...prev, [id]: next }));
 
   return (
-    <div className="rounded-xl border border-warning/40 bg-bg-input px-4 py-3 text-[12px] space-y-4 shadow-sm">
-      {asker && <AskerLine label={asker} />}
-      <p className="flex items-center gap-1.5 text-[13px] font-medium text-text-base">
-        <CircleHelp size={14} className="text-warning shrink-0" />
+    <div className="rounded-xl border border-warning/40 bg-warning/5 text-[13px] overflow-hidden">
+      <p className="flex items-center gap-2 px-4 py-2 border-b border-warning/20 font-semibold text-warning-text">
+        <CircleHelp size={14} className="text-warning shrink-0" aria-hidden="true" />
         {pending.questions.length === 1 ? "The agent has a question" : "The agent has some questions"}
       </p>
+      {asker && <AskerLine label={asker} className="px-4 pt-3" />}
       {summary && (
-        <details open className="group rounded-md border border-border-strong/40 bg-bg-base">
+        <details open className="group mx-4 mt-3 rounded-md border border-border-strong/40 bg-bg-base">
           <summary className="flex items-center gap-1 cursor-pointer select-none px-3 py-1.5 text-[11px] uppercase tracking-wide text-text-muted hover:text-text-base">
             <ChevronRight size={12} className="shrink-0 transition-transform group-open:rotate-90" />
             Plan summary
@@ -1493,58 +1499,80 @@ function QuestionCard({
           </div>
         </details>
       )}
-      {pending.questions.map((question) => {
+      {pending.questions.map((question, i) => {
         const draft = draftOf(question.id);
+        const { title, detail } = splitQuestion(question.question);
+        const legendId = `${cardId}-question-${i}`;
+        const detailId = detail ? `${legendId}-detail` : undefined;
         return (
-          <fieldset key={question.id} className="space-y-2">
-            <legend className="text-[13px] text-text-base">
-              {question.header && <span className="mr-1.5 text-text-muted">{question.header}:</span>}
-              {question.question}
+          // A fieldset grows to fit its content by default, so a wide code block would stretch the card.
+          <fieldset key={question.id} aria-describedby={detailId} className="min-w-0 border-b border-border-strong/30">
+            <legend id={legendId} className="w-full px-4 pt-3 pb-2">
+              {question.header && <span className="block mb-0.5 text-[12px] text-text-muted">{question.header}</span>}
+              {title && (
+                <LimitedMarkdown
+                  content={title}
+                  className="break-words [&_p]:my-0 [&_p]:text-[15px] [&_p]:leading-snug [&_p]:font-semibold [&_code]:text-[13px]"
+                />
+              )}
+              {!title && !question.header && <span className="sr-only">Question {i + 1}</span>}
             </legend>
-            {question.options.length > 0 && (
-              <div className="flex flex-col gap-2">
-                {question.options.map((option) => {
-                  const picked = draft.chosen.includes(option.label);
-                  return (
-                    <button
-                      key={option.label}
-                      type="button"
-                      role={question.multiSelect ? "checkbox" : "radio"}
-                      aria-checked={picked}
-                      title={option.description ?? undefined}
-                      onClick={() => update(question.id, toggleChoice(question, draft, option.label))}
-                      className={`w-full text-left px-3 py-1.5 rounded-md border transition-colors ${
-                        picked
-                          ? "border-brand bg-brand/15 text-text-base"
-                          : "border-border-strong/40 text-text-base hover:bg-surface-hover"
-                      }`}
-                    >
-                      <span className="block">{option.label}</span>
-                      {option.description && <span className="block text-[11px] text-text-muted">{option.description}</span>}
-                    </button>
-                  );
-                })}
+            {detail && (
+              <div id={detailId}>
+                <LimitedMarkdown
+                  content={detail}
+                  className="px-4 pb-2 text-text-muted break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+                />
               </div>
             )}
-            {question.allowOther && (
-              <input
-                type={question.secret ? "password" : "text"}
-                value={draft.other}
-                onChange={(e) => update(question.id, typeOther(question, draft, e.target.value))}
-                placeholder={question.options.length > 0 ? "Or type your own answer" : "Type your answer"}
-                aria-label={`Answer to: ${question.question}`}
-                autoComplete="off"
-                className="w-full px-3 py-1.5 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand"
-              />
-            )}
-            {question.multiSelect && <p className="text-[11px] text-text-muted">Pick one or more.</p>}
+            <div className="px-4 pt-2.5 pb-3.5 space-y-1.5 border-t border-border-strong/30">
+              {question.options.length > 0 && (
+                <div className="space-y-1.5">
+                  {question.options.map((option) => {
+                    const picked = draft.chosen.includes(option.label);
+                    return (
+                      <button
+                        key={option.label}
+                        type="button"
+                        role={question.multiSelect ? "checkbox" : "radio"}
+                        aria-checked={picked}
+                        onClick={() => update(question.id, toggleChoice(question, draft, option.label))}
+                        className={`w-full text-left px-3 py-2 rounded-lg border transition-colors ${
+                          picked
+                            ? "border-brand bg-brand/10"
+                            : "border-border-strong/60 bg-bg-input hover:border-text-subtle hover:bg-surface-hover"
+                        }`}
+                      >
+                        <InlineMarkdown content={option.label} className="block break-words font-medium text-text-base" />
+                        {option.description && (
+                          <InlineMarkdown content={option.description} className="block break-words text-[12px] text-text-muted" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {question.allowOther && (
+                <input
+                  type={question.secret ? "password" : "text"}
+                  value={draft.other}
+                  onChange={(e) => update(question.id, typeOther(question, draft, e.target.value))}
+                  placeholder={question.options.length > 0 ? "Or type your own answer" : "Type your answer"}
+                  aria-labelledby={legendId}
+                  aria-describedby={detailId}
+                  autoComplete="off"
+                  className="w-full px-3 py-2 rounded-lg border border-border-strong/60 bg-bg-input text-[13px] text-text-base placeholder:text-text-muted focus:outline-none focus:border-brand"
+                />
+              )}
+              {question.multiSelect && <p className="text-[11px] text-text-muted">Pick one or more.</p>}
+            </div>
           </fieldset>
         );
       })}
       {pending.answerAsMessage && (
-        <p className="text-[11px] text-text-muted">Your answer is sent to the agent as your reply.</p>
+        <p className="px-4 pt-3 text-[12px] text-text-muted">Your answer is sent to the agent as your reply.</p>
       )}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 px-4 py-3">
         <button
           onClick={() => answers && onAnswer(answers)}
           disabled={answers === null}

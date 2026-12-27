@@ -8,6 +8,8 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { Element, ElementContent } from "hast";
 import type { Html } from "mdast";
+import type {} from "remark-parse"; // Types the `micromarkExtensions` parser data.
+import type { Processor } from "unified";
 import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
 import { isCostlyMarkdown, rehypeNestingLimit, rehypeSizeLimit, remarkTableLimit } from "../lib/renderLimits";
@@ -99,6 +101,29 @@ export function LimitedMarkdown({ content, className }: { content: string; class
 }
 
 /**
+ * Render `content` with bold, italics, code and line breaks only, for a label
+ * inside a button. Links, file chips, lists and headings are not valid there,
+ * so their markup shows as written, and a label such as `1. Rebase` keeps its
+ * number. Paths keep every character: see `PATH_MARKERS`.
+ */
+export function InlineMarkdown({ content, className }: { content: string; className?: string }) {
+  return (
+    <span className={className}>
+      <RenderLimit key={content} source={content}>
+        <Markdown
+          remarkPlugins={PATH_MARKERS.test(content) ? INLINE_PATH_REMARK_PLUGINS : INLINE_REMARK_PLUGINS}
+          rehypePlugins={LIMITED_REHYPE_PLUGINS}
+          remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+          components={INLINE_COMPONENTS}
+        >
+          {content}
+        </Markdown>
+      </RenderLimit>
+    </span>
+  );
+}
+
+/**
  * Render text written for GitHub, such as a pull request description, the way
  * GitHub shows it. Comments are hidden, safe HTML is rendered, single line
  * breaks are kept, and file paths stay whole as code. The text comes from
@@ -141,7 +166,8 @@ class RenderLimit extends React.Component<{ source: string; children: React.Reac
     // The limits and a parser's stack overflow are both a RangeError. Any other failure is a bug.
     if (error !== null && !(error instanceof RangeError)) throw error;
     if (error === null && !isCostlyMarkdown(this.props.source)) return this.props.children;
-    return <div className="whitespace-pre-wrap">{this.props.source}</div>;
+    // A span, since the text may sit inside a button.
+    return <span className="block whitespace-pre-wrap">{this.props.source}</span>;
   }
 }
 
@@ -173,6 +199,37 @@ const REMARK_PLUGINS = [remarkGfm];
 
 const LIMITED_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
 const LIMITED_REHYPE_PLUGINS = [rehypeSizeLimit, rehypeNestingLimit];
+
+/** The markdown syntax `InlineMarkdown` leaves as text, by micromark construct name. */
+const NON_INLINE_CONSTRUCTS = [
+  "autolink",
+  "blockQuote",
+  "characterEscape",
+  "characterReference",
+  "codeIndented",
+  "definition",
+  "headingAtx",
+  "htmlFlow",
+  "htmlText",
+  "labelEnd",
+  "labelStartImage",
+  "labelStartLink",
+  "list",
+  "setextUnderline",
+  "thematicBreak",
+];
+
+/** `*` or `_` as part of a path or glob, such as `src/*` or `__init__.py`, where emphasis would drop characters. */
+const PATH_MARKERS = /[\\/][*_]|[*_][\\/]|__\.\w/;
+
+/** Turns off the `disabled` constructs for one parser. */
+function remarkDisable(this: Processor, disabled: string[]) {
+  const data = this.data();
+  data.micromarkExtensions = [...(data.micromarkExtensions ?? []), { disable: { null: disabled } }];
+}
+
+const INLINE_REMARK_PLUGINS: Options["remarkPlugins"] = [[remarkDisable, NON_INLINE_CONSTRUCTS], remarkBreaks];
+const INLINE_PATH_REMARK_PLUGINS: Options["remarkPlugins"] = [[remarkDisable, [...NON_INLINE_CONSTRUCTS, "attention"]], remarkBreaks];
 
 const GITHUB_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
 
@@ -377,6 +434,14 @@ const COMPONENTS: Components = {
   pre: PlainCodeBlock,
   a: Link,
   img: Image,
+};
+
+const INLINE_COMPONENTS: Components = {
+  p: ({ children }) => <span className="block">{children}</span>,
+  strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
+  em: ({ children }) => <em className="italic">{children}</em>,
+  code: ({ children }) => <code className="font-mono text-[11px]">{children}</code>,
+  pre: ({ children }) => <span className="block whitespace-pre-wrap">{children}</span>,
 };
 
 const COMPONENTS_WITH_ACTIONS: Components = { ...COMPONENTS, pre: ActionCodeBlock };

@@ -3425,6 +3425,40 @@ export interface PendingSessionRequest {
   error: string | null;
 }
 
+/**
+ * A question split into the ask, shown as the card's title, and the
+ * background under it. The ask is the first line, when it ends in a question
+ * mark or a blank line or block follows it, or the whole of a one-paragraph
+ * question. Text that does not split cleanly has no title: the two parts are
+ * parsed apart, so neither may need markup from the other.
+ */
+export function splitQuestion(text: string): { title: string | null; detail: string | null } {
+  const trimmed = text.trim();
+  const [first, ...rest] = trimmed.split(/\r?\n/);
+  const oneParagraph = !rest.some((line) => line.trim() === "" || OPENS_BLOCK.test(line));
+  const endsAtFirstLine = first.trimEnd().endsWith("?") || rest[0]?.trim() === "" || OPENS_BLOCK.test(rest[0] ?? "");
+  const title = endsAtFirstLine ? first.trimEnd() : oneParagraph ? trimmed : "";
+  const cutsMarkup = title !== trimmed && (LINK_DEFINITION.test(trimmed) || /^(?:=+|-+)\s*$/.test(rest[0] ?? "") || hasOpenMarker(title));
+  if (title === "" || title.length > MAX_QUESTION_TITLE || OPENS_BLOCK.test(title) || cutsMarkup) {
+    return { title: null, detail: trimmed || null };
+  }
+  return { title, detail: trimmed.slice(title.length).replace(/^(?:[ \t]*\r?\n)+/, "") || null };
+}
+
+/** The longest first paragraph that still reads as a title, in characters. */
+const MAX_QUESTION_TITLE = 240;
+
+/** A line that starts a list, quote, table, heading or code block. */
+const OPENS_BLOCK = /^ {0,3}(?:[-*+>]\s|\||#{1,6}\s|\d+[.)]\s|```|~~~)/;
+
+/** A link or footnote definition, which a link elsewhere in the text needs. */
+const LINK_DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
+
+/** Whether bold or inline code opens in `line` without closing in it. */
+function hasOpenMarker(line: string): boolean {
+  return line.split("`").length % 2 === 0 || line.split("**").length % 2 === 0;
+}
+
 /** What the user has picked or typed for one question on a question card. */
 export interface QuestionDraft {
   chosen: string[];
