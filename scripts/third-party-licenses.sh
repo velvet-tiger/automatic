@@ -47,6 +47,21 @@ two_licence_crates=$(awk '
   /^\[/ { crate = "" }
 ' "$root/about.toml")
 
+# show_log <log-file>
+#
+# Prints a cargo-about log without its "config found for a crate not present
+# in the graph" warnings. about.toml covers every release platform, so each
+# run warns about the entries for crates that only other platforms build.
+# generate still reads the full log for its failure checks, which already
+# treat that warning as expected.
+show_log() {
+  awk '
+    /^warning: config found for a crate not present in the graph$/ { skipping = 1 }
+    skipping && /^$/ { skipping = 0; next }
+    !skipping { print }
+  ' "$1"
+}
+
 # generate <release-name> <cargo-about build flags...>
 #
 # The flags must match the targets release.yml builds that release for, or
@@ -65,7 +80,7 @@ generate() {
     --config "$root/about.toml" \
     --output-file "$out" \
     "$root/about.hbs" >"$log" 2>&1 || status=$?
-  cat "$log" >&2
+  show_log "$log" >&2
   if [ "$status" -ne 0 ]; then
     echo "$name: cargo-about failed" >&2
     exit "$status"

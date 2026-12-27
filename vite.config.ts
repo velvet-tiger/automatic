@@ -60,6 +60,13 @@ export default defineConfig(async () => ({
       ],
     },
   },
+  build: {
+    // Automatic is one bundle that the Tauri shell loads from disk, so its
+    // size costs no network round trip. Splitting it would change how screens
+    // load. The limit sits above the current main chunk (about 3.6 MB), so the
+    // warning returns only if the bundle grows well past that.
+    chunkSizeWarningLimit: 4000,
+  },
   test: {
     environment: "happy-dom",
     globals: true,

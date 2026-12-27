@@ -10,6 +10,7 @@ import {
   Server,
   Sparkles,
 } from "lucide-react";
+import featuredSkills from "../../../src-tauri/assets/discover/featured-skills.json";
 
 interface DiscoverProps {
   onNavigate: (tab: string) => void;
@@ -191,19 +192,13 @@ export default function Discover({ onNavigate }: DiscoverProps) {
       const mcp = await safeCount(() =>
         invoke<string>("search_discover_mcp", { query: "" })
       );
-      // Skills come from a static asset bundle imported at runtime.
-      let skills: number | null = null;
-      try {
-        const mod = await import(
-          "../../../src-tauri/assets/discover/featured-skills.json"
-        );
-        const data = (mod.default ?? mod) as unknown[];
-        skills = Array.isArray(data) ? data.length : null;
-      } catch {
-        skills = null;
-      }
       const integrations = await installedIntegrations();
-      setCounts({ integrations, templates, skills, mcp });
+      setCounts({
+        integrations,
+        templates,
+        skills: featuredSkills.length,
+        mcp,
+      });
     }
     loadCounts();
   }, []);

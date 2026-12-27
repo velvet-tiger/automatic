@@ -64,7 +64,10 @@ mod tests {
     }
 
     /// The provider the updater installs when none is set.
+    /// rustls deprecates the ring provider because it has no post-quantum
+    /// groups. This test builds it on purpose, to check that it is refused.
     #[test]
+    #[allow(deprecated)]
     fn ring_provider_is_not_mistaken_for_ours() {
         let ring = Arc::new(rustls::crypto::ring::default_provider());
         assert!(!is_expected(&ring));

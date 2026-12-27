@@ -7,7 +7,7 @@
 //! (local, worktree, files those include, and each submodule's), except a
 //! short list git itself writes in normal use that cannot run a program,
 //! send traffic elsewhere or rewrite local refs, branch variables git never
-//! reads, such as a session's start branch ([`needs_no_trust`]), and a
+//! reads, such as a session's start branch ([`needs_no_trust_in`]), and a
 //! submodule's address when it repeats the one its git folder already has
 //! ([`without_repeated_submodule_addresses`]). A list of known risky keys
 //! only decides the order the trust notice shows them in, so a key missing
@@ -41,7 +41,7 @@ use super::GitRepo;
 /// section and variable names in lower case. Each is known to run a
 /// program, point git at other files, or send traffic to another host. Only
 /// the order of the notice depends on this list: every setting outside
-/// [`needs_no_trust`] is fingerprinted, listed or not.
+/// [`needs_no_trust_in`] is fingerprinted, listed or not.
 const RISKY_KEYS: &str = r"^(core\.(sshcommand|hookspath|fsmonitor|worktree|askpass|gitproxy|alternaterefscommand|editor|pager)|credential\..*|remote\..*\.(url|pushurl|vcs|proxy|uploadpack|receivepack|promisor|partialclonefilter|fetch|push|mirror)|url\..*\.(insteadof|pushinsteadof)|protocol\..*|http\..*|extensions\.partialclone|filter\..*|diff\.external|diff\..*\.(textconv|command)|merge\..*\.driver|gpg\.program|gpg\..*\.program|gpg\.ssh\.defaultkeycommand|hook\..*|include\..*|includeif\..*|sequence\.editor|uploadpack\..*|receive\..*)$";
 
 /// Whether `key` is on [`RISKY_KEYS`].
@@ -98,11 +98,8 @@ const GIT_BRANCH_VARIABLES: [&str; 6] = ["remote", "pushremote", "merge", "merge
 /// `git submodule update --init` remove and rewrite that setting, so they
 /// still ask for trust again. `remotes` are the remotes this config
 /// defines. Every other setting is fingerprinted.
-pub(crate) fn needs_no_trust(key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
-    needs_no_trust_in(FINGERPRINT_FORM, key, value, remotes)
-}
-
-/// [`needs_no_trust`] by the rules of fingerprint form `form`, 2 or later.
+///
+/// This applies the rules of fingerprint form `form`, 2 or later.
 fn needs_no_trust_in(form: u32, key: &str, value: &str, remotes: &std::collections::BTreeSet<String>) -> bool {
     if PLAIN_KEYS.contains(&key) {
         return !value.chars().any(char::is_control);
@@ -205,7 +202,7 @@ fn scope_group(scope: &str) -> &str {
 }
 
 /// The repository-scope settings of `all` that the fingerprint covers:
-/// every one except those that [`needs_no_trust`].
+/// every one except those that [`needs_no_trust_in`].
 pub(crate) fn fingerprinted(all: Vec<ScopedSetting>) -> Vec<ScopedSetting> {
     fingerprinted_in(FINGERPRINT_FORM, all)
 }
@@ -282,7 +279,7 @@ pub const MAX_HOOK_BYTES: u64 = 4 * 1024 * 1024;
 /// The fingerprint form as a number, kept in each trust record. A record
 /// of an older form means Automatic's check changed, not the repository.
 /// Version 1 covered only the known risky settings; version 2 covers every
-/// setting outside [`needs_no_trust`]; version 3 leaves out the branch
+/// setting outside [`needs_no_trust_in`]; version 3 leaves out the branch
 /// variables git does not read ([`GIT_BRANCH_VARIABLES`]); version 4 leaves
 /// out `submodule.<name>.active`, and `submodule.<name>.url` when it
 /// repeats the submodule's own address
@@ -1647,7 +1644,10 @@ mod tests {
     fn a_submodules_on_off_setting_needs_no_trust() {
         let none = Default::default();
         for value in ["true", "false"] {
-            assert!(needs_no_trust("submodule.a.b.active", value, &none), "{value}");
+            assert!(
+                needs_no_trust_in(FINGERPRINT_FORM, "submodule.a.b.active", value, &none),
+                "{value}"
+            );
         }
         for (key, value) in [
             ("submodule.lib.active", ""),
@@ -1657,7 +1657,7 @@ mod tests {
             ("submodule.lib.url", "https://example.com/lib"),
             ("submodule.recurse", "true"),
         ] {
-            assert!(!needs_no_trust(key, value, &none), "{key}={value}");
+            assert!(!needs_no_trust_in(FINGERPRINT_FORM, key, value, &none), "{key}={value}");
         }
     }
 
