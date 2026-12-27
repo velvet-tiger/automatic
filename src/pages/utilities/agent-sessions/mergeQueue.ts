@@ -127,6 +127,28 @@ export function withMergeQueue(actions: NextStepActions, archiveAfter: boolean):
   return { ...actions, actions: actions.actions.flatMap((a) => (a.id === "merge" ? [a, add] : [a])) };
 }
 
+/** Merges through the queue even with one open session, because the queue is what archives a chat after its merge. */
+export const MERGE_AND_ARCHIVE: NextStepQueue = {
+  id: "mergeArchive",
+  label: "Merge and archive",
+  kind: "mergeQueue",
+  archiveAfter: true,
+};
+
+/**
+ * `actions` with "Merge and archive" first in the menu of the button that
+ * opens Automatic's merge preview. Unchanged when there is no such button,
+ * as when the agent does the merge.
+ */
+export function withMergeAndArchive(actions: NextStepActions): NextStepActions {
+  return {
+    ...actions,
+    actions: actions.actions.map((a) =>
+      a.kind === "mergePreview" ? { ...a, choices: [MERGE_AND_ARCHIVE, ...(a.choices ?? [])] } : a,
+    ),
+  };
+}
+
 const ARCHIVE_WHEN_DONE: NextStepAction = { id: "archiveWhenDone", label: "Archive when done", kind: "archiveWhenDone" };
 
 /**

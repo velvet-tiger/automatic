@@ -55,8 +55,8 @@ export interface NextStepSend {
   choices?: NextStepChoice[];
 }
 
-/** One entry in a button's menu: a message to the agent, or Automatic's own commit box. */
-export type NextStepChoice = NextStepSend | NextStepGit;
+/** One entry in a button's menu: a message to the agent, Automatic's own commit box, or its merge queue. */
+export type NextStepChoice = NextStepSend | NextStepGit | NextStepQueue;
 
 /**
  * A button that opens Automatic's own commit box or merge preview, while

@@ -8,6 +8,7 @@ All notable changes to Automatic are documented here.
 
 - Tools > Usage shows how much of each Claude Code and Codex plan you have used, with its pace and reset times. It covers every plan you added, and it starts no session.
 - Scripts keeps each project's commands in one list and runs them in the terminal. It finds npm scripts, make targets and similar on its own, and you can add your own or hide any. Sessions have a Scripts chip, and agents can read the list. It is off by default. Turn it on in Settings > Plugins.
+- The Merge button's menu in the Next Step bar has Merge and archive. It merges the branch in the background, then archives the chat. After a conflict or a failed merge the chat stays open.
 
 ### Changed
 

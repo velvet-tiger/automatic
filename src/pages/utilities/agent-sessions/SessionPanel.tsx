@@ -97,7 +97,7 @@ import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
 import { commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
-import { offersMergeQueue, whileQueued, withMergeQueue } from "./mergeQueue";
+import { MERGE_AND_ARCHIVE, offersMergeQueue, whileQueued, withMergeAndArchive, withMergeQueue } from "./mergeQueue";
 import { useMergeQueue } from "./useMergeQueue";
 import { renderPastSessionCodeBlock, renderSessionCodeBlock } from "./git/GitTaskCard";
 import { keepFirstGitTask, liveGitCardReply, withNote } from "./git/sessionGitLogic";
@@ -503,14 +503,15 @@ export default function SessionPanel({
   const mergeQueue = useMergeQueue(session.project, session.id, hasRail && openSessions > 0, gitChanged);
   const directActions = stepActions && stepInGitFolder && directGit ? withDirectGit(stepActions) : stepActions;
   const offerQueue = nextStep !== null && offersMergeQueue(nextStep.state, stepInGitFolder && directGit, openSessions);
+  const mergeActions = directActions !== null && mergeQueue.known ? withMergeAndArchive(directActions) : directActions;
   const nextActions =
-    directActions === null
+    mergeActions === null
       ? null
       : mergeQueue.place !== null
-        ? whileQueued(directActions, mergeQueue.place)
+        ? whileQueued(mergeActions, mergeQueue.place)
         : mergeQueue.known && offerQueue
-          ? withMergeQueue(directActions, savedQueueArchive(session.project))
-          : directActions;
+          ? withMergeQueue(mergeActions, savedQueueArchive(session.project))
+          : mergeActions;
   // The files from before the session, kept from the last read for the
   // rail's commit box, which shows between turns too.
   const [beforeSession, setBeforeSession] = useState<readonly string[] | null>(null);
@@ -591,7 +592,8 @@ export default function SessionPanel({
         return;
       case "mergeQueue":
         if (mergeQueue.busy) return;
-        saveQueueArchive(session.project, action.archiveAfter);
+        // The saved choice is the queue button's own default.
+        if (action.id !== MERGE_AND_ARCHIVE.id) saveQueueArchive(session.project, action.archiveAfter);
         mergeQueue.add(action.archiveAfter);
         return;
       case "commitBox":

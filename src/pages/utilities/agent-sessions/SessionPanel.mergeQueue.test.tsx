@@ -141,6 +141,41 @@ afterEach(() => {
   forgetNextStep(SESSION_ID);
 });
 
+describe("Merge and archive", () => {
+  const openMenu = async () => fireEvent.click(await screen.findByRole("button", { name: "Other ways to merge to main…" }));
+
+  it("merges and then archives the only open session, from the merge button's menu", async () => {
+    let queue: unknown[] = [];
+    await renderPanel(1, {
+      session_merge_queue_list: () => queue,
+      session_merge_queue_add: () => {
+        queue = [row(SESSION_ID, { archiveAfter: true })];
+        return null;
+      },
+    });
+    await openMenu();
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Merge and archive", "Squash and merge"]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Merge and archive" }));
+    expect(await screen.findByText("In merge queue · 1st · Archives after merge")).toBeInTheDocument();
+    expect(calls("session_merge_queue_add")).toEqual([{ project: PROJECT_KEY, session: SESSION_ID, archiveAfter: true }]);
+  });
+
+  it("does not change the queue button's saved choice", async () => {
+    await renderPanel(2, { session_merge_queue_list: [], session_merge_queue_add: null });
+    await openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Merge and archive" }));
+    await waitFor(() => expect(calls("session_merge_queue_add")).toHaveLength(1));
+    await act(async () => {});
+    expect(addButton()).toBeInTheDocument();
+  });
+
+  it("is not offered when the Git plugin is off, because the agent does the merge", async () => {
+    await renderPanel(1, {}, false);
+    fireEvent.click(await screen.findByRole("button", { name: "Other ways to merge to main" }));
+    expect(screen.queryByRole("menuitem", { name: "Merge and archive" })).toBeNull();
+  });
+});
+
 describe("Add to merge queue", () => {
   it("shows after the merge button when the project has another open session", async () => {
     await renderPanel(2);
