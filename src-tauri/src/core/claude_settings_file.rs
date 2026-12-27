@@ -1,8 +1,7 @@
 //! Reading and replacing a Claude Code settings file.
 //!
-//! Two writers change Claude Code's settings: the custom gateway writes the
-//! `env` block (`claude_code_env`), and the writable folders feature writes
-//! `permissions.additionalDirectories` (`claude_dirs`). Both use this one load
+//! The custom gateway, writable folders and plugin profiles change separate
+//! parts of Claude Code's settings. They share this load
 //! and write path, and hold [`hold_settings_writes`] across it, so that one
 //! writer in this process never overwrites the other's change.
 //!

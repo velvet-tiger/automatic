@@ -4,9 +4,55 @@ A profile is the live counterpart of a project template. A template is applied o
 
 ## What a profile holds
 
-Library references only: `skills`, `mcp_servers`, `providers`, `agents`, `user_agents` (sub-agents), `user_commands`, `hooks`, and `rules`. No instruction text and no project files; those stay template-only because they cannot be kept live.
+Profiles hold library references and optional native Codex plugin settings. Instruction text and project files stay template-only.
 
 Stored at `~/.automatic/library/profiles/{name}.json` (`~/.automatic-dev/` in debug builds). The `name` field always follows the file stem.
+
+## Codex plugins
+
+1. Install the plugins you want in Codex. Automatic lists the IDs configured in the `[plugins]` tables of `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`). It reads the configured defaults without changing them.
+2. Open **Library → Profiles → Codex plugins**. Choose **On**, **Off** or **Inherit** for each plugin. Save. A saved ID stays editable if it disappears from the local inventory.
+3. Enable **Codex CLI** on the project or in a profile. Attach the profile under **Configuration → Profiles**. Confirm profiles from a new checkout before use. Open a new Codex session in the trusted project after syncing.
+
+For example, set the game plugin to **Off** in a shared base profile, then set it to **On** in a games profile. Attach both to games and only the base to other projects. **On** wins across profiles, regardless of attachment order. **Inherit** makes no request, so globally enabled plugins can still load.
+
+The optional `codex_plugins` map stores explicit choices, for example `{"game-studio@openai-api-curated":true}`. Sync writes the enabled flags in the project's `.codex/config.toml` alongside normal Automatic MCP and feature settings. Silent mode uses the existing silent output directory. Keep the `automatic:codex-plugin` comments so the last removal can restore the previous value or remove a generated field. To change a managed choice edit the profile. Inline plugin tables must be converted to standard TOML sections before management.
+
+This feature does not install plugins, change sign-in or override workspace policy. Preview the project diff before sharing local settings with a team.
+
+## Claude Code plugins
+
+1. Install the plugins you want in Claude Code. **Library → Profiles → Claude Code plugins** lists installed IDs and user defaults from the Claude Code configuration directory (normally `~/.claude`). Previously saved IDs remain editable.
+2. Choose **On**, **Off** or **Inherit** and save. Include Claude Code in the project's agents, either directly or through a profile. Attach and confirm the profile, sync the project and start a new Claude Code session.
+3. To keep a globally enabled plugin out of other projects, set it to **Off** in a base profile attached to those projects. **On** wins if profiles disagree. **Inherit** removes this profile's choice. Codex choices remain independent even for identical plugin IDs.
+
+The optional `claude_plugins` map stores explicit choices by `plugin@marketplace` ID. Sync merges these into `enabledPlugins` in [Claude Code's project-local settings](https://code.claude.com/docs/en/plugins/install) at `.claude/settings.local.json`. Silent mode stages the file under `.automatic/silent/`. Automatic leaves user and shared settings alone and refuses to overwrite tracked, linked or malformed local settings.
+
+Edit managed choices in the profile. Automatic remembers the previous local values, including version pins, in its own data directory. Removing the last choice and syncing restores those values or removes entries that were absent. Automatic does not install or uninstall plugins.
+
+## Other native plugin and extension switches
+
+In **Library → Profiles**, expand the tool you use. Choose **On**, **Off** or **Inherit**, save and attach the profile. Include the corresponding agent in the project, confirm the profile and sync before starting a new session. **On** wins across confirmed profiles. Removing the last choice restores the previous value or removes the directive Automatic added. Edit managed choices in the profile.
+
+| Agent | Project scope | Limits |
+| --- | --- | --- |
+| [Droid](https://docs.factory.com/harness/plugins) | `enabledPlugins` in `.factory/settings.local.json` | Lists installed and configured IDs. Droid may install enabled plugins from configured marketplaces. Organization policy still applies. Keep this file untracked. |
+| [Gemini CLI](https://geminicli.com/docs/extensions/reference/) | An exact project-root rule in the user's `.gemini/extensions/extension-enablement.json` | Launch from the project root. Nested workspaces and user defaults keep their own rules. Silent sync skips these rules. Detach before moving the folder. |
+| [OpenCode 2](https://opencode.ai/docs/plugins/) | Ordered `plugins` directives in `opencode.json` | Supports `opencode.plan` and `opencode.agent`. Turning off the latter removes the default group including Build. Keep an agent available. Version 1.19.6 ignored these directives. No package names or wildcard controls are added. |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/settings.md) and ThinkRail | Shared `extensions` in `.pi/settings.json` | Trusted projects only. Supports the built-ins `mcp`, `codemode`, `tool-search` and `llama.cpp`. This includes the switch for Pi's MCP client. ThinkRail depends on its bundled Pi version. |
+
+Review changes to shared files before committing them. Silent mode stages project files under `.automatic/silent/`. Automatic preserves unrelated settings and rejects malformed managed entries. Profile JSON uses optional `droid_plugins`, `gemini_plugins`, `opencode_plugins` and `pi_plugins` maps.
+
+### Remaining agents
+
+The following adapters keep their existing resource support. Automatic does not change their native plugin state. These limits describe what this integration can verify.
+
+| Agents | Why there is no switch here |
+| --- | --- |
+| [Junie](https://junie.jetbrains.com/docs/junie-cli-extensions.html), [Cline](https://docs.cline.bot/getting-started/config), [Kilo Code](https://kilo.ai/docs/automate/extending/plugins) | Project extension references, directories or installation scopes do not establish an override that disables an inherited plugin. |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/plugins-finding-installing), [Antigravity](https://antigravity.google/docs/plugins/), [Kimi Code](https://moonshotai.github.io/kimi-code/en/) | No verified project-only toggle that preserves personal defaults and managed policy. |
+| Cursor, [Kiro](https://kiro.dev/docs/powers/), [Z Code](https://zcode.z.ai/en/docs/plugin), [Zed](https://zed.dev/docs/reference/all-settings) | No verified settings format for safely adding and reverting per-workspace plugin overrides. |
+| [Goose](https://goose-docs.ai/docs/), [Warp](https://docs.warp.dev/) | No verified per-project plugin override. Profile resources and global integration settings remain separate. |
 
 ## How a profile reaches a project
 

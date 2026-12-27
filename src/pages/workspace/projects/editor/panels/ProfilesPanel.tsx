@@ -3,7 +3,7 @@ import { DropdownMenu } from "../../../../../components/DropdownMenu";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Layers, Plus, Search, X } from "lucide-react";
 import type { ProfileContribution, Project } from "../../types";
-import { PROFILE_RESOURCE_KINDS } from "../../types";
+import { PROFILE_PLUGIN_HOSTS, PROFILE_RESOURCE_KINDS } from "../../types";
 import { providingGroup } from "../../../contexts/types";
 
 interface ProfilesPanelProps {
@@ -38,6 +38,11 @@ export const KIND_LABELS: Record<(typeof PROFILE_RESOURCE_KINDS)[number], [strin
 /** "2 skills · 1 rule", or an explanation when the profile provides nothing. */
 function summariseContribution(contribution: ProfileContribution | undefined): string {
   const parts: string[] = [];
+  for (const host of PROFILE_PLUGIN_HOSTS) {
+    for (const [id, enabled] of Object.entries(contribution?.[`${host.id}_plugins`] ?? {})) {
+      parts.push(`${host.name}: ${id} ${enabled ? "on" : "off"}`);
+    }
+  }
   for (const kind of PROFILE_RESOURCE_KINDS) {
     const n = contribution?.[kind]?.length ?? 0;
     if (n === 0) continue;
@@ -193,7 +198,7 @@ export function ProfilesPanel({
         </div>
 
         <p className="text-[12px] text-text-muted">
-          A profile keeps its skills, MCP servers, rules, hooks, sub-agents, commands and agents in step across every project that attaches it.
+          A profile keeps its skills, MCP servers, plugin choices, rules, hooks, sub-agents, commands and agents in step across every project that attaches it.
           Entries a profile provides carry a badge in the other tabs and are managed from the profile.
         </p>
 
