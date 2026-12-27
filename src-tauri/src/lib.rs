@@ -556,6 +556,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             git_commit,
             git_amend_info,
             git_ai_commit_message,
+            git_ai_commit_message_across,
             git_create_branch,
             git_switch_branch,
             git_checkout_remote,

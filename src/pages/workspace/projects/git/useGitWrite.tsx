@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { parseGitProgress, type GitProgress } from "./gitTypes";
+import { repositoryArgs, useRepository } from "./repository";
 import { errorText } from "./useGitRead";
 import { BUSY_REASON, UNTRUSTED_REASON } from "./writeLogic";
 
@@ -86,7 +87,8 @@ export function useGitWrite(): GitWrite {
 
 /**
  * Provides git actions for `project`, or with `session` for that agent
- * session's checkout. `canWrite` comes from the folder's trust; the engine
+ * session's checkout, in the repository {@link useRepository} names. An
+ * action's own `repository` argument wins over it. `canWrite` comes from the folder's trust; the engine
  * checks trust again on every action. `onChanged` runs after every action,
  * so the area reads the repository again.
  */
@@ -107,6 +109,7 @@ export function GitWriteProvider({
   onChanged: () => void;
   children: ReactNode;
 }) {
+  const repository = useRepository();
   const [running, setRunning] = useState<string | null>(null);
   const [progress, setProgress] = useState<GitProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -147,7 +150,7 @@ export function GitWriteProvider({
       setError(null);
       setNoticeState(null);
       try {
-        const target = session === undefined ? { project } : { project, session };
+        const target = { project, ...(session === undefined ? {} : { session }), ...repositoryArgs(repository) };
         const value = parse(await invoke<unknown>(command, { ...target, ...args }));
         return { ok: true, value, cancelAsked: cancelAsked.current };
       } catch (e) {
@@ -163,7 +166,7 @@ export function GitWriteProvider({
         onChanged();
       }
     },
-    [canWrite, project, session, onChanged],
+    [canWrite, project, session, repository, onChanged],
   );
 
   const cancel = useCallback(() => {

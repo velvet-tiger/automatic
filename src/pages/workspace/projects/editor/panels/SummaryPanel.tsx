@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, GitBranch } from "lucide-react";
 import { AgentIcon } from "../../../../../components/AgentIcon";
 import { RecentCommits } from "../RecentCommits";
+import { FooterSelect } from "../../../../../components/FooterSelect";
+import { shownRepositories, useNestedRepositories, useRepositoryChoice } from "../../git/repositoryChoice";
 import { splitFixCommand, useProjectGitActivity, type ProjectGitState } from "../useProjectGitActivity";
 import {
   ActivityCalendarGrid,
@@ -277,7 +279,12 @@ export function SummaryPanel({
   ];
   const configTotal = configItems.reduce((sum, item) => sum + item.count, 0);
 
-  const git = useProjectGitActivity(isCreating ? null : projectKey, activityEntries[0]?.id);
+  // A folder that holds repositories shows one of them, the first the user
+  // chose in the Git area.
+  const repositories = useNestedRepositories(isCreating ? null : projectKey);
+  const [chosenRepositories, chooseRepositories] = useRepositoryChoice(projectKey ?? "");
+  const repository = repositories.length === 0 ? null : (shownRepositories(repositories, chosenRepositories)[0] ?? null);
+  const git = useProjectGitActivity(isCreating ? null : projectKey, activityEntries[0]?.id, repository);
   const showGit = git.status !== "none";
 
   const localDay = useLocalDay();
@@ -429,10 +436,21 @@ export function SummaryPanel({
         </div>
       )}
 
-      {(git.status === "loaded" || actions) && (
+      {(git.status === "loaded" || repository !== null || actions) && (
         // The actions show even without a git repo, so this row does not wait for git.
         <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0">{git.status === "loaded" && <RepoLine repo={git.activity.repo} />}</div>
+          <div className="flex min-w-0 items-center gap-3">
+            {repository !== null && (
+              <FooterSelect
+                label="Repository"
+                value={repository}
+                options={repositories.map((name) => ({ value: name, label: name }))}
+                onChange={(name) => chooseRepositories([name])}
+                className="rounded-md border border-border-strong/50 bg-bg-input text-[12px] text-text-base"
+              />
+            )}
+            {git.status === "loaded" && <RepoLine repo={git.activity.repo} />}
+          </div>
           {actions && <div className="flex flex-shrink-0 items-center gap-2">{actions}</div>}
         </div>
       )}

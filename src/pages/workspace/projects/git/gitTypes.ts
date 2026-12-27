@@ -408,6 +408,20 @@ export function parseGitStatus(value: unknown): GitStatus | null {
   });
 }
 
+/** Which repositories a project's git commands can act on. */
+export interface ProjectRepositories {
+  /** The project folder is in a repository, so commands need no name. */
+  projectIsRepository: boolean;
+  /** When it is not: the repositories directly inside it. */
+  repositories: string[];
+}
+
+/** `git_repositories`'s reply. */
+export function parseProjectRepositories(value: unknown): ProjectRepositories {
+  const v = record(value, "repositories");
+  return { projectIsRepository: flag(v.projectIsRepository, "project repository"), repositories: texts(v.repositories, "repositories") };
+}
+
 function parseLocalBranch(value: unknown): LocalBranch {
   const v = record(value, "branch");
   return {

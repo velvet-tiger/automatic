@@ -54,3 +54,25 @@ export function branchSessionOpener(links: GitLinks, branch: string, worktree: s
   const session = sessionForBranch(sessions, branch, worktree);
   return session === null ? null : () => openSession(session.id);
 }
+
+/**
+ * `links` for the repository `name` of a project folder that holds several.
+ * Only sessions that work in it are linked, since two repositories can have
+ * a branch of the same name, and a request to the agent says which
+ * repository it is about.
+ */
+export function linksForRepository(links: GitLinks, name: string): GitLinks {
+  const { sessions, askAgent } = links;
+  return {
+    ...links,
+    ...(sessions === undefined ? {} : { sessions: sessions.filter((s) => worksInRepository(s, name)) }),
+    ...(askAgent === undefined
+      ? {}
+      : { askAgent: (request) => askAgent({ ...request, prompt: `This is about the git repository in the folder ${JSON.stringify(name)} of this project. Run git there.\n\n${request.prompt}` }) }),
+  };
+}
+
+/** Whether `session` runs in a worktree of the repository `name`. */
+function worksInRepository(session: SessionLink, name: string): boolean {
+  return session.folder.replace(/\\/g, "/").includes(`/.automatic/worktrees/${name}/`);
+}

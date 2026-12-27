@@ -247,10 +247,24 @@ mod tests {
 pub async fn generate_commit_message(
     staged: &crate::core::git_ops::write::changes::StagedSummary,
 ) -> Result<String, String> {
+    ask_for_commit_message(commit_message_prompt(staged)).await
+}
+
+/// Write one commit message for a change made across several repositories,
+/// each given by name with its staged changes. Every repository gets a
+/// commit with this message.
+pub async fn generate_commit_message_across(
+    staged: &[(String, crate::core::git_ops::write::changes::StagedSummary)],
+) -> Result<String, String> {
+    ask_for_commit_message(commit_message_prompt_across(staged)).await
+}
+
+/// Send `prompt` to the active agent and return the message it wrote.
+async fn ask_for_commit_message(prompt: String) -> Result<String, String> {
     let reply = crate::core::ai::chat(
         vec![crate::core::ai::AiMessage {
             role: "user".into(),
-            content: commit_message_prompt(staged),
+            content: prompt,
         }],
         None,
         None,
@@ -304,9 +318,38 @@ fn commit_message_prompt(staged: &crate::core::git_ops::write::changes::StagedSu
         prompt.push_str(&staged.patch);
         prompt.push_str("\n</diff>\n");
     }
-    prompt.push_str("\nWrite the commit message now.");
+    prompt.push('\n');
+    prompt.push_str(WRITE_NOW);
     prompt
 }
+
+/// The request for [`generate_commit_message_across`]: the request for each
+/// repository in turn, under its name. The patches share the size one
+/// repository's patch may have, so the request does not grow with them.
+fn commit_message_prompt_across(staged: &[(String, crate::core::git_ops::write::changes::StagedSummary)]) -> String {
+    use crate::core::git_ops::write::changes::{cut_to, MAX_AI_DIFF_BYTES};
+    let share = MAX_AI_DIFF_BYTES / staged.len().max(1);
+    let mut prompt = String::from(
+        "One change was made across several git repositories. Write one message that fits the commit in each of them.\n\n",
+    );
+    for (name, summary) in staged {
+        let (patch, short) = cut_to(&summary.patch, share);
+        let summary = crate::core::git_ops::write::changes::StagedSummary {
+            patch: patch.to_string(),
+            truncated: summary.truncated || short,
+            ..summary.clone()
+        };
+        prompt.push_str(&format!("Repository {:?}:\n", name));
+        let part = commit_message_prompt(&summary);
+        prompt.push_str(part.trim_end_matches(WRITE_NOW).trim_end());
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(WRITE_NOW);
+    prompt
+}
+
+/// The last line of a commit message request.
+const WRITE_NOW: &str = "Write the commit message now.";
 
 /// `reply` without surrounding white space or a code fence the model added
 /// against instructions.
@@ -324,6 +367,25 @@ fn strip_fences(reply: &str) -> String {
 mod commit_message_tests {
     use super::*;
     use crate::core::git_ops::write::changes::StagedSummary;
+
+    #[test]
+    fn the_prompt_across_repositories_names_each_and_shares_the_size_limit() {
+        use crate::core::git_ops::write::changes::MAX_AI_DIFF_BYTES;
+        let staged = |stat: &str| StagedSummary {
+            stat: stat.into(),
+            patch: "x".repeat(MAX_AI_DIFF_BYTES),
+            truncated: false,
+            recent_subjects: Vec::new(),
+            withheld: Vec::new(),
+        };
+        let prompt = commit_message_prompt_across(&[("crm".into(), staged("a.php")), ("web".into(), staged("b.ts"))]);
+        let (crm, web) = (prompt.find("Repository \"crm\"").unwrap(), prompt.find("Repository \"web\"").unwrap());
+        assert!(crm < prompt.find("a.php").unwrap() && prompt.find("a.php").unwrap() < web);
+        assert!(web < prompt.find("b.ts").unwrap());
+        assert!(prompt.len() < MAX_AI_DIFF_BYTES + 2_000, "{}", prompt.len());
+        assert_eq!(prompt.matches(WRITE_NOW).count(), 1);
+        assert_eq!(prompt.matches("(cut short)").count(), 2);
+    }
 
     #[test]
     fn the_prompt_fences_the_diff_and_lists_recent_subjects() {

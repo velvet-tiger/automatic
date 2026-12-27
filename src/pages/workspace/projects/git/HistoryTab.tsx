@@ -33,6 +33,7 @@ import {
   type HistoryFilter,
 } from "./logic";
 import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead } from "./parts";
+import { repositoryArgs, useRepository } from "./repository";
 import { errorText, readValue, useGitRead } from "./useGitRead";
 import { NewBranchForm, NewTagForm } from "./RefTabs";
 import { useGitWrite } from "./useGitWrite";
@@ -104,6 +105,7 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
   const [findInput, setFindInput] = useState("");
   const [find, setFind] = useState<string | null>(null);
   const [history, setHistory] = useState<History>(EMPTY_HISTORY);
+  const repository = useRepository();
   const [selected, setSelected] = useState<string | null>(null);
   const topForm = useTopForm(branches, setFilter);
   const request = useRef(0);
@@ -120,7 +122,7 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
       const id = ++request.current;
       setHistory((h) => ({ ...h, loading: true, error: null }));
       const { scope, branch } = filterArgs(filter);
-      invoke<unknown>("git_log", { project: projectKey, scope, branch, find, skip, limit })
+      invoke<unknown>("git_log", { project: projectKey, ...repositoryArgs(repository), scope, branch, find, skip, limit })
         .then((reply) => {
           if (id !== request.current) return;
           const page = parseLogPage(reply);
@@ -140,7 +142,7 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
           if (id === request.current) setHistory((h) => ({ ...h, loading: false, error: errorText(error) }));
         });
     },
-    [projectKey, filter, find],
+    [projectKey, repository, filter, find],
   );
 
   // Read from the start when the filter, find text or refs change, keeping as many commits as were loaded.

@@ -533,6 +533,27 @@ pub async fn git_ai_commit_message(project: String, session: Option<String>, rep
     crate::core::ai_generate::generate_commit_message(&staged).await
 }
 
+/// One commit message for the staged changes of several repositories of
+/// `project`, or with `session` of that session's checkouts of them.
+#[tauri::command]
+pub async fn git_ai_commit_message_across(
+    project: String,
+    session: Option<String>,
+    repositories: Vec<String>,
+) -> Result<String, String> {
+    let mut staged = Vec::with_capacity(repositories.len());
+    for name in repositories {
+        let summary = read_at(project.clone(), session.clone(), Some(name.clone()), |repo, _| repo.staged_summary())
+            .await?
+            .ok_or_else(|| format!("{} is not a git repository, or git is not installed.", name))?;
+        staged.push((name, summary));
+    }
+    if staged.is_empty() {
+        return Err("Choose a repository first.".to_string());
+    }
+    crate::core::ai_generate::generate_commit_message_across(&staged).await
+}
+
 /// Make branch `name` at `start` (a hash or full ref; `None` for the
 /// current commit), and switch to it when `switch`. `changes` (`bring` or
 /// `stash`) says what happens to uncommitted changes when switching.

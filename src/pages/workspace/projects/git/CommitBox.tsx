@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, Loader2, Sparkles } from "lucide-react";
 import { parseAmendInfo, parseCommitResult, type AmendInfo, type GitStatus } from "./gitTypes";
+import { repositoryArgs, useRepository } from "./repository";
 import { errorText } from "./useGitRead";
 import { useGitWrite } from "./useGitWrite";
 import { OptionBox } from "./writeParts";
@@ -29,7 +30,8 @@ export function CommitBox({
   autoWrite?: boolean;
   onCommitted?: () => void;
 }) {
-  const target = session === undefined ? { project: projectKey } : { project: projectKey, session };
+  const repository = useRepository();
+  const target = { project: projectKey, ...(session === undefined ? {} : { session }), ...repositoryArgs(repository) };
   const write = useGitWrite();
   const [message, setMessage] = useState("");
   const [amend, setAmend] = useState(false);
