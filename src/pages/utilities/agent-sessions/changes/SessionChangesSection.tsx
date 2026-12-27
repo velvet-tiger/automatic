@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { addSessionRepositories, reviewAddedRepositories, sessionSetTrust, trustSessionSet, untrustedFolders, worktreeRepositories, type SessionRepository, type SetFolderTrust } from "../../../../lib/agentSessions";
+import { addSessionRepositories, reviewAddedRepositories, sessionSetTrust, trustSessionSet, untrustedFolders, worktreeRepositories, type AgentId, type SessionRepository, type SetFolderTrust } from "../../../../lib/agentSessions";
 import { RepositoryPicker } from "../../../workspace/projects/git/RepositoryPicker";
 import { SetTrustReview } from "../TrustReview";
 import ChangesSection from "./ChangesSection";
@@ -13,11 +13,13 @@ import ChangesSection from "./ChangesSection";
 export default function SessionChangesSection({
   sessionId,
   projectKey,
+  agent,
   repositories = [],
   turnActive,
 }: {
   sessionId: string;
   projectKey: string;
+  agent?: AgentId;
   repositories?: readonly SessionRepository[];
   turnActive: boolean;
 }) {
@@ -36,7 +38,7 @@ export default function SessionChangesSection({
         </section>
       ))}
       {repositories.every((r) => hidden(r.name)) && <p className="px-1.5 text-[12px] text-text-muted">No files changed.</p>}
-      {inSet && <AddRepositories sessionId={sessionId} projectKey={projectKey} current={repositories} />}
+      {inSet && <AddRepositories sessionId={sessionId} projectKey={projectKey} agent={agent} current={repositories} />}
     </div>
   );
 }
@@ -50,7 +52,7 @@ export default function SessionChangesSection({
 type AddReview = { folders: SetFolderTrust[] } & ({ kind: "add"; names: readonly string[] } | { kind: "worktrees"; folder: string });
 
 /** Asks for trust in more of the project's repositories, then gives the session a worktree of each. */
-function AddRepositories({ sessionId, projectKey, current }: { sessionId: string; projectKey: string; current: readonly SessionRepository[] }) {
+function AddRepositories({ sessionId, projectKey, agent, current }: { sessionId: string; projectKey: string; agent?: AgentId; current: readonly SessionRepository[] }) {
   const [available, setAvailable] = useState<readonly string[]>([]);
   const [picked, setPicked] = useState<readonly string[]>([]);
   const [review, setReview] = useState<AddReview | null>(null);
@@ -112,7 +114,7 @@ function AddRepositories({ sessionId, projectKey, current }: { sessionId: string
           setReview(folders.length > 0 ? { ...shown, folders } : null);
         } else {
           const names = shown.folders.flatMap((f) => (f.repository === null ? [] : [f.repository]));
-          const folders = untrustedFolders(await sessionSetTrust(projectKey, shown.folder, names)).filter((f) => f.repository !== null);
+          const folders = untrustedFolders(await sessionSetTrust(projectKey, shown.folder, names, agent ?? null)).filter((f) => f.repository !== null);
           setReview(folders.length > 0 ? { ...shown, folders } : null);
         }
         throw e;

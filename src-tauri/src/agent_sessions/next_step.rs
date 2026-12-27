@@ -108,6 +108,10 @@ pub struct NextStep {
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryStep {
     pub name: String,
+    /// Git could not be read there, so `step` says nothing, not even which
+    /// files are from before the session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
     #[serde(flatten)]
     pub step: NextStep,
 }
@@ -286,15 +290,17 @@ fn repositories_next_step(record: &SessionRecord, project: &Project) -> Result<N
                 // counting as finished. The other repositories still show.
                 eprintln!("[automatic] could not read the next step in {}: {}", folder.display(), e);
                 unread = Some(format!("{}: {}", repository.name, e));
-                steps.push(RepositoryStep { name: repository.name.clone(), step: NextStep::none(folder, in_set) });
+                steps.push(RepositoryStep { name: repository.name.clone(), unread: true, step: NextStep::none(folder, in_set) });
                 continue;
             }
         };
         // In the project folder, a repository the session left alone is
         // the user's own business, whatever branch it is on.
         if in_set || step.uncommitted_files > 0 || step.session_commits.is_some_and(|commits| commits > 0) {
-            steps.push(RepositoryStep { name: repository.name.clone(), step });
-        } else {
+            steps.push(RepositoryStep { name: repository.name.clone(), unread: false, step });
+        } else if step.branch.is_some() || step.head.is_some() {
+            // Without either, git read nothing there, so its files from
+            // before the session are not known to be none.
             left_alone.insert(repository.name.clone(), step.before_session_files);
         }
     }
@@ -1281,6 +1287,19 @@ mod tests {
         record.repositories.push(started("api"));
         let step = session_next_step(&record).unwrap();
         assert!(step.repositories.iter().any(|r| r.name == "web" && r.step.state == NextStepState::Uncommitted), "{step:?}");
+        assert!(!step.left_alone.contains_key("api"), "its files are not known to be none: {step:?}");
+        let web = serde_json::to_value(step.repositories.iter().find(|r| r.name == "web").unwrap()).unwrap();
+        assert!(web.get("unread").is_none());
+
+        // A file from before the session that cannot be read fails the read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(f.root.join("crm/mine.txt"), std::fs::Permissions::from_mode(0o000)).unwrap();
+            let step = session_next_step(&record).unwrap();
+            assert!(step.repositories.iter().any(|r| r.name == "crm" && r.unread), "{step:?}");
+            assert!(step.repositories.iter().any(|r| r.name == "web" && !r.unread), "{step:?}");
+        }
     }
 
     #[test]

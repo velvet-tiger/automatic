@@ -98,7 +98,7 @@ import VerbositySelect from "./VerbositySelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
-import { commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
+import { beforeSessionIn, commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { MERGE_AND_ARCHIVE, offersMergeQueue, whileQueued, withMergeAndArchive, withMergeQueue } from "./mergeQueue";
 import { useMergeQueue } from "./useMergeQueue";
 import { renderPastSessionCodeBlock, renderSessionCodeBlock } from "./git/GitTaskCard";
@@ -538,7 +538,7 @@ export default function SessionPanel({
     const shown = ownBranch === null && steps.length > 0 ? names.filter((name) => steps.some((s) => s.name === name)) : names;
     return shown.map((name) => {
       const step = steps.find((s) => s.name === name);
-      return { name, beforeSession: step?.beforeSessionFiles ?? lastStep?.leftAlone?.[name] ?? null, uncommitted: step?.uncommittedFiles ?? 0 };
+      return { name, beforeSession: beforeSessionIn(lastStep, name), uncommitted: step?.uncommittedFiles ?? 0 };
     });
   }, [session.repositories, ownBranch, lastStep]);
   // Kept in a ref so askCommit changes only with the step and canSend,
@@ -985,7 +985,7 @@ export default function SessionPanel({
             onCompact: compactable ? onCompact : undefined,
             support: usageSupport,
           }}
-          changes={orchestratorScope === null ? { sessionId: session.id, projectKey: session.project, repositories: session.repositories, turnActive: turnRunning } : null}
+          changes={orchestratorScope === null ? { sessionId: session.id, projectKey: session.project, agent: session.agent, repositories: session.repositories, turnActive: turnRunning } : null}
           subagents={sidebarSubagents(view.entries)}
           onShowSubagent={(id) => {
             if (conversationRef.current) revealSubagent(conversationRef.current, id);
@@ -1018,6 +1018,7 @@ export default function SessionPanel({
     <RailProvider
       sessionId={session.id}
       projectKey={session.project}
+      agent={session.agent}
       directory={projectDirectory}
       worktree={ownBranch !== null ? { branch: ownBranch, folder: session.folder } : null}
       repositories={session.repositories}

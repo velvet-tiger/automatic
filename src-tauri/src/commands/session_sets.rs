@@ -19,7 +19,7 @@ use super::agent_sessions::{
     ArchiveCleanup,
 };
 use crate::agent_sessions::events::SessionEvent;
-use crate::agent_sessions::folder_git::{read_folder_git, FolderGit, ShownFolder};
+use crate::agent_sessions::folder_git::{read_folder_git, FolderGit, ShownFolder, ShownGit};
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session_git::GitCheckout;
 use crate::agent_sessions::transcript::{SessionRecord, SessionRepository, TranscriptStore};
@@ -28,6 +28,10 @@ use crate::agent_sessions::AgentKind;
 use crate::core::Project;
 use crate::orchestrators::Hub;
 use crate::sync::{CreatedSet, SetFolderRemoval};
+
+/// Held while a repository joins a session and while a session in a set
+/// starts, so an agent never starts beside a worktree nobody reviewed.
+pub(super) static CHANGING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The trust of one folder of a set, for the review before a session starts.
 #[derive(Debug, Serialize)]
@@ -99,12 +103,17 @@ impl StartSet {
 
 /// The worktree of repository `name` in `set`, and that repository's main
 /// checkout. Refused for a name that is not a repository in `project_dir`,
-/// and for a folder that is not its worktree.
+/// and for a folder that is not its worktree. The project folder may have
+/// become a repository since the set was made.
 fn set_worktree(project_dir: &Path, set: &Path, name: &str) -> Result<(PathBuf, PathBuf), String> {
     let root = canonical(project_dir)?;
-    let main = crate::core::project_repository(&root, Some(name))?;
+    let plain = matches!(Path::new(name).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(part)] if part == name);
+    if !plain {
+        return Err(format!("{} is not the name of a repository", crate::sync::shown_path(name)));
+    }
+    let main = root.join(name);
     let worktree = canonical(&set.join(name))?;
-    if !crate::core::is_session_set_worktree(&root, &worktree) {
+    if canonical(&main)? != main || worktree != set.join(name) || !crate::core::is_session_set_worktree(&root, &worktree) {
         return Err(format!("{} is not a worktree of {}", worktree.display(), crate::sync::shown_path(name)));
     }
     Ok((worktree, main))
@@ -164,16 +173,27 @@ fn with_left(error: String, left: Vec<String>) -> String {
     std::iter::once(error.trim_end_matches('.').to_string()).chain(left).collect::<Vec<_>>().join(". ")
 }
 
-/// Whether what git would run in `checkout` is what the user trusted. A
-/// problem with git never blocks a session (see
-/// [`crate::agent_sessions::folder_git`]), so a repository that cannot be
-/// checked passes. Runs git.
+/// Whether what git would run in `checkout` is what the user trusted. One
+/// that cannot be checked passes only without a git trust record of its own:
+/// the user was then told so and accepted it ([`accept`]). With a record, it
+/// could be checked before, so it changed. Runs git.
 fn git_is_current(trust: &TrustStore, checkout: &GitCheckout) -> Result<bool, String> {
     checkout.carry_over_trust(trust)?;
     match read_folder_git(checkout.dir()) {
         FolderGit::Scanned { scan } => checkout.git_trusted(trust, &scan),
-        FolderGit::NoRepository | FolderGit::Unavailable { .. } => Ok(true),
+        FolderGit::NoRepository | FolderGit::Unavailable { .. } => Ok(!trust.git_recorded(checkout.dir())?),
     }
+}
+
+/// Trust the reviewed `folders` as shown: all of them, or none when one
+/// changed. A folder whose git could not be checked loses the git trust it
+/// had, so [`git_is_current`] knows the user accepted it that way.
+fn accept(trust: &TrustStore, folders: &[(&Path, &ShownFolder)]) -> Result<(), String> {
+    trust.accept(folders)?;
+    folders
+        .iter()
+        .filter(|(_, shown)| !matches!(shown.git, Some(ShownGit::Scanned { .. })))
+        .try_for_each(|(folder, _)| trust.forget_git(folder))
 }
 
 /// The trust of `checkout` for a session of `kind`. It is untrusted, with
@@ -219,10 +239,30 @@ fn trust_matching(trust: &TrustStore, project_dir: &Path, set: &Path, names: &[&
 }
 
 /// Trust `worktree` when it adds nothing to the trusted main checkout `main`
-/// and that one's git is still what the user trusted. Returns whether it is
+/// and what git would run in both is still what the user trusted. The
+/// worktree gets a git trust record of its own, so a later change that keeps
+/// git from being checked shows ([`git_is_current`]). Returns whether it is
 /// trusted now.
 fn trust_if_matching(trust: &TrustStore, main: &Path, worktree: &Path) -> Result<bool, String> {
-    Ok(git_is_current(trust, &GitCheckout::Own(main.to_path_buf()))? && trust.trust_matching_worktree(main, worktree)?)
+    if !git_is_current(trust, &GitCheckout::Own(main.to_path_buf()))? {
+        return Ok(false);
+    }
+    let watched = trust.watch(worktree)?;
+    let checkout = GitCheckout::SessionWorktree { worktree: worktree.to_path_buf(), project: main.to_path_buf() };
+    match read_folder_git(worktree) {
+        FolderGit::Scanned { scan } => {
+            let matches = checkout.git_trusted(trust, &scan)? && trust.trust_matching_worktree(main, worktree)?;
+            if matches {
+                trust.trust_git_watched(&watched, None, &scan.fingerprint)?;
+            }
+            Ok(matches)
+        }
+        // The user accepted the main checkout with the same problem.
+        FolderGit::Unavailable { .. } => {
+            Ok(matches!(read_folder_git(main), FolderGit::Unavailable { .. }) && trust.trust_matching_worktree(main, worktree)?)
+        }
+        FolderGit::NoRepository => Ok(false),
+    }
 }
 
 /// The trust of `set` and of its worktrees `names`, each with the folder it
@@ -294,7 +334,7 @@ fn trust_set(trust: &TrustStore, project_dir: &Path, folder: &Path, accepted: &[
         folders.push((own, &review.shown));
     }
     let folders: Vec<(&Path, &ShownFolder)> = folders.iter().map(|(folder, shown)| (folder.as_path(), *shown)).collect();
-    trust.accept(&folders)
+    accept(trust, &folders)
 }
 
 /// Refuse to launch `record`'s session while a repository of its set is not
@@ -308,13 +348,20 @@ pub(super) fn check_set_trusted(record: &SessionRecord, trust: &TrustStore) -> R
     }
     let project_dir = project_folder(&record.project)?;
     let set = crate::sync::session_set_of(&project_dir, Path::new(&record.folder))?;
+    // One may have joined after the caller read the record.
+    let saved = TranscriptStore::default_location()?.list_records()?.into_iter().find(|saved| saved.id == record.id);
+    if saved.is_some_and(|saved| saved.repositories.len() > record.repositories.len()) {
+        return Err("A repository was added to this session a moment ago. Resume the session again.".to_string());
+    }
     let listed = |name: &String| record.repositories.iter().any(|repository| repository.name == *name);
     if let Some(other) = crate::sync::worktrees_in_set(&project_dir, &set)?.into_iter().find(|name| !listed(name)) {
         return Err(format!(
             "The session's folder holds a worktree of {} that is not part of this session. Save any work in {}, \
-             remove it with git worktree remove, then resume the session. You can add the repository again afterwards.",
+             remove it with git worktree remove, then resume the session. To add the repository again afterwards, first \
+             delete or rename its branch {}.",
             crate::sync::shown_path(&other),
-            set.join(&other).display()
+            set.join(&other).display(),
+            crate::sync::shown_path(set_branch(record).unwrap_or("of this session"))
         ));
     }
     for repository in &record.repositories {
@@ -374,6 +421,7 @@ pub async fn agent_session_add_repositories(
     repositories: Vec<String>,
     accepted: Vec<ShownSetFolder>,
 ) -> Result<SessionSet, String> {
+    let _adding = CHANGING.lock().await;
     let record = load_saved_record(&session_id).await?;
     let (project, handle, id) = (record.project.clone(), app.clone(), session_id.clone());
     let (mut added, entries) = blocking(move || {
@@ -438,7 +486,7 @@ fn add_to_set(
         review.retain(|folder| folder.repository.is_some());
         match review.iter().find(|folder| !folder.trust.trusted) {
             Some(SetFolderTrust { repository: Some(name), .. }) if running() => Err(format!(
-                "The new worktree of {} has other agent settings than its main checkout, so you must review it before an agent works there. \
+                "The new worktree of {} has other agent settings, git settings or git hooks than its main checkout, so you must review it before an agent works there. \
                  Stop the session, then add the repository again.",
                 name
             )),
@@ -469,7 +517,7 @@ fn accept_added(record: &SessionRecord, names: &[String], accepted: &[ShownSetFo
         })
         .collect::<Result<Vec<_>, String>>()?;
     let folders: Vec<(&Path, &ShownFolder)> = folders.iter().map(|(folder, shown)| (folder.as_path(), *shown)).collect();
-    trust.accept(&folders)?;
+    accept(trust, &folders)?;
     let reviews = review_added(record, names, trust)?;
     match reviews.iter().find(|folder| !folder.trust.trusted).and_then(|folder| folder.repository.as_deref()) {
         Some(name) => Err(format!("Review {} before you add it to the session.", crate::sync::shown_path(name))),

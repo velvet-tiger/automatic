@@ -5,7 +5,7 @@ import type { McpConnectionStatus } from "../../../../components/McpConnectionBa
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
 import type { ScriptList } from "../../../../plugins/scripts/types";
 import type { Feature } from "../../../../plugins/build/Features";
-import { FULL_USAGE_SUPPORT, type SessionRepository, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
+import { FULL_USAGE_SUPPORT, type AgentId, type SessionRepository, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
 import { usePlugin } from "../../../../plugins/usePlugin";
 import { useInboxState } from "../../../../plugins/github-prs/inboxStore";
 import { pullsForBranch } from "../../../../plugins/github-prs/logic";
@@ -61,6 +61,8 @@ export interface RailValue {
   sessionId: string;
   /** The project's local key or name. */
   projectKey: string;
+  /** The session's agent. Missing where no session names one. */
+  agent?: AgentId;
   /** The project's folder. */
   directory: string;
   /** The worktree Automatic made for this session, when it runs in one. */
@@ -150,6 +152,8 @@ const RailCtx = createContext<RailValue | null>(null);
 export interface RailProviderProps {
   sessionId: string;
   projectKey: string;
+  /** The session's agent. Missing where no session names one. */
+  agent?: AgentId;
   /** The project's folder, or null when the project is not known. Null reads nothing and shows no rail. */
   directory: string | null;
   worktree: { branch: string; folder: string } | null;
@@ -285,6 +289,7 @@ export function RailProvider(props: RailProviderProps) {
       : {
           sessionId,
           projectKey,
+          agent: props.agent,
           directory: props.directory,
           worktree: props.worktree,
           repositories,

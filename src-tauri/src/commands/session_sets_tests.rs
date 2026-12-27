@@ -237,6 +237,48 @@ fn a_git_change_since_the_trust_needs_a_new_review() {
 }
 
 #[test]
+fn git_that_can_no_longer_be_checked_needs_a_new_review() {
+    let f = SetProject::new("sets-git-unavailable");
+    let record = saved_session(&f, &["crm"]);
+    let trust = TrustStore::default_location().unwrap();
+    add_hook(&f.root.join("crm"));
+    // More hook files than Automatic checks.
+    for n in 0..201 {
+        std::fs::write(f.root.join(format!("crm/.git/hooks/extra-{n}")), "").unwrap();
+    }
+    assert!(matches!(read_folder_git(&f.root.join("crm")), FolderGit::Unavailable { .. }));
+    assert!(check_set_trusted(&record, &trust).is_err());
+    let other = create_set(&f.name, "session/two", &names(&["crm"]), Some(AgentKind::Claude), &trust).expect("create");
+    assert!(!other.trust[1].trust.trusted);
+
+    // The user can still accept it as it is.
+    let set = PathBuf::from(&record.folder);
+    let mut reviews = set_review(&trust, &f.root, &set, &["crm"], Some(AgentKind::Claude)).unwrap();
+    reviews.retain(|review| !review.trust.trusted);
+    trust_set(&trust, &f.root, &set, &accept_all(&reviews)).expect("trust");
+    assert_eq!(check_set_trusted(&record, &trust), Ok(()));
+}
+
+#[test]
+fn a_project_folder_that_became_a_repository_does_not_block_its_sessions() {
+    let f = SetProject::new("sets-became-repository");
+    let record = saved_session(&f, &["crm"]);
+    git(&f.root, &["init", "-q"]);
+    let trust = TrustStore::default_location().unwrap();
+    assert_eq!(check_set_trusted(&record, &trust), Ok(()));
+}
+
+#[test]
+fn a_launch_with_an_older_record_asks_for_another_try() {
+    let f = SetProject::new("sets-older-record");
+    let record = saved_session(&f, &["crm", "web"]);
+    let mut older = record.clone();
+    older.repositories.truncate(1);
+    let error = check_set_trusted(&older, &TrustStore::default_location().unwrap()).unwrap_err();
+    assert!(error.contains("Resume the session again"), "{error}");
+}
+
+#[test]
 fn a_worktree_the_session_does_not_list_stops_the_launch() {
     let f = SetProject::new("sets-unlisted");
     let record = saved_session(&f, &["crm"]);
@@ -244,7 +286,7 @@ fn a_worktree_the_session_does_not_list_stops_the_launch() {
     let set = PathBuf::from(&record.folder);
     git(&f.root.join("web"), &["worktree", "add", "-q", "-b", "session/one", set.join("web").to_str().unwrap()]);
     let error = check_set_trusted(&record, &trust).unwrap_err();
-    assert!(error.contains("web") && error.contains("git worktree remove"), "{error}");
+    assert!(error.contains("web") && error.contains("git worktree remove") && error.contains("branch session/one"), "{error}");
     git(&f.root.join("web"), &["worktree", "remove", set.join("web").to_str().unwrap()]);
     assert_eq!(check_set_trusted(&record, &trust), Ok(()));
 }

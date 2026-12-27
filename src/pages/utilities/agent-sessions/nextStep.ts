@@ -55,6 +55,8 @@ export interface NextStep {
 /** The next step of one repository of a session. */
 export interface RepositoryStep extends Omit<NextStep, "repositories" | "leftAlone"> {
   name: string;
+  /** Git could not be read there, so the step says nothing, not even which files are from before the session. */
+  unread?: boolean;
 }
 
 /** A button that sends `message` to the agent. */
@@ -196,10 +198,17 @@ export function parseNextStep(value: unknown): NextStep {
     ...step,
     repositories: repositories.map((entry: unknown) => {
       if (!isRecord(entry) || typeof entry.name !== "string") throw new Error("A repository in the next step has no name.");
-      return { name: entry.name, ...parseOneStep(entry) };
+      return { name: entry.name, ...(entry.unread === true ? { unread: true } : {}), ...parseOneStep(entry) };
     }),
     ...leftAlone,
   };
+}
+
+/** The files from before the session in repository `name`, or null while they are not known. */
+export function beforeSessionIn(step: NextStep | null, name: string): readonly string[] | null {
+  const found = step?.repositories?.find((r) => r.name === name);
+  if (found !== undefined) return found.unread === true ? null : found.beforeSessionFiles;
+  return step?.leftAlone?.[name] ?? null;
 }
 
 /** The files from before the session in each repository it left alone. */

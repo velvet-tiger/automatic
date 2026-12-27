@@ -15,6 +15,7 @@ import {
   type SessionUsage,
   type SubagentEntry,
   type UsageSupport,
+  type AgentId,
 } from "../../../lib/agentSessions";
 import { useOptionalRail } from "./rail/RailContext";
 import { UsageBody } from "./rail/UsagePanel";
@@ -48,7 +49,7 @@ export default function SessionSidebar({
     support?: UsageSupport;
   };
   /** The session's changes, shown here only when the rail cannot show them. Null for a session that has none to show, such as an orchestrator run. */
-  changes: { sessionId: string; projectKey: string; repositories?: readonly SessionRepository[]; turnActive: boolean } | null;
+  changes: { sessionId: string; projectKey: string; agent?: AgentId; repositories?: readonly SessionRepository[]; turnActive: boolean } | null;
   /** The session's subagents: the running ones first, then the finished ones. */
   subagents?: SubagentEntry[];
   /** Show a subagent in the transcript. Without it the rows are not buttons. */

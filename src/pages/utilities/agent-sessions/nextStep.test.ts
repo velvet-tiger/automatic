@@ -9,6 +9,7 @@ import {
   nextStepSummary,
   shortFolder,
   summaryLine,
+  beforeSessionIn,
   parseNextStep,
   quotePath,
   stepAfterMerge,
@@ -68,6 +69,12 @@ describe("a session over several repositories", () => {
     const clean = step({ state: "clean", inWorktree: false });
     expect(parseNextStep({ ...clean, leftAlone: { crm: ["notes.md"], web: [] } }).leftAlone).toEqual({ crm: ["notes.md"], web: [] });
     expect(() => parseNextStep({ ...clean, leftAlone: ["crm"] })).toThrow(/untouched/);
+  });
+
+  it("does not take an unread repository's files from before the session for none", () => {
+    const read = parseNextStep({ ...mixed, repositories: [{ ...repo("crm", { state: "none" }), unread: true }, repo("web")], leftAlone: { sdk: ["a.md"] } });
+    expect(["crm", "web", "sdk", "other"].map((name) => beforeSessionIn(read, name))).toEqual([null, [], ["a.md"], null]);
+    expect(beforeSessionIn(null, "crm")).toBeNull();
   });
 
   it("asks the agent to commit only where there are changes, naming folder and branch", () => {

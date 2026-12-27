@@ -1674,6 +1674,9 @@ async fn launch_with(
     }
     let store = TranscriptStore::default_location()?;
     let trust = TrustStore::default_location()?;
+    // Held until the agent runs, so no repository joins the session between
+    // the check and the start.
+    let _adding = if record.runs_in_set() { Some(super::session_sets::CHANGING.lock().await) } else { None };
     let (checked, checked_trust) = (record.clone(), trust.clone());
     blocking(move || super::session_sets::check_set_trusted(&checked, &checked_trust)).await?;
     // Dropped with the sink when the session ends, or here when the launch
