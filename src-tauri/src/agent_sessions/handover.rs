@@ -58,6 +58,9 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
     let mut blocks = Vec::new();
     // Index of each tool call's block, so its result fills in its line.
     let mut tools: HashMap<&str, usize> = HashMap::new();
+    // A turn can start with no user message before it. Its reply is a block
+    // of its own, or it would run into the last line of the one before.
+    let mut new_turn = false;
     for saved in events {
         // A subagent's own transcript is its working, not the conversation
         // the next agent takes over. Its report reaches the main agent as
@@ -66,14 +69,18 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
             continue;
         }
         match &saved.event {
+            SessionEvent::TurnStarted => new_turn = true,
             SessionEvent::UserPrompt { text, attachments, .. } => blocks.push(Block::User(
                 text.clone(),
                 attachments.iter().map(|a| a.path.clone()).collect(),
             )),
-            SessionEvent::MessageChunk { text, .. } => match blocks.last_mut() {
-                Some(Block::Assistant(reply)) => reply.push_str(text),
-                _ => blocks.push(Block::Assistant(text.clone())),
-            },
+            SessionEvent::MessageChunk { text, .. } => {
+                let starts_turn = std::mem::take(&mut new_turn);
+                match blocks.last_mut() {
+                    Some(Block::Assistant(reply)) if !starts_turn => reply.push_str(text),
+                    _ => blocks.push(Block::Assistant(text.clone())),
+                }
+            }
             SessionEvent::QuestionAnswered { questions, skipped, .. } => {
                 blocks.push(Block::Answers(questions.clone(), *skipped))
             }
@@ -161,6 +168,20 @@ mod tests {
             "User: Fix the build\n\nAssistant: Looking now.\n\n[Tool Bash: npm run build (failed)]\n\n\
              [Tool Edit: src/a.ts (declined by the user)]\n\nAssistant: Done."
         );
+    }
+
+    #[test]
+    fn replies_of_two_turns_stay_apart_without_a_message_between_them() {
+        let chunk = |text: &str| SessionEvent::MessageChunk { text: text.into(), subagent_id: None };
+        let events = saved(vec![
+            SessionEvent::TurnStarted,
+            chunk("```\nmerge\n```"),
+            SessionEvent::TurnStarted,
+            chunk("Nothing "),
+            chunk("left."),
+        ]);
+        let text = handover_text(&events, HANDOVER_LIMIT, None).unwrap();
+        assert!(text.contains("Assistant: ```\nmerge\n```\n\nAssistant: Nothing left."), "{}", text);
     }
 
     #[test]
