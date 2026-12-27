@@ -11,7 +11,7 @@ import {
   CircleX,
   ChevronRight,
   Folder,
-  FolderOpen,
+  FolderInput,
   GitBranch,
   Loader2,
   PanelRight,
@@ -671,7 +671,7 @@ export default function SessionPanel({
                 title={`Show in ${projectName}`}
                 className="flex items-center justify-center w-[26px] h-[26px] rounded-md text-text-muted transition-colors hover:bg-surface-hover hover:text-text-base ui2:text-text-subtle ui2:hover:bg-hovered ui2:hover:text-text-base"
               >
-                <FolderOpen size={14} />
+                <FolderInput size={14} />
               </button>
             )}
             <button
