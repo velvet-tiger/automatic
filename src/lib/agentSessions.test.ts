@@ -272,6 +272,21 @@ describe("applyEvent", () => {
     expect(view.turnActive).toBe(false);
   });
 
+  it("keeps the replies of two turns apart when no message comes between them", () => {
+    const view = replay([
+      { type: "turnStarted" },
+      { type: "messageChunk", text: "```automatic-git\nmerge\n```" },
+      { type: "turnEnded", stop: "completed", message: null },
+      { type: "turnStarted" },
+      { type: "messageChunk", text: "There is nothing " },
+      { type: "messageChunk", text: "left." },
+    ]);
+    expect(view.entries).toEqual([
+      { kind: "assistant", text: "```automatic-git\nmerge\n```", closed: true },
+      { kind: "assistant", text: "There is nothing left." },
+    ]);
+  });
+
   it("keeps the names of a message's attached files", () => {
     const view = replay([
       {

@@ -3274,8 +3274,9 @@ export type TranscriptEntry =
   | { kind: "orchestrator"; text: string; name: string }
   /** What the main agent told a subagent. Only in a subagent's own entries. */
   | { kind: "brief"; text: string }
-  | { kind: "assistant"; text: string }
-  | { kind: "thought"; text: string }
+  /** `closed`: a later turn has started, so its text goes in a new entry. */
+  | { kind: "assistant"; text: string; closed?: true }
+  | { kind: "thought"; text: string; closed?: true }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
   /** The agent's questions and what the user answered. */
   | { kind: "answers"; questions: AnsweredQuestion[]; skipped: boolean }
@@ -3563,8 +3564,9 @@ export const EMPTY_SESSION: SessionView = {
 /**
  * Apply one session event to the view. Pure: returns a new view.
  * Text and thought chunks join the entry before them when it is the same
- * kind, so a streamed reply shows as one block. An event tagged with a
- * subagent goes into that subagent's own entries, built the same way.
+ * kind and from the same turn, so a streamed reply shows as one block. An
+ * event tagged with a subagent goes into that subagent's own entries, built
+ * the same way.
  */
 export function applyEvent(view: SessionView, event: SessionEvent): SessionView {
   switch (event.type) {
@@ -3582,7 +3584,13 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ],
       };
     case "turnStarted":
-      return { ...view, turnActive: true, compacting: false, interruptedTurn: false };
+      return {
+        ...view,
+        turnActive: true,
+        compacting: false,
+        interruptedTurn: false,
+        entries: closeLastText(view.entries),
+      };
     case "messageChunk":
     case "thoughtChunk":
     case "toolCall":
@@ -4254,10 +4262,22 @@ const INTERRUPTED_AFTER_RESTART_TEXT =
 
 function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", text: string): TranscriptEntry[] {
   const last = entries[entries.length - 1];
-  if (last !== undefined && last.kind === kind) {
+  if (last !== undefined && last.kind === kind && last.closed !== true) {
     return [...entries.slice(0, -1), { kind, text: last.text + text }];
   }
   return [...entries, { kind, text }];
+}
+
+/**
+ * Close a reply or thought at the end of the transcript, so a new turn's
+ * text does not join it. A turn can start with no user message before it,
+ * such as for a message sent while the last turn ran. Joined, a code fence
+ * that ends one reply would run into the next and never close.
+ */
+function closeLastText(entries: TranscriptEntry[]): TranscriptEntry[] {
+  const last = entries[entries.length - 1];
+  if (last === undefined || (last.kind !== "assistant" && last.kind !== "thought")) return entries;
+  return [...entries.slice(0, -1), { ...last, closed: true }];
 }
 
 /** The transcript line for an action Automatic allowed itself: under Allow all, or a call to a tool of its own. */
