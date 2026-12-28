@@ -80,7 +80,7 @@ function SubagentGroup({ subagents, renderDetail, waiting }: SubagentGroupProps)
     <section
       aria-label={count}
       data-subagent-group={subagents.map((s) => s.subagentId).join(" ")}
-      className="rounded-xl border border-border-strong/40 bg-bg-input text-[12px]"
+      className="@container/subagents rounded-xl border border-border-strong/40 bg-bg-input text-[12px]"
     >
       <button
         type="button"
@@ -149,19 +149,25 @@ function SubagentRow({
               className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-bg-input ${STATUS_DOT[subagent.status]}`}
             />
           </span>
-          <span className="flex-1 min-w-0">
-            <span className="flex items-baseline gap-2 min-w-0">
-              <span className="truncate font-medium text-text-base">{subagent.title}</span>
-              {subagent.agentType && <span className="shrink-0 text-text-muted">{subagent.agentType}</span>}
+          <span className="flex-1 min-w-0 flex items-center gap-x-3 @max-[480px]/subagents:flex-col @max-[480px]/subagents:items-stretch">
+            <span className="flex-1 min-w-0">
+              <span className="flex items-baseline gap-2 min-w-0">
+                <span className="truncate font-medium text-text-base">{subagent.title}</span>
+                {subagent.agentType && (
+                  <span className="shrink-0 max-w-1/2 truncate text-text-muted">{subagent.agentType}</span>
+                )}
+              </span>
+              {subagent.activity && <span className="block truncate font-mono text-text-muted">{subagent.activity}</span>}
             </span>
-            {subagent.activity && <span className="block truncate font-mono text-text-muted">{subagent.activity}</span>}
+            <span className="shrink-0 flex flex-wrap items-center gap-x-3">
+              {needsYou && <span className="font-medium text-warning">Needs you</span>}
+              <span className="text-text-muted">{STATUS_LABEL[subagent.status]}</span>
+              {subagent.usage && (
+                <span className="text-text-muted tabular-nums">{formatSubagentUsage(subagent.usage)}</span>
+              )}
+            </span>
           </span>
-          {needsYou && <span className="shrink-0 font-medium text-warning">Needs you</span>}
-          <span className="shrink-0 text-text-muted">{STATUS_LABEL[subagent.status]}</span>
-          {subagent.usage && (
-            <span className="text-text-muted tabular-nums shrink-0">{formatSubagentUsage(subagent.usage)}</span>
-          )}
-          <span className="shrink-0 w-10 text-right tabular-nums text-text-muted">
+          <span className="shrink-0 min-w-10 whitespace-nowrap text-right tabular-nums text-text-muted">
             {elapsed === null ? "" : formatElapsed(elapsed)}
           </span>
           <ChevronRight size={14} className="shrink-0 text-text-muted transition-transform group-open:rotate-90" />
