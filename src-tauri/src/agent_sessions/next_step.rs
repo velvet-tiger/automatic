@@ -3,6 +3,8 @@
 //! When a turn ends, the panel asks for the state of the folder the work
 //! is in. That is the worktree Automatic made for the session, else a
 //! worktree the agent made during the session, else the session folder.
+//! A worktree that another session made is never this session's work
+//! (see [`made_by_another_session`]).
 //! The state picks the bar's buttons: commit, merge, delete the worktree,
 //! or archive the chat. A worktree whose branch never moved gets a quiet
 //! note instead, since the work in it has not started. A session whose
@@ -20,23 +22,27 @@
 //! [`git_guard`]: crate::core::git_guard
 //! [`before_session`]: crate::agent_sessions::before_session
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::agent_sessions::before_session::{before_session_paths, split_before_session, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
-use crate::agent_sessions::transcript::SessionRecord;
+use crate::agent_sessions::events::SessionEvent;
+use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::core::git_activity::{read_git_checkout, GitCheckoutState};
 use crate::core::git_guard::git_install;
 use crate::core::git_ops::branches::MergeHints;
-use crate::core::Project;
+use crate::core::{Project, SESSION_WORKTREE_DIR};
 
 /// Ends the "Update git to ..." sentence when git is too old.
 const PURPOSE: &str = "see what a session needs next";
 /// Characters of the commit hash the bar shows.
 const SHORT_HASH: usize = 8;
+/// Starts the folder name of a worktree Claude Code makes for a subagent.
+/// The subagent's id follows.
+const SUBAGENT_WORKTREE_PREFIX: &str = "agent-";
 
 /// Where the session's work stands. Picks the bar's buttons. The last one
 /// found is stored on the session record, so the session list can group by it.
@@ -255,6 +261,37 @@ pub fn new_worktrees(at_start: &[String], now: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The id of the subagent Claude Code made `worktree` for, from its path
+/// `.claude/worktrees/agent-<id>`. `None` for any other worktree.
+fn subagent_of(worktree: &Path) -> Option<&str> {
+    if !worktree.parent()?.ends_with(".claude/worktrees") {
+        return None;
+    }
+    worktree.file_name()?.to_str()?.strip_prefix(SUBAGENT_WORKTREE_PREFIX)
+}
+
+/// Whether `worktree` is known to belong to a session other than the one
+/// that started `own_subagents`. That is a worktree Automatic made, since
+/// this is asked only for a session that has none, or one Claude Code made
+/// for a subagent this session did not start. Sessions share a repository,
+/// so a worktree being new does not make it this session's.
+fn made_by_another_session(worktree: &Path, own_subagents: &HashSet<String>) -> bool {
+    worktree.ancestors().skip(1).any(|folder| folder.ends_with(SESSION_WORKTREE_DIR))
+        || subagent_of(worktree).is_some_and(|id| !own_subagents.contains(id))
+}
+
+/// The ids of the subagents session `id` started, from its transcript.
+fn subagents_started(id: &str) -> Result<HashSet<String>, String> {
+    let events = TranscriptStore::default_location()?.read_events(id)?;
+    Ok(events
+        .into_iter()
+        .filter_map(|saved| match saved.event {
+            SessionEvent::SubagentUpdated { subagent_id, .. } => Some(subagent_id),
+            _ => None,
+        })
+        .collect())
+}
+
 /// The linked worktrees of the session folder, as strings for the record.
 /// Empty when the folder is not a main checkout.
 pub fn worktrees_now(folder: &Path) -> Vec<String> {
@@ -388,8 +425,8 @@ fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, 
 }
 
 /// The worktree made since the session started with the latest HEAD
-/// commit. `None` for a record saved before the snapshot existed, since
-/// every worktree would look new.
+/// commit, leaving out those of other sessions. `None` for a record saved
+/// before the snapshot existed, since every worktree would look new.
 fn newest_new_worktree(
     record: &SessionRecord,
     session_folder: &Path,
@@ -397,7 +434,14 @@ fn newest_new_worktree(
     let Some(at_start) = &record.worktrees_at_start else {
         return Ok(None);
     };
-    let found = new_worktrees(at_start, &crate::sync::linked_worktrees(session_folder));
+    let mut found = new_worktrees(at_start, &crate::sync::linked_worktrees(session_folder));
+    // The transcript can be large, so it is read only when a subagent's
+    // worktree needs its owner checked.
+    let own_subagents = match found.iter().any(|worktree| subagent_of(worktree).is_some()) {
+        true => subagents_started(&record.id)?,
+        false => HashSet::new(),
+    };
+    found.retain(|worktree| !made_by_another_session(worktree, &own_subagents));
     if found.len() <= 1 {
         return Ok(found.into_iter().next());
     }
@@ -1207,6 +1251,59 @@ mod tests {
         assert_eq!(found, Some(made));
         // A record saved before the snapshot existed does not guess.
         assert_eq!(newest_new_worktree(&record(&root, None), &root).unwrap(), None);
+    }
+
+    #[test]
+    fn only_a_worktree_no_other_session_made_can_be_the_sessions() {
+        let own = HashSet::from(["a1".to_string()]);
+        for (path, another) in [
+            ("/repo/.automatic/worktrees/session-one", true),
+            ("/repo/.automatic/worktrees/crm/session-one", true),
+            ("/repo/.automatic/worktrees/.sets/one/crm", true),
+            ("/repo/.claude/worktrees/agent-b2", true),
+            ("/repo/.claude/worktrees/agent-a1", false),
+            ("/repo/.claude/worktrees/fix-scroll", false),
+            ("/elsewhere/agent-b2", false),
+        ] {
+            assert_eq!(made_by_another_session(Path::new(path), &own), another, "{path}");
+        }
+    }
+
+    /// A session in the main checkout, while another session works in its
+    /// own worktree and starts a subagent in a third.
+    #[test]
+    fn a_session_in_main_ignores_the_worktrees_of_other_sessions() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let p = project(&root);
+        let mut in_main = record(&root, Some(Vec::new()));
+        in_main.id = uuid::Uuid::new_v4().to_string();
+        let session = root.join(".automatic/worktrees/session-one");
+        git(&root, &["worktree", "add", "-q", "-b", "session/one", &session.to_string_lossy()]);
+        let subagent = worktree(&root, "agent-b2");
+        std::fs::write(session.join("b.txt"), "b").unwrap();
+        std::fs::write(subagent.join("b.txt"), "b").unwrap();
+        // The managed .gitignore block keeps Automatic's worktrees out.
+        std::fs::write(root.join(".git/info/exclude"), ".automatic/\n").unwrap();
+
+        let step = next_step_for(&in_main, &p).unwrap();
+        assert_eq!((step.state, step.in_worktree), (NextStepState::Clean, false));
+        assert_eq!(step.folder, root.to_string_lossy());
+
+        // The same worktree is the session's once its own subagent has it.
+        let started: SessionEvent = serde_json::from_value(serde_json::json!({
+            "type": "subagentUpdated", "subagentId": "b2", "status": "running", "atMs": 1,
+        }))
+        .unwrap();
+        let store = TranscriptStore::default_location().unwrap();
+        store.save_record(&in_main).unwrap();
+        store.append_event(&in_main.id, &crate::agent_sessions::transcript::SavedEvent { seq: 1, event: started }).unwrap();
+        let step = next_step_for(&in_main, &p).unwrap();
+        store.delete(&in_main.id).unwrap();
+        assert_eq!((step.state, step.in_worktree), (NextStepState::Uncommitted, true));
+        assert_eq!(step.folder, subagent.to_string_lossy());
     }
 
     #[test]
