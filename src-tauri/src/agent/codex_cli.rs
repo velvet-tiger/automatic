@@ -1361,10 +1361,10 @@ fn codex_reasoning_effort(frontmatter: &HashMap<String, String>) -> Option<&str>
     if let Some(reasoning) = frontmatter.get("modelReasoningEffort") {
         return Some(reasoning);
     }
-    frontmatter
-        .get("effort")
-        .map(String::as_str)
-        .filter(|effort| CODEX_REASONING_EFFORTS.contains(effort))
+    // The front matter parser keeps a trailing comment as part of the value.
+    let effort = frontmatter.get("effort")?.split(" #").next()?.trim();
+    let effort = effort.trim_matches(['"', '\'']);
+    CODEX_REASONING_EFFORTS.contains(&effort).then_some(effort)
 }
 
 /// `disk` with the `model_reasoning_effort` that `effort` now renders, or
@@ -1993,7 +1993,13 @@ mod tests {
                 Some(effort)
             );
         }
-        assert_eq!(rendered_effort("effort: \"high\"\n").as_deref(), Some("high"));
+        for value in ["\"high\"", "high # for reviews", "\"high\" # for reviews"] {
+            assert_eq!(
+                rendered_effort(&format!("effort: {value}\n")).as_deref(),
+                Some("high"),
+                "{value}"
+            );
+        }
     }
 
     #[test]

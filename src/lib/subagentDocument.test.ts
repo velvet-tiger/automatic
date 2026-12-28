@@ -208,6 +208,17 @@ describe("extraFrontmatterNotes", () => {
     expect(extraFrontmatterNotes("allowed-tools: Read")).toEqual([
       "Claude Code ignores allowed-tools, so it does not limit this agent's tools. Use tools instead.",
     ]);
+    for (const key of ["allowed_tools", "allowedTools", "Tools"]) {
+      expect(extraFrontmatterNotes(`${key}: Read`)).toEqual([
+        `Claude Code ignores ${key}, so it does not limit this agent's tools. Use tools instead.`,
+      ]);
+    }
+    for (const key of ["disallowed_tools", "deniedTools", "denyTools", "excludeTools", "excluded-tools"]) {
+      expect(extraFrontmatterNotes(`${key}: Bash`)).toEqual([
+        `Claude Code ignores ${key}, so it does not limit this agent's tools. Use disallowedTools instead.`,
+      ]);
+    }
+    expect(extraFrontmatterNotes("disallowedTools: Bash")).toEqual([]);
     expect(extraFrontmatterNotes("disallowed-tools: Bash\npriority: high")).toEqual([
       "Claude Code ignores disallowed-tools, so it does not limit this agent's tools. Use disallowedTools instead.",
       "Claude Code ignores priority.",

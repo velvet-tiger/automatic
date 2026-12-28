@@ -311,10 +311,24 @@ const SKILL_ONLY_KEYS: ReadonlySet<string> = new Set(["context", "agent"]);
  * so they need a clearer note than a key that merely does nothing.
  */
 const TOOL_LIMIT_ALIASES: ReadonlyMap<string, string> = new Map([
-  ["allowedTools", "tools"],
-  ["allowed-tools", "tools"],
-  ["disallowed-tools", "disallowedTools"],
+  ["tools", "tools"],
+  ["allowedtools", "tools"],
+  ["disallowedtools", "disallowedTools"],
+  ["deniedtools", "disallowedTools"],
+  ["denytools", "disallowedTools"],
+  ["excludetools", "disallowedTools"],
+  ["excludedtools", "disallowedTools"],
 ]);
+
+/**
+ * The key Claude Code reads for another spelling of a tool limit, or
+ * `undefined` for any other key. Matches the spellings `tool_key` in pi.rs
+ * accepts, which ignore case, hyphens and underscores.
+ */
+function toolLimitKey(key: string): string | undefined {
+  if (READ_KEYS.has(key)) return undefined;
+  return TOOL_LIMIT_ALIASES.get(key.replace(/[-_]/g, "").toLowerCase());
+}
 
 function joinWords(words: readonly string[]): string {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
@@ -330,7 +344,7 @@ export function extraFrontmatterNotes(extraFrontmatter: string): string[] {
     if (entry.key !== null) keys.add(entry.key);
   }
   const skillOnly = [...keys].filter(k => SKILL_ONLY_KEYS.has(k));
-  const unknown = [...keys].filter(k => !SKILL_ONLY_KEYS.has(k) && !TOOL_LIMIT_ALIASES.has(k) && !READ_KEYS.has(k));
+  const unknown = [...keys].filter(k => !SKILL_ONLY_KEYS.has(k) && toolLimitKey(k) === undefined && !READ_KEYS.has(k));
 
   const notes: string[] = [];
   if (skillOnly.length > 0) {
@@ -340,7 +354,7 @@ export function extraFrontmatterNotes(extraFrontmatter: string): string[] {
     );
   }
   for (const key of keys) {
-    const readKey = TOOL_LIMIT_ALIASES.get(key);
+    const readKey = toolLimitKey(key);
     if (readKey !== undefined) {
       notes.push(`Claude Code ignores ${key}, so it does not limit this agent's tools. Use ${readKey} instead.`);
     }
