@@ -604,14 +604,16 @@ pub trait Agent: Send + Sync {
         Vec::new()
     }
 
-    /// `disk` without fields that an older version of
-    /// [`convert_agent_content`](Agent::convert_agent_content) wrote for the
-    /// stored `content` and the current one no longer writes.  The conflict
-    /// scan, dropped-file cleanup and adopt compare this, not `disk`, with
+    /// `disk` brought up to what the current
+    /// [`convert_agent_content`](Agent::convert_agent_content) writes for the
+    /// stored `content`: without fields only an older version wrote, and with
+    /// fields an older version did not write yet.  The conflict scan,
+    /// dropped-file cleanup, rebuild and adopt compare this, not `disk`, with
     /// the render, so a file Automatic wrote is not mistaken for a user edit
     /// and the next sync rewrites it.
     ///
-    /// Default: `disk` unchanged.  Codex drops the retired `sandbox_mode`.
+    /// Default: `disk` unchanged.  Codex drops the retired `sandbox_mode` and
+    /// fills in the `model_reasoning_effort` that `effort` now renders.
     fn without_retired_agent_fields(&self, disk: &str, _content: &str) -> String {
         disk.to_string()
     }

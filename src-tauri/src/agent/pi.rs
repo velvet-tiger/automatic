@@ -1193,6 +1193,16 @@ mod tests {
             .map(str::to_string)
     }
 
+    /// Pi ignores the key, so it is kept as written and refuses nothing.
+    /// ThinkRail shares this code.
+    #[test]
+    fn test_effort_is_kept_without_a_refusal_or_warning() {
+        let content = "---\nname: a\ndescription: b\neffort: max\n---\nBody\n";
+        assert!(converted("effort: max\n").contains("\neffort: max\n"));
+        assert!(Pi.agent_content_refusal(content).is_none());
+        assert!(Pi.agent_content_warnings(content).is_empty());
+    }
+
     #[test]
     fn test_convert_agent_maps_every_known_tool() {
         assert_eq!(

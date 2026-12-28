@@ -358,6 +358,17 @@ mod tests {
         assert_eq!(parsed["prompt"], "Review the diff carefully.");
     }
 
+    /// Kiro's agent format has no effort setting, so `effort` is left out.
+    #[test]
+    fn convert_agent_content_leaves_effort_out() {
+        let content = "---\nname: a\neffort: max\n---\nBody\n";
+        assert_eq!(
+            Kiro.convert_agent_content(content, "a"),
+            Kiro.convert_agent_content(&content.replace("effort: max\n", ""), "a")
+        );
+        assert!(Kiro.agent_content_refusal(content).is_none());
+    }
+
     #[test]
     fn convert_agent_content_falls_back_to_the_given_name_and_omits_absent_fields() {
         let content = "No frontmatter here.\n";

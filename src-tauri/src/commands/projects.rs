@@ -8722,6 +8722,51 @@ mod adopt_custom_asset_tests {
         });
     }
 
+    /// Older versions ignored `effort`.  A file they wrote is no conflict,
+    /// the next sync adds the line, and no drift is left behind.  A value the
+    /// user wrote is a conflict, and sync leaves it alone.
+    #[test]
+    fn sync_adds_the_effort_line_older_versions_left_out() {
+        let stored = "---\nname: planner\ndescription: Plans\neffort: high\n---\n\nPlan.\n";
+        let line = "model_reasoning_effort = \"high\"\n";
+        with_temp_home(|_| {
+            let (_keep, dir) = make_project("codex-effort", |p| {
+                p.agents = vec!["claude".into(), "codex".into()];
+                p.custom_agents = Some(vec![core::CustomAgent {
+                    name: "Planner".into(),
+                    content: stored.into(),
+                }]);
+            });
+            let drift = || {
+                let raw = core::read_project("codex-effort").expect("read project");
+                let project: core::Project = serde_json::from_str(&raw).expect("project json");
+                sync::check_project_drift(&project).expect("drift")
+            };
+            let current = codex_render(stored);
+            assert!(current.contains(line), "{current}");
+            let path = dir.join(".codex/agents/planner.toml");
+            write(&path, &current.replace(line, ""));
+            assert_no_conflict("codex-effort", &dir);
+
+            sync_project("codex-effort").expect("sync");
+
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), current);
+            let after = drift();
+            assert!(after.custom_conflicts.is_empty(), "{:?}", after.custom_conflicts);
+            assert!(
+                !after.agents.iter().flat_map(|a| &a.files).any(|f| f.path.ends_with("planner.toml")),
+                "{:?}",
+                after.agents
+            );
+
+            let edited = current.replace("\"high\"", "\"low\"");
+            write(&path, &edited);
+            sync_project("codex-effort").expect("sync");
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), edited);
+            assert_eq!(drift().custom_conflicts.len(), 1);
+        });
+    }
+
     /// Older versions wrote these wrongly, or wrote TOML that does not load.
     /// The file really differs from the render, so one conflict shows, and
     /// Overwrite ends it.

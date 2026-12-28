@@ -79,7 +79,8 @@ pub(crate) fn adopted_agent_markdown(
 ) -> Result<String, AdoptRefusal> {
     let machine_name =
         custom_agent_machine_name(stored).map_err(AdoptRefusal::InvalidStoredName)?;
-    // A line an older render wrote is Automatic's, not an edit to adopt.
+    // What an older render wrote or left out is Automatic's, not an edit to
+    // adopt.
     let disk = &adopting.without_retired_agent_fields(disk, &stored.content);
     let markdown = match adopting.agents_file_ext() {
         "md" if adopting.agent_markdown_is_lossy() => {
@@ -181,14 +182,33 @@ fn merge_edit_into_stored(
         .collect();
     let edit = CodexEdit { table, changed };
 
-    refuse_unsupported_edit(&edit, machine_name, shared_with_other_agents)?;
-    apply_edit(&edit, stored)
+    let effort_key = reasoning_effort_key(stored);
+    refuse_unsupported_edit(&edit, machine_name, effort_key, shared_with_other_agents)?;
+    apply_edit(&edit, stored, effort_key)
 }
+
+/// The frontmatter key that `model_reasoning_effort` came from, so an edit
+/// changes that key and never adds a second setting that disagrees with it.
+/// The order matches the Codex render.
+fn reasoning_effort_key(stored: &str) -> &'static str {
+    let (frontmatter, _) = agent::parse_frontmatter(stored);
+    if frontmatter.contains_key(SHARED_EFFORT) && !frontmatter.contains_key(CODEX_EFFORT) {
+        SHARED_EFFORT
+    } else {
+        CODEX_EFFORT
+    }
+}
+
+/// The effort key only Codex reads.
+const CODEX_EFFORT: &str = "modelReasoningEffort";
+/// The effort key Claude Code reads too.
+const SHARED_EFFORT: &str = "effort";
 
 /// Refuse an edit that cannot be applied at all, before touching the copy.
 fn refuse_unsupported_edit(
     edit: &CodexEdit,
     machine_name: &str,
+    effort_key: &str,
     shared_with_other_agents: bool,
 ) -> Result<(), AdoptRefusal> {
     // A missing name is filled in from the stored copy, so it is no rename.
@@ -200,20 +220,34 @@ fn refuse_unsupported_edit(
         }
     }
 
-    if shared_with_other_agents && edit.changed("model") {
-        return Err(AdoptRefusal::SharedSettings(vec!["model".to_string()]));
+    if shared_with_other_agents {
+        let shared: Vec<String> = [
+            ("model", edit.changed("model")),
+            (
+                SHARED_EFFORT,
+                effort_key == SHARED_EFFORT && edit.changed("model_reasoning_effort"),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, changed)| *changed)
+        .map(|(setting, _)| setting.to_string())
+        .collect();
+        if !shared.is_empty() {
+            return Err(AdoptRefusal::SharedSettings(shared));
+        }
     }
     Ok(())
 }
 
-/// Write each changed field into the stored Markdown.  A field that is not a
+/// Write each changed field into the stored Markdown, the reasoning effort
+/// under `effort_key`.  A field that is not a
 /// value this can apply (`max_turns = "many"`) is left for the round-trip
 /// check in [`adopted_agent_markdown`] to refuse.
-fn apply_edit(edit: &CodexEdit, stored: &str) -> Result<String, AdoptRefusal> {
+fn apply_edit(edit: &CodexEdit, stored: &str, effort_key: &str) -> Result<String, AdoptRefusal> {
     let mut merged = stored.to_string();
     for (field, frontmatter_key) in [
         ("description", "description"),
-        ("model_reasoning_effort", "modelReasoningEffort"),
+        ("model_reasoning_effort", effort_key),
         ("name", "name"),
     ] {
         if edit.changed(field) {
@@ -334,7 +368,7 @@ pub(crate) fn other_agent_files_matching(
             continue;
         };
         let old_render = other.convert_agent_content(&stored.content, &machine_name);
-        // A line an older render wrote is Automatic's, as in the scan.
+        // What an older render wrote or left out is Automatic's, as in the scan.
         let compared = other.without_retired_agent_fields(&disk, &stored.content);
         if other.agent_file_differences(&compared, &old_render).is_empty() {
             files.push(OtherAgentFile { agent: other, path });
@@ -521,6 +555,83 @@ mod tests {
         let merged = adopt(STORED, &disk, false).unwrap();
 
         assert_eq!(merged, STORED.replace("model: sonnet", "model: inherit"));
+    }
+
+    fn with_effort(frontmatter: &str) -> String {
+        STORED.replace("color: blue\n", &format!("color: blue\n{frontmatter}"))
+    }
+
+    /// Claude Code reads `effort` too, so a Codex edit cannot change it for
+    /// both.
+    #[test]
+    fn an_effort_edit_is_refused_when_other_agents_share_the_copy() {
+        let content = with_effort("effort: high\n");
+        let disk = rendered(&content).replace("\"high\"", "\"low\"");
+        let refused = |settings: &[&str]| {
+            Err(AdoptRefusal::SharedSettings(
+                settings.iter().map(|s| s.to_string()).collect(),
+            ))
+        };
+
+        assert_eq!(adopt(&content, &disk, true), refused(&["effort"]));
+        assert_eq!(
+            adopt(&content, &disk.replace("gpt-5.4", "gpt-5.5"), true),
+            refused(&["model", "effort"])
+        );
+    }
+
+    #[test]
+    fn an_effort_edit_changes_effort_when_codex_is_alone() {
+        for (from, to) in [("high", "low"), ("high", "max"), ("max", "xhigh"), ("low", "ultra")] {
+            let content = with_effort(&format!("effort: {from}\n"));
+            let disk = rendered(&content).replace(&format!("\"{from}\""), &format!("\"{to}\""));
+
+            assert_eq!(
+                adopt(&content, &disk, false).unwrap(),
+                with_effort(&format!("effort: {to}\n"))
+            );
+        }
+    }
+
+    /// `effort` holds only values the render writes back, so the round trip
+    /// refuses any other instead of losing it.
+    #[test]
+    fn an_effort_the_render_would_drop_is_refused() {
+        let content = with_effort("effort: high\n");
+        let disk = rendered(&content).replace("\"high\"", "\"extreme\"");
+
+        assert_eq!(
+            adopt(&content, &disk, false),
+            Err(cannot_keep("model_reasoning_effort"))
+        );
+    }
+
+    /// With both keys stored Codex reads its own, so the edit goes there and
+    /// `effort` stays as the other agents read it.
+    #[test]
+    fn an_effort_edit_changes_the_codex_key_when_both_are_stored() {
+        let content = with_effort("effort: low\nmodelReasoningEffort: high\n");
+        let disk = rendered(&content).replace("\"high\"", "\"medium\"");
+
+        assert_eq!(
+            adopt(&content, &disk, true).unwrap(),
+            with_effort("effort: low\nmodelReasoningEffort: medium\n")
+        );
+    }
+
+    /// A file an older version wrote has no effort line.  Adopting another
+    /// edit in it keeps the stored `effort`, even when it is shared.
+    #[test]
+    fn an_effort_line_older_versions_left_out_is_not_an_edit() {
+        let content = with_effort("effort: high\n");
+        let disk = rendered(&content)
+            .replace("model_reasoning_effort = \"high\"\n", "")
+            .replace("Stored body.", "Edited body.");
+
+        assert_eq!(
+            adopt(&content, &disk, true).unwrap(),
+            content.replace("Stored body.", "Edited body.")
+        );
     }
 
     /// `sonnet` renders as `gpt-5.4`, so storing it would change the file.

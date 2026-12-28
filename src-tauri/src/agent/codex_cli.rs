@@ -1,5 +1,5 @@
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -416,7 +416,8 @@ impl Agent for CodexCli {
     }
 
     fn without_retired_agent_fields(&self, disk: &str, content: &str) -> String {
-        without_retired_sandbox_mode(disk, content).unwrap_or_else(|| disk.to_string())
+        let disk = without_retired_sandbox_mode(disk, content).unwrap_or_else(|| disk.to_string());
+        with_unwritten_effort(&disk, content).unwrap_or(disk)
     }
 
     fn capabilities(&self) -> super::AgentCapabilities {
@@ -1328,7 +1329,7 @@ fn convert_md_to_codex_toml(content: &str, fallback_name: &str) -> String {
         toml.push_str(&format!("max_turns = {}\n", max_turns));
     }
 
-    if let Some(reasoning) = frontmatter.get("modelReasoningEffort") {
+    if let Some(reasoning) = codex_reasoning_effort(&frontmatter) {
         toml.push_str(&format!(
             "model_reasoning_effort = \"{}\"\n",
             escape_toml_string(reasoning)
@@ -1344,6 +1345,53 @@ fn convert_md_to_codex_toml(content: &str, fallback_name: &str) -> String {
     }
 
     toml
+}
+
+/// The `model_reasoning_effort` values Codex documents
+/// (<https://learn.chatgpt.com/docs/config-file/config-reference>).  Claude
+/// Code's `effort` levels (`low` to `max`) are all among them, `max`
+/// included, so none needs mapping to another level.  `ultra` is Codex's own,
+/// and can reach `effort` when a Codex edit is adopted.
+const CODEX_REASONING_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+/// The reasoning effort to write for a sub-agent.  `modelReasoningEffort` is
+/// the Codex setting, so it wins and is written as it stands.  `effort` is
+/// shared with other tools, so a value Codex does not know is left out.
+fn codex_reasoning_effort(frontmatter: &HashMap<String, String>) -> Option<&str> {
+    if let Some(reasoning) = frontmatter.get("modelReasoningEffort") {
+        return Some(reasoning);
+    }
+    frontmatter
+        .get("effort")
+        .map(String::as_str)
+        .filter(|effort| CODEX_REASONING_EFFORTS.contains(effort))
+}
+
+/// `disk` with the `model_reasoning_effort` that `effort` now renders, or
+/// `None` when there is nothing to add.  Older versions ignored `effort`, so
+/// every file they wrote lacks the line.  Without this each one would
+/// conflict for ever, and sync could never add it.
+///
+/// Only a missing setting is filled in.  Any value the file does hold is the
+/// user's, and stays a difference.  Nothing tells a file an older version
+/// wrote from one where the user deleted the line, so the next sync restores
+/// a deleted line.  An agent with `modelReasoningEffort` always had the line,
+/// so there a missing one is still reported.
+fn with_unwritten_effort(disk: &str, content: &str) -> Option<String> {
+    let (frontmatter, _) = super::parse_frontmatter(content);
+    if frontmatter.contains_key("modelReasoningEffort") {
+        return None;
+    }
+    let effort = codex_reasoning_effort(&frontmatter)?;
+    let disk = disk.strip_prefix('\u{feff}').unwrap_or(disk);
+    if toml::from_str::<toml::Table>(disk)
+        .ok()?
+        .contains_key("model_reasoning_effort")
+    {
+        return None;
+    }
+    // The first line is always outside any `[table]`.
+    Some(format!("model_reasoning_effort = \"{effort}\"\n{disk}"))
 }
 
 /// `disk` without the `sandbox_mode = "read-only"` line that versions before
@@ -1923,6 +1971,90 @@ mod tests {
         // A comment above the line survives the drop and is still reported.
         let above = older(WITH_TOOLS, "# keep this\nsandbox_mode = \"read-only\"");
         assert_eq!(compare(WITH_TOOLS, &above), vec!["comments"]);
+    }
+
+    fn rendered_effort(frontmatter: &str) -> Option<String> {
+        let rendered = CodexCli.convert_agent_content(
+            &format!("---\nname: planner\n{frontmatter}---\nPlan.\n"),
+            "planner",
+        );
+        let table = toml::from_str::<toml::Table>(&rendered).expect("valid TOML");
+        table
+            .get("model_reasoning_effort")
+            .map(|value| value.as_str().expect("string").to_string())
+    }
+
+    /// Codex accepts every level Claude Code has, so each is written as is.
+    #[test]
+    fn agent_effort_renders_as_reasoning_effort() {
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(
+                rendered_effort(&format!("effort: {effort}\n")).as_deref(),
+                Some(effort)
+            );
+        }
+        assert_eq!(rendered_effort("effort: \"high\"\n").as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn agent_effort_codex_does_not_know_is_left_out() {
+        for effort in ["", "extreme", "High", "50", "a\\\"b"] {
+            assert_eq!(rendered_effort(&format!("effort: {effort}\n")), None, "{effort}");
+        }
+        assert_eq!(rendered_effort(""), None);
+    }
+
+    /// `modelReasoningEffort` is the Codex setting, and is written unchecked
+    /// as before.
+    #[test]
+    fn model_reasoning_effort_wins_over_effort() {
+        for frontmatter in [
+            "effort: low\nmodelReasoningEffort: high\n",
+            "modelReasoningEffort: high\neffort: low\n",
+        ] {
+            assert_eq!(rendered_effort(frontmatter).as_deref(), Some("high"));
+        }
+        assert_eq!(
+            rendered_effort("effort: low\nmodelReasoningEffort: minimal\n").as_deref(),
+            Some("minimal")
+        );
+    }
+
+    /// Older versions ignored `effort`, so their files lack the line.  Only
+    /// that is forgiven: a value in the file is the user's.
+    #[test]
+    fn a_missing_effort_line_is_not_a_difference() {
+        const EFFORT: &str = "---\nname: planner\ntools: Read\neffort: high\n---\nPlan.\n";
+        const LINE: &str = "model_reasoning_effort = \"high\"\n";
+        let compare = |content: &str, disk: &str| {
+            CodexCli.agent_file_differences(
+                &CodexCli.without_retired_agent_fields(disk, content),
+                &CodexCli.convert_agent_content(content, "planner"),
+            )
+        };
+        let current = CodexCli.convert_agent_content(EFFORT, "planner");
+        assert!(current.contains(LINE), "{current}");
+        let older = current.replace(LINE, "");
+        assert_eq!(compare(EFFORT, &older), Vec::<String>::new());
+
+        // The oldest files also hold the retired `sandbox_mode` line.
+        let oldest = older.replacen("name =", "sandbox_mode = \"read-only\"\nname =", 1);
+        assert_eq!(compare(EFFORT, &oldest), Vec::<String>::new());
+
+        let changed = current.replace(LINE, "model_reasoning_effort = \"low\"\n");
+        assert_eq!(compare(EFFORT, &changed), vec!["model_reasoning_effort"]);
+        let edited = older.replace("Plan.", "Edited.");
+        assert_eq!(compare(EFFORT, &edited), vec!["developer_instructions"]);
+        let tables = format!("{older}\n[mine]\nkey = 1\n");
+        assert_eq!(compare(EFFORT, &tables), vec!["mine"]);
+
+        // This key always rendered the line, so its absence is an edit.
+        let own_key = EFFORT.replace("effort: high", "effort: high\nmodelReasoningEffort: high");
+        assert_eq!(compare(&own_key, &older), vec!["model_reasoning_effort"]);
+
+        // Nothing renders for an unknown value, so nothing is filled in.
+        let unknown = EFFORT.replace("effort: high", "effort: extreme");
+        assert_eq!(CodexCli.without_retired_agent_fields(&older, &unknown), older);
     }
 
     #[test]
