@@ -77,7 +77,7 @@ pub struct ProjectProfile {
 
 const DEFAULT_PROFILE_NAME: &str = "Automatic Defaults";
 const DEFAULT_PROFILE_MARKER: &str = "default_profile_seeded";
-const DEFAULT_PROFILE_DESCRIPTION: &str = "The rules and skills Automatic recommends.";
+const DEFAULT_PROFILE_DESCRIPTION: &str = "The rules, skills and sub-agents Automatic recommends.";
 const DEFAULT_PROFILE_RULES: &[&str] = &[
     "automatic-process",
     "automatic-code",
@@ -94,6 +94,9 @@ const DEFAULT_PROFILE_SKILLS: &[&str] = &[
     "automatic-subagent-workflow",
     "automatic-testing",
 ];
+/// The reviewers `automatic-subagent-workflow` starts by name. Each one
+/// follows a review skill, so that skill must be in the list above.
+const DEFAULT_PROFILE_SUBAGENTS: &[&str] = &["automatic-qa-reviewer", "automatic-security-reviewer"];
 
 /// Create the default profile once, on first install or the first launch
 /// after an update. After that it belongs to the user: later launches never
@@ -138,6 +141,7 @@ fn create_default_profile_file() -> Result<(), String> {
         description: DEFAULT_PROFILE_DESCRIPTION.to_string(),
         skills: DEFAULT_PROFILE_SKILLS.iter().map(|s| s.to_string()).collect(),
         rules: DEFAULT_PROFILE_RULES.iter().map(|s| s.to_string()).collect(),
+        user_agents: DEFAULT_PROFILE_SUBAGENTS.iter().map(|s| s.to_string()).collect(),
         ..ProjectProfile::default()
     };
     let pretty = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
@@ -871,6 +875,7 @@ mod tests {
             let seeded = read_project_profile_parsed(DEFAULT_PROFILE_NAME).expect("read");
             assert_eq!(seeded.rules, DEFAULT_PROFILE_RULES);
             assert_eq!(seeded.skills, DEFAULT_PROFILE_SKILLS);
+            assert_eq!(seeded.user_agents, DEFAULT_PROFILE_SUBAGENTS);
             // The sub-agent workflow ships as a skill, not as a rule.
             assert!(seeded.skills.iter().any(|s| s == "automatic-subagent-workflow"));
             assert!(!seeded.rules.iter().any(|r| r == "automatic-workflow"));
@@ -902,6 +907,9 @@ mod tests {
         let skills = auto_install_skill_names();
         for skill in DEFAULT_PROFILE_SKILLS {
             assert!(skills.iter().any(|n| n == skill), "missing skill {skill}");
+        }
+        for subagent in DEFAULT_PROFILE_SUBAGENTS {
+            assert!(is_bundled_agent(subagent), "missing sub-agent {subagent}");
         }
 
         let temp = tempfile::tempdir().expect("tempdir");
