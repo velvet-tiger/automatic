@@ -2835,7 +2835,7 @@ pub(crate) fn discover_mcp_servers_from_json_at(
         return result;
     };
 
-    let root: Value = match serde_json::from_str::<Value>(&content) {
+    let root: Value = match serde_json::from_str::<Value>(strip_utf8_bom(&content)) {
         Ok(v @ Value::Object(_)) => v,
         _ => return result,
     };
@@ -2902,7 +2902,7 @@ pub(crate) fn read_global_mcp_entry_names_json_at(
         Err(_) => return names,
     };
 
-    let root: Value = match serde_json::from_str::<Value>(&content) {
+    let root: Value = match serde_json::from_str::<Value>(strip_utf8_bom(&content)) {
         Ok(v @ Value::Object(_)) => v,
         _ => return names,
     };
@@ -2930,25 +2930,76 @@ pub(crate) fn read_global_mcp_entry_names_json_at(
     names
 }
 
+/// Strip a leading UTF-8 byte order mark.  Some editors write one, and
+/// `serde_json` rejects it, so a BOM would read as a parse error.
+pub(crate) fn strip_utf8_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// True when `text` uses JSONC syntax that strict JSON rejects: a `//` or
+/// `/* */` comment, or a comma directly before `}` or `]`.  Text inside a
+/// string literal is skipped, so a URL such as `"https://example"` does not
+/// count.  Call this only after a strict parse has failed.
+pub(crate) fn has_jsonc_syntax(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut in_string = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            match b {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'"' => in_string = true,
+                b'/' if matches!(bytes.get(i + 1), Some(b'/') | Some(b'*')) => return true,
+                b',' => {
+                    let next = bytes[i + 1..].iter().find(|c| !c.is_ascii_whitespace());
+                    if matches!(next, Some(b'}') | Some(b']')) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Read a JSON config file that Automatic merges into rather than owns.
 ///
 /// An absent or empty file yields an empty object.  A file that exists, has
 /// content, and does not parse is an error: the caller is about to write the
 /// file back out, and falling through to an empty map would discard every
 /// setting the user has in there.
+///
+/// A leading byte order mark is ignored.  A file with comments or trailing
+/// commas is refused by name.  Rewriting it as plain JSON would drop them, so
+/// the file is left as it is.
 pub(crate) fn read_mergeable_json_object(path: &Path) -> Result<Map<String, Value>, String> {
     if !path.exists() {
         return Ok(Map::new());
     }
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let raw = strip_utf8_bom(&raw);
     if raw.trim().is_empty() {
         return Ok(Map::new());
     }
-    match serde_json::from_str::<Value>(&raw) {
+    match serde_json::from_str::<Value>(raw) {
         Ok(Value::Object(m)) => Ok(m),
         Ok(_) => Err(format!(
             "{} must contain a JSON object — fix it or remove the file",
+            path.display()
+        )),
+        Err(_) if has_jsonc_syntax(raw) => Err(format!(
+            "{} contains comments or trailing commas. Automatic cannot rewrite it without \
+             dropping them, so it has not changed the file. Remove them, or edit the MCP \
+             servers by hand.",
             path.display()
         )),
         Err(e) => Err(format!(
@@ -4448,6 +4499,94 @@ mod tests {
     /// Discovery runs on a timer against cloned repos.  A config that is a
     /// FIFO or a link to `/dev/zero` yields nothing and does not block.
     #[cfg(unix)]
+    #[test]
+    fn read_mergeable_json_object_ignores_a_leading_bom() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "\u{feff}{\"model\": \"x\"}").unwrap();
+
+        let root = read_mergeable_json_object(&path).expect("a BOM file reads");
+        assert_eq!(root["model"], json!("x"));
+    }
+
+    #[test]
+    fn read_mergeable_json_object_refuses_comments_and_leaves_the_file_alone() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        let original = "// my servers\n{\"mcpServers\": {}}\n";
+        fs::write(&path, original).unwrap();
+
+        let err = read_mergeable_json_object(&path).expect_err("comments are refused");
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("comments or trailing commas"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn read_mergeable_json_object_refuses_trailing_commas() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        fs::write(&path, "{\"mcpServers\": {\"a\": {\"command\": \"x\"},}}").unwrap();
+
+        let err = read_mergeable_json_object(&path).expect_err("trailing commas are refused");
+        assert!(err.contains("comments or trailing commas"), "{err}");
+    }
+
+    #[test]
+    fn read_mergeable_json_object_keeps_the_generic_error_for_other_syntax() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        fs::write(&path, "{\"mcpServers\": }").unwrap();
+
+        let err = read_mergeable_json_object(&path).expect_err("bad syntax is refused");
+        assert!(err.contains("Failed to parse"), "{err}");
+        assert!(!err.contains("comments"), "{err}");
+    }
+
+    #[test]
+    fn jsonc_detection_skips_comment_markers_inside_strings() {
+        assert!(!has_jsonc_syntax(r#"{"url": "https://example/mcp", "k": "a,}"}"#));
+        assert!(!has_jsonc_syntax("{\"a\": \"\\\"//\"}"));
+        assert!(has_jsonc_syntax("{\"a\": 1 // note\n}"));
+        assert!(has_jsonc_syntax("{\"a\": 1 /* note */}"));
+        assert!(has_jsonc_syntax("{\"a\": [1, 2 ,\n ]}"));
+    }
+
+    #[test]
+    fn discovery_reads_servers_from_a_bom_file_and_skips_a_commented_one() {
+        let dir = tempdir().unwrap();
+        let bom = dir.path().join("bom.json");
+        fs::write(
+            &bom,
+            "\u{feff}{\"mcpServers\": {\"local\": {\"command\": \"srv\"}}}",
+        )
+        .unwrap();
+        let found = discover_mcp_servers_from_json(&bom, "mcpServers", |v| v);
+        assert_eq!(found["local"]["command"], json!("srv"));
+
+        let commented = dir.path().join("commented.json");
+        fs::write(
+            &commented,
+            "// note\n{\"mcpServers\": {\"local\": {\"command\": \"srv\"}}}",
+        )
+        .unwrap();
+        assert!(discover_mcp_servers_from_json(&commented, "mcpServers", |v| v).is_empty());
+    }
+
+    #[test]
+    fn entry_names_read_a_bom_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        fs::write(
+            &path,
+            "\u{feff}{\"mcpServers\": {\"local\": {\"command\": \"srv\"}}}",
+        )
+        .unwrap();
+
+        let names = read_global_mcp_entry_names_json(&path, "mcpServers");
+        assert_eq!(names, HashSet::from(["local".to_string()]));
+    }
+
     #[test]
     fn discovery_skips_a_config_that_is_not_a_regular_file() {
         let dir = tempdir().unwrap();
