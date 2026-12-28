@@ -133,9 +133,9 @@ fn discover_sub_agents(
     let mut user_agent_ids = HashSet::new();
     let mut custom_agents = Vec::new();
     let mut seen_custom_agent_ids = HashSet::new();
-    // Added after every directory is read, so the result does not depend on
-    // the order of the agents: a file that holds the whole agent wins, then
-    // one that holds part of it, then the stored copy.
+    // Added after every directory is read: a file that holds the whole agent
+    // wins, then one that holds part of it, then the stored copy.  Between two
+    // files of one kind, the first agent listed wins.
     let mut partial: Vec<CustomAgent> = Vec::new();
     let mut kept: Vec<CustomAgent> = Vec::new();
     // Whether an edit in one agent's file would change what another reads.
