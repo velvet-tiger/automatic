@@ -786,6 +786,16 @@ describe("SessionList in UI 2.0", () => {
     expect(row(FIX).querySelector("button")?.children).toHaveLength(1);
   });
 
+  it("keeps the second line's height for every row grouped by project", async () => {
+    renderList([session({ running: true, activity: "working" })]);
+    await screen.findByText("Fix the build");
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Project" }));
+    await waitFor(() => expect(row(FIX).querySelector("[data-project-pill]")).toBeNull());
+    expect(row(FIX).querySelector("button")?.children).toHaveLength(2);
+    expect(row(FIX).querySelector("button")?.lastElementChild).toHaveClass("min-h-4");
+  });
+
   it("still says On hold to screen readers when a held row has no second line", async () => {
     renderList([session({ onHold: true, running: true, activity: "working" })], {}, "key-app");
     await screen.findByText("Fix the build");

@@ -31,11 +31,13 @@ import SessionDot from "./SessionDot";
  * UI 2.0 puts the time at the right edge, and joins `children` to the words
  * before it only when there are any, since a row can have nothing to add.
  * There, `dot={false}` leaves the dot to a caller that draws it beside the
- * title, and the line is not drawn at all when nothing is left to show on it.
+ * title, and the line is not drawn at all when nothing is left to show on it,
+ * unless `keepLine` holds its height so every row in a list is as tall.
  */
-export default function SessionStatus({ session, dot = true, children }: {
+export default function SessionStatus({ session, dot = true, keepLine = false, children }: {
   session: SessionSummary;
   dot?: boolean;
+  keepLine?: boolean;
   children: ReactNode;
 }) {
   const ui2 = useUi2();
@@ -54,12 +56,12 @@ export default function SessionStatus({ session, dot = true, children }: {
     const pausing = paused === "Pausing" ? paused : null;
     const words = [pausing, attention, background].filter((part) => part !== null);
     const showDot = dot && state !== null;
-    if (!showDot && words.length === 0 && !hasDetails && !when) {
+    if (!keepLine && !showDot && words.length === 0 && !hasDetails && !when) {
       const setAside = held ? "On hold" : paused;
       return setAside !== null ? <span className="sr-only">{setAside}</span> : null;
     }
     return (
-      <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] leading-4 text-text-subtle">
+      <div className="mt-0.5 flex min-h-4 items-center gap-1.5 text-[11.5px] leading-4 text-text-subtle">
         {showDot && (
           <span className="flex shrink-0">
             <SessionDot state={state} />
