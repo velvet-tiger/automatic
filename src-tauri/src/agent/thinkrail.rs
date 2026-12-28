@@ -38,7 +38,7 @@ impl Agent for ThinkRail {
         Some(
             "ThinkRail loads .pi/mcp.json only after you trust the project, and asks you to \
              approve a project server before it first runs and again when its entry changes. \
-             New ThinkRail workspaces are git worktrees under ~/.thinkrail/worktrees, so files \
+             New ThinkRail workspaces are git worktrees, by default under ~/.thinkrail/worktrees, so files \
              Automatic keeps in .gitignore do not reach them. Add servers at user level to use \
              them in every workspace. Turning off Manage .gitignore also works, but it can \
              commit literal environment values in .pi/mcp.json. Automatic leaves out legacy SSE \
@@ -319,7 +319,7 @@ mod tests {
     fn test_note_covers_trust_and_worktrees() {
         let note = ThinkRail.mcp_note().expect("ThinkRail should carry an MCP note");
         assert!(note.contains("trust"));
-        assert!(note.contains("~/.thinkrail/worktrees"));
+        assert!(note.contains("by default under ~/.thinkrail/worktrees"));
         assert!(note.contains("SSE"));
     }
 }

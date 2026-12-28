@@ -95,10 +95,11 @@ impl Agent for ZCode {
     fn mcp_note(&self) -> Option<&'static str> {
         Some(
             "Z Code merges MCP servers into the shared .zcode/config.json \
-             under the nested mcp.servers key. Project-level hooks in that \
-             file are ignored by Z Code for security, and commands and \
-             sub-agents are user-level only (~/.zcode/) \u{2014} Automatic \
-             does not sync them.",
+             under the nested mcp.servers key. Z Code connects workspace MCP \
+             servers only after you trust them. Automatic does not set that \
+             trust for you. Project-level hooks in that file are ignored by \
+             Z Code for security. Commands and sub-agents are user-level \
+             only (~/.zcode/), and Automatic does not sync them.",
         )
     }
 
@@ -359,6 +360,13 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_note_covers_trust() {
+        let note = ZCode.mcp_note().expect("Z Code should carry an MCP note");
+        assert!(note.contains("only after you trust them"));
+        assert!(note.contains("Automatic does not set that trust for you."));
+    }
 
     #[test]
     fn test_detect_in_matches_zcode_directory() {

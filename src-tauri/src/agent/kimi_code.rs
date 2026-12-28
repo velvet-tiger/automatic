@@ -18,7 +18,7 @@ use super::{discover_mcp_servers_from_json, Agent};
 ///   outright.
 /// - **Sub-agents** — `.kimi-code/agents/`, one Markdown file per agent with
 ///   YAML frontmatter (`name`, `description`, `whenToUse`, `tools`,
-///   `disallowedTools`, `model_preference`).
+///   `disallowedTools`).
 /// - **Commands / hooks** — off in this phase. Kimi's slash-command surface
 ///   overlaps with skills (`/skill:<name>`), and hooks are documented only
 ///   for the user-level `~/.kimi-code/config.toml`, which project sync should
