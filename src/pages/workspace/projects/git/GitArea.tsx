@@ -1,14 +1,18 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, GitBranch, Loader2, WrapText, X } from "lucide-react";
 import ChangesTab from "./ChangesTab";
 import HistoryTab from "./HistoryTab";
 import { BranchesTab, StashesTab, TagsTab } from "./RefTabs";
 import { RemotesTab } from "./RemotesTab";
 import { HeaderActions, PushFlowProvider, PushPanel } from "./NetworkActions";
-import { parseGitStatus, parseGitTrust, parseOperationState, type GitStatus } from "./gitTypes";
+import { parseGitStatus, parseGitTrust, parseOperationState, parseProjectRepositories, type GitStatus } from "./gitTypes";
 import { ConflictBanner } from "./OperationViews";
 import ToolsTab from "./ToolsTab";
-import type { GitLinks } from "./links";
+import { ChangesetView } from "./ChangesetView";
+import { linksForRepository, type GitLinks } from "./links";
+import { RepositoryProvider } from "./repository";
+import { shownRepositories, useRepositoryChoice } from "./repositoryChoice";
+import { RepositoryPicker } from "./RepositoryPicker";
 import { branchText, changeCount, fetchedText, GIT_TABS, openingGitTab, operationText, orderedGitTabs, REFRESH_INTERVAL_MS, type GitTab } from "./logic";
 import { ErrorLine, LoadingLine, Pill } from "./parts";
 import { readValue, useGitRead } from "./useGitRead";
@@ -18,8 +22,56 @@ import { TrustNotice } from "./TrustNotice";
 import { setTextWrap, useTextWrap } from "./textWrap";
 import { hasChanges, progressText } from "./writeLogic";
 
+const NO_LINKS: GitLinks = {};
+
 /**
- * A project's Git area: the repository's branch and upstream, and tabs for
+ * A project's Git area. A project folder that is a repository shows that
+ * repository. One that holds several offers a picker: one repository shows
+ * in full, and several show their changes together, with one commit box.
+ */
+export default function GitArea({ projectKey, links = NO_LINKS }: { projectKey: string; links?: GitLinks }) {
+  const ticks = useRefreshTick(REFRESH_INTERVAL_MS);
+  const [version, setVersion] = useState(0);
+  const bump = useCallback(() => setVersion((v) => v + 1), []);
+  const read = useGitRead("git_repositories", { project: projectKey }, parseProjectRepositories, projectKey, ticks);
+  const [chosen, choose] = useRepositoryChoice(projectKey);
+  const found = readValue(read);
+
+  if (read.status === "loading") {
+    return (
+      <div className="flex-1 bg-bg-base">
+        <LoadingLine>Reading the repository</LoadingLine>
+      </div>
+    );
+  }
+  // When the list could not be read, the project folder's own read says why.
+  if (found === null || found.projectIsRepository || found.repositories.length === 0) return <RepositoryArea projectKey={projectKey} links={links} />;
+
+  const shown = shownRepositories(found.repositories, chosen);
+  const picker = <RepositoryPicker available={found.repositories} chosen={shown} onChange={choose} />;
+  const only = shown.length === 1 ? shown[0]! : null;
+  if (only !== null) {
+    // Keyed, so nothing of one repository shows or acts under another's name.
+    return (
+      <RepositoryProvider key={only} name={only}>
+        <RepositoryArea projectKey={projectKey} links={linksForRepository(links, only)} picker={picker} />
+      </RepositoryProvider>
+    );
+  }
+  return (
+    <div className="flex-1 min-w-0 h-full overflow-y-auto custom-scrollbar bg-bg-base p-4 space-y-3">
+      <div className="flex items-center gap-3">
+        {picker}
+        <span className="text-[12px] text-text-muted">Open one repository to see its history, branches and diffs.</span>
+      </div>
+      {read.status === "failed" && <ErrorLine>Could not refresh the list of repositories: {read.error}</ErrorLine>}
+      <ChangesetView key={projectKey} projectKey={projectKey} repositories={shown} tick={ticks + version} onChanged={bump} onOpen={(name) => choose([name])} />
+    </div>
+  );
+}
+
+/**
+ * One repository of the Git area: the repository's branch and upstream, and tabs for
  * its changes, branches, remotes, history, stashes, tags and tools. A
  * merge, rebase, cherry-pick or revert in progress shows a banner with
  * Abort and Continue, and its conflicts lead the Changes tab. It reads the
@@ -27,9 +79,9 @@ import { hasChanges, progressText } from "./writeLogic";
  * while it shows, and after each git action. Git actions run only while
  * the folder is trusted for them; until then a notice offers to trust it.
  * `links` lead to the project's sessions and pull requests, where those
- * features are on.
+ * features are on. `picker` shows first in the header.
  */
-export default function GitArea({ projectKey, links = {} }: { projectKey: string; links?: GitLinks }) {
+function RepositoryArea({ projectKey, links = {}, picker = null }: { projectKey: string; links?: GitLinks; picker?: ReactNode }) {
   const ticks = useRefreshTick(REFRESH_INTERVAL_MS);
   // Bumped after each git action, so every read runs again.
   const [version, setVersion] = useState(0);
@@ -57,6 +109,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
   if (status === null) {
     return (
       <div className="flex-1 bg-bg-base p-6">
+        {picker}
         {read.status === "failed" ? (
           <ErrorLine>Could not read the repository: {read.error}</ErrorLine>
         ) : (
@@ -73,7 +126,7 @@ export default function GitArea({ projectKey, links = {} }: { projectKey: string
     <GitWriteProvider project={projectKey} canWrite={trust?.trusted === true} dirty={hasChanges(status)} onChanged={bump}>
       <PushFlowProvider>
       <div className="flex-1 min-w-0 h-full flex flex-col bg-bg-base">
-        <RepoHeader projectKey={projectKey} status={status} tick={tick} />
+        <RepoHeader projectKey={projectKey} status={status} tick={tick} picker={picker} />
         {read.status === "failed" && <ErrorLine>Could not refresh the repository: {read.error}</ErrorLine>}
         {trustRead.status === "failed" && <ErrorLine>Could not check whether this folder is trusted: {trustRead.error}</ErrorLine>}
         {trust !== null && !trust.trusted && <TrustNotice project={projectKey} trust={trust} onTrusted={bump} />}
@@ -209,9 +262,10 @@ function ActionStatus() {
 }
 
 /** The branch, its upstream with what there is to push and pull, the last fetch, Fetch, Pull, Sync and Push. */
-function RepoHeader({ projectKey, status, tick }: { projectKey: string; status: GitStatus; tick: number }) {
+function RepoHeader({ projectKey, status, tick, picker }: { projectKey: string; status: GitStatus; tick: number; picker: ReactNode }) {
   return (
     <div className="flex items-center gap-3 flex-wrap px-4 pt-4">
+      {picker}
       <span className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-border-strong/50 bg-bg-input font-mono text-[12px] text-text-base">
         <GitBranch size={13} className="text-text-muted" aria-hidden="true" />
         {branchText(status)}

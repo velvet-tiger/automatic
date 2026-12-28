@@ -38,8 +38,9 @@ pub enum GitCheckout {
     /// A folder that needs its own git trust: the project folder, or the
     /// folder the main branch is checked out in.
     Own(PathBuf),
-    /// A worktree Automatic made for a session, in the repository of the
-    /// project folder `project`.
+    /// A worktree Automatic made for a session, in the repository whose
+    /// main checkout is `project`: the project folder, or a repository
+    /// directly inside it when the folder is not one.
     SessionWorktree { worktree: PathBuf, project: PathBuf },
 }
 
@@ -47,19 +48,21 @@ impl GitCheckout {
     /// The checkout `record`'s direct git actions use. `project` is the
     /// project's folder from the registry. A session with a worktree
     /// Automatic made (its record names the worktree's branch) acts on
-    /// it, as the Next Step bar reads it; any other session on `project`.
+    /// it, as the Next Step bar reads it, with the main checkout it was made
+    /// from ([`crate::core::session_main_checkout`]); any other session on
+    /// `project`.
     pub fn for_session(record: &SessionRecord, project: &Path) -> Self {
         if record.worktree_branch.is_some() {
-            Self::SessionWorktree {
-                worktree: PathBuf::from(&record.folder),
-                project: project.to_path_buf(),
-            }
+            let worktree = PathBuf::from(&record.folder);
+            let project = crate::core::session_main_checkout(project, &worktree);
+            Self::SessionWorktree { worktree, project }
         } else {
             Self::Own(project.to_path_buf())
         }
     }
 
-    /// The project's folder, whose repository every checkout here belongs to.
+    /// The main checkout of the repository this checkout belongs to: the
+    /// project's folder, or a repository inside it.
     pub fn project_dir(&self) -> &Path {
         match self {
             Self::Own(dir) => dir,
@@ -1374,6 +1377,63 @@ mod tests {
         trust(&f.store, &elsewhere);
         let err = session_merge_preview(&f.store, &session_worktree(&f), MergeHints::default()).unwrap_err();
         assert!(err.contains("not part of this project's repository"), "{err}");
+    }
+
+    /// A project folder that is no repository, holding the repositories
+    /// `crm` and `web`, and a session record in a worktree of `crm` with one
+    /// commit of its own.
+    fn nested_fixture() -> (Fixture, SessionRecord) {
+        let f = fixture();
+        let holder = f.project.parent().unwrap().join("holder");
+        for name in ["crm", "web"] {
+            let repo = holder.join(name);
+            std::fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgSign", "false")] {
+                git(&repo, &["config", key, value]);
+            }
+            git(&repo, &["commit", "-q", "--allow-empty", "--no-verify", "-m", "first"]);
+        }
+        let worktree = holder.join(".automatic/worktrees/crm/session-one");
+        git(&holder.join("crm"), &["worktree", "add", "-q", "-b", "session/one", worktree.to_str().unwrap()]);
+        git(&worktree, &["commit", "-q", "--allow-empty", "--no-verify", "-m", "work"]);
+        let mut record = SessionRecord::new(
+            "00000000-0000-4000-8000-000000000000",
+            crate::agent_sessions::AgentKind::Claude,
+            "demo",
+            &worktree.to_string_lossy(),
+            &Default::default(),
+            Default::default(),
+            "2026-12-11T00:00:00Z",
+        );
+        record.worktree_branch = Some("session/one".into());
+        (Fixture { project: holder, worktree, ..f }, record)
+    }
+
+    #[test]
+    fn a_nested_repository_session_uses_that_repositorys_trust_and_merges_into_it() {
+        if !git_available() {
+            return;
+        }
+        let (f, record) = nested_fixture();
+        let checkout = GitCheckout::for_session(&record, &f.project);
+        let scan = open(&f.worktree).trust_scan().unwrap();
+
+        // Trust in the sibling repository says nothing about this one.
+        trust(&f.store, &f.project.join("web"));
+        assert!(!checkout.git_trusted(&f.store, &scan).unwrap());
+        let (_, preview) = session_merge_preview(&f.store, &checkout, MergeHints::default()).unwrap();
+        let blocked = preview.blocked.expect("an untrusted main checkout takes no merge");
+        assert!(blocked.contains("crm is not trusted for git actions"), "{blocked}");
+
+        let crm = f.project.join("crm");
+        trust(&f.store, &crm);
+        assert!(checkout.git_trusted(&f.store, &scan).unwrap());
+        let (folder, preview) = session_merge_preview(&f.store, &checkout, MergeHints::default()).unwrap();
+        assert_eq!((folder, preview.blocked), (crm.clone(), None));
+        session_merge(&f.store, &checkout, MergeHints::default(), &preview.branch_head, &preview.current_head, CancelFlag::default(), |w| Ok(w))
+            .unwrap();
+        assert_eq!(git(&crm, &["log", "--format=%s", "main", "--grep=work"]), "work");
     }
 
     #[test]

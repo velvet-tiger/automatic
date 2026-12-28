@@ -18,7 +18,8 @@ const COMMITS_SHOWN = 5;
 export function GitPanel({ onDone }: { onDone?: () => void }) {
   const rail = useRail();
   const sessionGit = useOptionalSessionGit();
-  const { git, worktree } = rail;
+  const { git, worktree, repositories } = rail;
+  const several = repositories.length > 0;
   const askReview = () => {
     rail.insert(reviewChangesInstruction(worktree !== null));
     onDone?.();
@@ -28,12 +29,28 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
     <>
       {worktree && (
         <Note>
-          This session runs in the worktree <span className="font-mono">{worktree.folder}</span> on{" "}
+          This session runs in {several ? "its own folder of worktrees" : "the worktree"} <span className="font-mono">{worktree.folder}</span> on{" "}
           <span className="font-mono">{worktree.branch}</span>.
         </Note>
       )}
       {git.status === "loading" && <Muted>Reading the git history</Muted>}
-      {git.status === "none" && <Muted>This folder is not a git repository, or git is not installed.</Muted>}
+      {several && (
+        <>
+          <List label="Repositories of this session">
+            {repositories.map((r) => (
+              <Item key={r.name} title={r.name} mono detail={r.folder} />
+            ))}
+          </List>
+          {sessionGit === null ? (
+            <Actions>
+              <Act onClick={askReview}>Ask the agent to review these changes</Act>
+            </Actions>
+          ) : (
+            <SessionGitActions git={sessionGit} origin="rail" extra={<Act onClick={askReview}>Ask the agent to review</Act>} />
+          )}
+        </>
+      )}
+      {!several && git.status === "none" && <Muted>This folder is not a git repository, or git is not installed.</Muted>}
       {git.status === "failed" && <Note tone="error">Could not read the git history: {git.error}</Note>}
       {git.status === "loaded" && (
         <>

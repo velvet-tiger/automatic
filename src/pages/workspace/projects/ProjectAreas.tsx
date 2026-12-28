@@ -183,6 +183,7 @@ export default function ProjectAreas({
         id: s.id,
         folder: s.folder,
         worktreeBranch: s.worktreeBranch ?? null,
+        repositories: s.repositories,
         updatedAt: s.updatedAt,
       }));
       links.openSession = (id) => {

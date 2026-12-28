@@ -25,7 +25,7 @@ use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::core::git_ops::branches::MergeHints;
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
 use crate::agent_sessions::launch::LaunchSpec;
-use crate::agent_sessions::instructions::{session_instructions, SessionFacts, WorktreeFacts};
+use crate::agent_sessions::instructions::{session_instructions, RepositoryFacts, SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::naming;
@@ -39,9 +39,10 @@ use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::account::AgentAccount;
 use crate::agent_sessions::usage::PlanUsage;
 use crate::agent_sessions::setup::{self, AgentSetup, ProgramChoice};
-use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, TranscriptStore};
+use crate::agent_sessions::transcript::{self, Recorder, SavedEvent, SessionRecord, SessionRepository, TranscriptStore};
 use crate::agent_sessions::folder_git::ShownFolder;
 use crate::agent_sessions::trust::{differing_settings_files, FolderTrust, TrustStore};
+use super::session_sets::StartSet;
 use crate::orchestrators::control::WorktreeProblem;
 use crate::agent_sessions::work_types::{ChosenWorkType, WorkType, WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::AgentKind;
@@ -390,7 +391,7 @@ fn create_worktree(
 /// Refuse `branch` for a new session worktree when pull request worktrees
 /// use its name, or the name of the folder it would get, since those never
 /// take the project folder's trust.
-fn refuse_pull_request_branch(branch: &str) -> Result<(), String> {
+pub(super) fn refuse_pull_request_branch(branch: &str) -> Result<(), String> {
     if crate::sync::is_pull_request_branch(branch.trim()) {
         return Err(format!("'{}' is kept for pull request worktrees. Choose another branch name.", branch.trim()));
     }
@@ -408,7 +409,7 @@ fn refuse_pull_request_branch(branch: &str) -> Result<(), String> {
 /// folder is not trusted either, the review shows it too, so one answer
 /// covers both: every later worktree and a merge into the main branch need
 /// it. A pull request's worktree never brings in the project folder. Blocks.
-fn worktree_review(trust: &TrustStore, project_dir: &Path, worktree: &Path, kind: Option<AgentKind>) -> Result<FolderTrust, String> {
+pub(super) fn worktree_review(trust: &TrustStore, project_dir: &Path, worktree: &Path, kind: Option<AgentKind>) -> Result<FolderTrust, String> {
     let mut review = trust.review(worktree, kind)?;
     if review.trusted || crate::sync::is_pull_request_worktree(worktree) {
         return Ok(review);
@@ -426,7 +427,7 @@ fn worktree_review(trust: &TrustStore, project_dir: &Path, worktree: &Path, kind
 /// it. Both are saved, or neither. Refused for a pull request's worktree
 /// sent with a project folder: its author's files never decide the
 /// project's trust. Blocks.
-fn trust_worktree(
+pub(super) fn trust_worktree(
     trust: &TrustStore,
     project_dir: &Path,
     worktree: &Path,
@@ -799,7 +800,9 @@ pub async fn agent_session_default_choice(project: String, agent: String, plan: 
 /// `model` and `effort` are optional; `None` keeps the CLI's own setting.
 /// `permission_mode` is how much the agent asks before it acts.
 /// `worktree`, when given, is a worktree of the project to run in instead
-/// of the project folder, from `agent_session_create_worktree`. `title`,
+/// of the project folder, from `agent_session_create_worktree`. `set`, when
+/// given, is a session set of the project to run in, from
+/// `agent_session_create_set`. `title`,
 /// when given, names the session instead of its first message. `external_ref`,
 /// when given, names the work it is for, such as `owner/repo#12` for a pull
 /// request review; session lists show it before the title. `work_type` is the
@@ -817,6 +820,7 @@ pub async fn agent_session_start(
     effort: Option<String>,
     permission_mode: PermissionMode,
     worktree: Option<StartWorktree>,
+    set: Option<StartSet>,
     title: Option<String>,
     external_ref: Option<String>,
     work_type: Option<String>,
@@ -831,7 +835,17 @@ pub async fn agent_session_start(
         None => None,
     };
     let project_dir = project_folder(&project)?;
+    if worktree.is_some() && set.is_some() {
+        return Err("A session starts in a worktree or in a folder of worktrees, not in both".into());
+    }
+    let mut repositories = Vec::new();
     let (folder, worktree) = match worktree {
+        None if set.is_some() => {
+            let (set, ident) = (set.expect("checked above"), project.clone());
+            let (folder, found) = blocking(move || set.read(&project_dir, &ident)).await?;
+            repositories = found;
+            (folder, None)
+        }
         Some(w) => {
             let path = PathBuf::from(&w.folder);
             let folder = tauri::async_runtime::spawn_blocking(move || worktree_of(&project_dir, &path))
@@ -851,6 +865,7 @@ pub async fn agent_session_start(
         project,
         folder,
         worktree,
+        repositories,
         title,
         external_ref,
         work_type,
@@ -893,6 +908,10 @@ pub(crate) struct NewSession {
     /// The branch of the worktree `folder` is, and the branch that one
     /// started from. `None`: it runs in the project folder.
     pub worktree: Option<(String, Option<String>)>,
+    /// The repositories of the session set `folder` is. Empty for any other
+    /// folder: a project folder that holds repositories gets them from
+    /// [`NewSession::record`].
+    pub repositories: Vec<SessionRepository>,
     pub title: Option<String>,
     pub external_ref: Option<String>,
     /// The work type the user chose. `None`: no instructions from one.
@@ -919,6 +938,18 @@ impl NewSession {
         record.external_ref = self.external_ref;
         record.work_type = self.work_type;
         record.requested_by = self.requested_by;
+        record.repositories = match (&self.worktree, self.repositories) {
+            (None, found) if found.is_empty() => {
+                let (folder, project) = (self.folder.clone(), self.project.clone());
+                blocking(move || Ok(repositories_in(&folder, &project))).await?
+            }
+            (_, given) => given,
+        };
+        if !record.repositories.is_empty() {
+            // Each repository has a starting point of its own, and the
+            // folder around them is in none.
+            return Ok(record);
+        }
         match self.worktree {
             Some((branch, start_branch)) => {
                 record.worktree_branch = Some(branch);
@@ -941,6 +972,50 @@ impl NewSession {
         record.dirty_at_start =
             blocking(move || Ok(crate::agent_sessions::before_session::dirty_now(&dirty_folder, &dirty_project))).await?;
         Ok(record)
+    }
+}
+
+/// The repositories directly inside the project folder `folder` of
+/// `project`, as a session that starts in that folder now finds them. Empty
+/// when the folder is in a repository itself. Blocks.
+fn repositories_in(folder: &Path, project: &str) -> Vec<SessionRepository> {
+    match crate::core::git_ops::GitRepo::open(folder) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Vec::new(),
+        Err(e) => {
+            // The session starts either way, without a record per repository.
+            eprintln!("[automatic] could not look for repositories in {} for a new session: {}", folder.display(), e);
+            return Vec::new();
+        }
+    }
+    crate::core::nested_repository_names(folder)
+        .into_iter()
+        .map(|name| {
+            let checkout = folder.join(&name);
+            repository_now(name, &checkout, None, project)
+        })
+        .collect()
+}
+
+/// Repository `name` of `project` at the start of a session that works on it
+/// in `folder`: what its checkout holds before the agent changes it.
+/// `worktree` is the branch of the worktree `folder` is, and the branch that
+/// one started from. Blocks.
+pub(super) fn repository_now(
+    name: String,
+    folder: &Path,
+    worktree: Option<(String, Option<String>)>,
+    project: &str,
+) -> SessionRepository {
+    let (branch, start_branch) = worktree.map_or((None, None), |(branch, start)| (Some(branch), start));
+    SessionRepository {
+        name,
+        folder: folder.to_string_lossy().into_owned(),
+        branch,
+        start_branch,
+        other_branch: None,
+        head_at_start: crate::agent_sessions::changes::head_now(folder),
+        dirty_at_start: before_session::dirty_now(folder, project),
     }
 }
 
@@ -988,15 +1063,22 @@ async fn resume_saved(app: &AppHandle, sessions: &SessionRegistry, session_id: S
     notices.extend(unarchived);
     notices.extend(restore_removed_worktree(&mut record).await?);
     // As saved now, since the restore can find a newer one.
-    let other_branch = store.load_record(&session_id)?.worktree_other_branch;
+    let saved = store.load_record(&session_id)?;
+    let (other_branch, repositories) = (saved.worktree_other_branch, saved.repositories);
+    let left_branches = repositories.iter().any(|r| r.other_branch.is_some());
     let cut_off = record.held_with.clone();
     if let Err(e) = launch(app, sessions, record, resume, notices).await {
         // A start that failed after saving the record left it unarchived,
         // without the event that says so. It did not run, so it goes back.
         // The other branch goes back too, so the next resume still says
         // when the worktree is not on it.
-        if (was_archived || other_branch.is_some()) && !sessions.is_running(&session_id) {
-            let undone = change_saved_record(&session_id, move |record| after_failed_resume(record, was_archived, other_branch)).await;
+        if (was_archived || other_branch.is_some() || left_branches) && !sessions.is_running(&session_id) {
+            let undone = change_saved_record(&session_id, move |record| {
+                let record = after_failed_resume(record, was_archived, other_branch);
+                repositories.iter().fold(record, |record, before| {
+                    record.with_repository(&before.name, |r| r.other_branch = before.other_branch.clone())
+                })
+            }).await;
             if let Err(save) = undone {
                 eprintln!("[automatic] could not put agent session {} back after a failed resume: {}", session_id, save);
             }
@@ -1050,8 +1132,8 @@ async fn continue_after_hold(app: &AppHandle, sessions: &SessionRegistry, sessio
 
 /// Make `record`'s worktree again if Automatic made it for the session and
 /// it has since been removed, so the session can resume where it ran.
-/// Returns the event that tells the user, or `None` when nothing was
-/// missing. Re-trusts the new worktree when it adds no settings to the
+/// Returns the events that tell the user, none when nothing was missing. A
+/// session set has each of its worktrees restored this way. Re-trusts the new worktree when it adds no settings to the
 /// trusted project folder, as for a newly made worktree. When the branch
 /// had to be made again, `record` takes the branch it started from now,
 /// so the session merges back where its new branch began. The worktree comes
@@ -1066,16 +1148,20 @@ async fn continue_after_hold(app: &AppHandle, sessions: &SessionRegistry, sessio
 /// on, the event warns about that: an earlier resume made it and then failed.
 /// When the folder is there but is no worktree any more, the error says to
 /// move or delete it.
-async fn restore_removed_worktree(record: &mut SessionRecord) -> Result<Option<SessionEvent>, String> {
+async fn restore_removed_worktree(record: &mut SessionRecord) -> Result<Vec<SessionEvent>, String> {
     let mut changed = record.clone();
-    let (changed, event) = tauri::async_runtime::spawn_blocking(move || {
-        let event = restore_removed_worktree_now(&mut changed)?;
-        Ok::<_, String>((changed, event))
+    let (changed, events) = tauri::async_runtime::spawn_blocking(move || {
+        let events = if changed.runs_in_set() {
+            super::session_sets::restore_set(&mut changed)?
+        } else {
+            restore_removed_worktree_now(&mut changed)?.into_iter().collect()
+        };
+        Ok::<_, String>((changed, events))
     })
     .await
     .map_err(|e| format!("could not restore the worktree: {}", e))??;
     *record = changed;
-    Ok(event)
+    Ok(events)
 }
 
 /// [`restore_removed_worktree`] on this thread. Blocks.
@@ -1131,7 +1217,7 @@ fn restore_removed_worktree_now(record: &mut SessionRecord) -> Result<Option<Ses
 
 /// Why a session whose worktree was made again, as `event` says, does not
 /// start yet, with the event's own warnings.
-fn review_needed(event: &SessionEvent) -> String {
+pub(super) fn review_needed(event: &SessionEvent) -> String {
     let SessionEvent::WorktreeRestored { branch, warnings, .. } = event else {
         return "Review this session's folder before it starts.".to_string();
     };
@@ -1150,7 +1236,7 @@ fn review_needed(event: &SessionEvent) -> String {
 /// another branch than the one it was removed on, which `record` still
 /// holds. Clears that branch from `record` once it was said or is checked
 /// out.
-fn other_branch_notice(record: &mut SessionRecord, folder: &Path) -> Result<Option<SessionEvent>, String> {
+pub(super) fn other_branch_notice(record: &mut SessionRecord, folder: &Path) -> Result<Option<SessionEvent>, String> {
     let Some(other) = record.worktree_other_branch.clone() else { return Ok(None) };
     let on = crate::sync::checked_out_branch(folder)?;
     record.worktree_other_branch = None;
@@ -1179,11 +1265,29 @@ fn remember_other_branch(store: &TranscriptStore, record: &SessionRecord, other:
     store.update_record(&record.id, |saved| Some(SessionRecord { worktree_other_branch: other, ..saved })).map(|_| ())
 }
 
+/// Make `change` to the saved record of session `id` when it alters it. A
+/// session that failed to start may have no saved record to change.
+pub(super) fn change_record_if_saved(
+    store: &TranscriptStore,
+    id: &str,
+    change: impl FnOnce(SessionRecord) -> SessionRecord,
+) -> Result<(), String> {
+    if store.find_record(id)?.is_none() {
+        return Ok(());
+    }
+    store
+        .update_record(id, |saved| {
+            let next = change(saved.clone());
+            (next != saved).then_some(next)
+        })
+        .map(|_| ())
+}
+
 /// Bring `record` in step with the worktree `restored` made again, and
 /// return the event that tells the user. A branch made again started from
 /// where restore chose, so the record's start branch becomes that one. The
 /// other branch the worktree was removed on has served its purpose.
-fn take_restored_worktree(record: &mut SessionRecord, restored: crate::sync::RestoredWorktree) -> SessionEvent {
+pub(super) fn take_restored_worktree(record: &mut SessionRecord, restored: crate::sync::RestoredWorktree) -> SessionEvent {
     if restored.branch_recreated {
         record.worktree_start_branch = restored.start_branch;
     }
@@ -1197,7 +1301,7 @@ fn take_restored_worktree(record: &mut SessionRecord, restored: crate::sync::Res
 
 /// Whether the session worktree `folder` is gone: nothing, not even a broken
 /// link, is there, or only the file Finder makes in a folder it shows.
-fn worktree_gone(folder: &Path) -> bool {
+pub(super) fn worktree_gone(folder: &Path) -> bool {
     std::fs::symlink_metadata(folder).is_err() || crate::sync::holds_only_ds_store(folder)
 }
 
@@ -1371,6 +1475,7 @@ struct MoveTarget {
     worktrees_at_start: Vec<String>,
     head_at_start: Option<String>,
     dirty_at_start: Option<FileFingerprints>,
+    repositories: Vec<SessionRepository>,
 }
 
 /// Read [`MoveTarget`] for `project`. Blocks.
@@ -1382,6 +1487,7 @@ fn read_move_target(project: &str) -> Result<MoveTarget, String> {
         worktrees_at_start: next_step::worktrees_now(&folder),
         head_at_start: crate::agent_sessions::changes::head_now(&folder),
         dirty_at_start: before_session::dirty_now(&folder, project),
+        repositories: repositories_in(&folder, project),
         project_name,
         folder: folder.to_string_lossy().into_owned(),
     })
@@ -1404,6 +1510,7 @@ fn moved_record(old: &SessionRecord, project: &str, target: &MoveTarget) -> Sess
         worktrees_at_start: Some(target.worktrees_at_start.clone()),
         head_at_start: target.head_at_start.clone(),
         dirty_at_start: target.dirty_at_start.clone(),
+        repositories: target.repositories.clone(),
         work_state: None,
         ..old.clone()
     }
@@ -1468,7 +1575,7 @@ pub async fn resume_live_sessions(app: AppHandle) {
         let result = match record.agent_session_id.clone() {
             // Resume makes a removed worktree again. At startup it is left
             // alone, since it was most likely removed on purpose.
-            Some(_) if record.worktree_branch.is_some() && worktree_gone(Path::new(&record.folder)) => Err(format!(
+            Some(_) if (record.worktree_branch.is_some() || record.runs_in_set()) && worktree_gone(Path::new(&record.folder)) => Err(format!(
                 "its worktree {} was removed. Resume the session to make the worktree again",
                 record.folder
             )),
@@ -1567,6 +1674,11 @@ async fn launch_with(
     }
     let store = TranscriptStore::default_location()?;
     let trust = TrustStore::default_location()?;
+    // Held until the agent runs, so no repository joins the session between
+    // the check and the start.
+    let _adding = if record.runs_in_set() { Some(super::session_sets::CHANGING.lock().await) } else { None };
+    let (checked, checked_trust) = (record.clone(), trust.clone());
+    blocking(move || super::session_sets::check_set_trusted(&checked, &checked_trust)).await?;
     // Dropped with the sink when the session ends, or here when the launch
     // fails, which takes the token and its private file away.
     let tools = super::session_requests::session_tool_access(app, &record).await.map(Arc::new);
@@ -1763,6 +1875,8 @@ struct LaunchReads {
     merge_branch: Option<String>,
     /// The fingerprints, now, of the files in `dirty_at_start`.
     dirty_now: Option<FileFingerprints>,
+    /// The session's repositories, for one that works on several.
+    repositories: Vec<RepositoryFacts>,
     /// The user's "archive removes the worktree" setting.
     archive_setting_on: bool,
     /// The Git plugin is on.
@@ -1800,6 +1914,7 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
             .ok()
             .flatten()
     });
+    let repositories = record.repositories.iter().map(|r| repository_facts(record, r, project.as_ref())).collect();
     let project_name = project.map(|project| project.name);
     let dirty_now = record
         .dirty_at_start
@@ -1814,7 +1929,36 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
     let scripts_plugin = crate::core::is_app_plugin_enabled(crate::plugins::scripts::PLUGIN_ID)
         .map_err(|e| log("the Scripts plugin setting", e))
         .unwrap_or(false);
-    LaunchReads { project_name, main_checkout, merge_branch, dirty_now, archive_setting_on, git_plugin, scripts_plugin }
+    LaunchReads { project_name, main_checkout, merge_branch, repositories, dirty_now, archive_setting_on, git_plugin, scripts_plugin }
+}
+
+/// What the agent is told about `repository`, one of several `record`'s
+/// session works on. A part that cannot be read is logged and left out.
+/// Blocks.
+fn repository_facts(record: &SessionRecord, repository: &SessionRepository, project: Option<&crate::core::Project>) -> RepositoryFacts {
+    let folder = Path::new(&repository.folder);
+    let log = |e: &String| eprintln!("[automatic] could not read {} for agent session {}: {}", repository.name, record.id, e);
+    let in_worktree = repository.branch.is_some();
+    let hints = MergeHints {
+        setting: project.and_then(|p| p.merge_branch.as_deref()),
+        recorded_start: repository.start_branch.as_deref(),
+    };
+    let at_start = repository.dirty_at_start.as_ref().filter(|files| !files.is_empty());
+    RepositoryFacts {
+        name: repository.name.clone(),
+        branch: repository.branch.clone(),
+        main_checkout: in_worktree
+            .then(|| crate::sync::main_checkout_of(folder).inspect_err(log).ok())
+            .flatten()
+            .map(|path| path.to_string_lossy().into_owned()),
+        merge_branch: in_worktree.then(|| session_merge_branch(folder, hints).inspect_err(log).ok().flatten()).flatten(),
+        uncommitted_at_start: at_start
+            .and_then(|files| dirty_files_now(folder, files).inspect_err(log).ok().map(|now| before_session::unchanged_since_start(files, &now)))
+            .into_iter()
+            .flatten()
+            .map(|path| format!("{}/{}", repository.name, path))
+            .collect(),
+    }
 }
 
 /// The facts for `record`, given what was read for it. Files uncommitted
@@ -1826,19 +1970,22 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         main_checkout: reads.main_checkout.map(|path| path.to_string_lossy().into_owned()),
         merge_branch: reads.merge_branch,
     });
-    let uncommitted_at_start = match (&record.dirty_at_start, &reads.dirty_now) {
+    let mut uncommitted_at_start: Vec<String> = match (&record.dirty_at_start, &reads.dirty_now) {
         (Some(at_start), Some(now)) => before_session::unchanged_since_start(at_start, now).into_iter().collect(),
         _ => Vec::new(),
     };
+    uncommitted_at_start.extend(reads.repositories.iter().flat_map(|r| r.uncommitted_at_start.clone()));
     SessionFacts {
         project_name: reads.project_name.filter(|name| !name.trim().is_empty()),
         folder: Some(record.folder.clone()),
         worktree,
+        repositories: reads.repositories,
         uncommitted_at_start,
         handover: record.handover_pending,
         moved_from: record.moved_from.clone(),
         work_type: record.work_type.as_ref().map(|chosen| chosen.instructions.clone()),
-        archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some(),
+        archive_removes_worktree: removable_worktree_branch(record, reads.archive_setting_on).is_some()
+            || (record.runs_in_set() && reads.archive_setting_on),
         git_plugin: reads.git_plugin,
         scripts_plugin: reads.scripts_plugin,
         // Known only once the launch has the tools; see `launch_spec_for`.
@@ -2014,7 +2161,7 @@ fn notify_attention(app: &AppHandle, session_id: &str, attention: Attention) -> 
         attention,
         record.agent,
         &project_label(&record),
-        record.worktree_branch.as_deref(),
+        record.worktree_branch.as_deref().or_else(|| super::session_sets::set_branch(&record)),
     );
     // Each alert gets its own id, so a new one does not replace an earlier one still on screen.
     let alert_id = format!("{}-{}", session_id, uuid::Uuid::new_v4());
@@ -2148,8 +2295,8 @@ pub(crate) async fn stop_before_change(sessions: &SessionRegistry, session_id: &
 ///
 /// Archiving also removes the worktree Automatic made for the session when
 /// the user's setting allows it and nothing in it can be lost (see
-/// [`archive_cleanup`]). Returns what happened to the worktree, or
-/// `None` when archiving left it alone. A worktree that could not be removed
+/// [`archive_cleanup`]). Returns what happened to each worktree, none when
+/// archiving left them alone. A worktree that could not be removed
 /// never fails the archive.
 #[tauri::command]
 pub async fn agent_session_set_archived(
@@ -2157,7 +2304,7 @@ pub async fn agent_session_set_archived(
     session_id: String,
     archived: bool,
     from: ArchiveFrom,
-) -> Result<Option<ArchiveCleanup>, String> {
+) -> Result<Vec<ArchiveCleanup>, String> {
     archive_and_clean(&app, &session_id, archived, from.source()).await
 }
 
@@ -2169,19 +2316,25 @@ pub(super) async fn archive_and_clean(
     session_id: &str,
     archived: bool,
     by: ArchiveSource,
-) -> Result<Option<ArchiveCleanup>, String> {
+) -> Result<Vec<ArchiveCleanup>, String> {
     let sessions = app.state::<SessionRegistry>();
     set_archived(app, &sessions, session_id, archived, by).await?;
     app.state::<Hub>().refresh_work(session_id);
     let live = sessions.inner().clone();
     let id = session_id.to_string();
-    let cleanup = tauri::async_runtime::spawn_blocking(move || archive_cleanup(&live, &id, archived))
-        .await
-        .map_err(|e| format!("could not remove the worktree: {}", e))?;
-    if let Some(cleanup) = &cleanup {
+    let cleanups = tauri::async_runtime::spawn_blocking(move || match archived {
+        true => archive_cleanup(&live, &id, true)
+            .into_iter()
+            .chain(super::session_sets::archive_set_cleanup(&live, &id))
+            .collect::<Vec<_>>(),
+        false => Vec::new(),
+    })
+    .await
+    .map_err(|e| format!("could not remove the worktree: {}", e))?;
+    for cleanup in &cleanups {
         record_in_session(app, session_id, cleanup.event()).await;
     }
-    Ok(cleanup)
+    Ok(cleanups)
 }
 
 /// Where in the window the user archived or unarchived a session.
@@ -2206,12 +2359,15 @@ impl ArchiveFrom {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveCleanup {
+    /// The repository, for a session that works on several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) repository: Option<String>,
     /// The worktree folder.
-    folder: String,
+    pub(super) folder: String,
     /// The session's branch.
-    branch_name: String,
+    pub(super) branch_name: String,
     #[serde(flatten)]
-    removal: crate::sync::SessionWorktreeRemoval,
+    pub(super) removal: crate::sync::SessionWorktreeRemoval,
 }
 
 impl ArchiveCleanup {
@@ -2227,7 +2383,7 @@ impl ArchiveCleanup {
     /// The chat's record of this cleanup, so the chat keeps what happened
     /// to the worktree and branch after the notice that said so is gone.
     pub(crate) fn event(&self) -> SessionEvent {
-        SessionEvent::WorktreeCleanedUp {
+        let event = SessionEvent::WorktreeCleanedUp {
             branch_name: self.branch_name.clone(),
             worktree: self.removal.worktree,
             branch: self.removal.branch,
@@ -2235,7 +2391,8 @@ impl ArchiveCleanup {
             kept_files: self.removal.kept_files.clone(),
             kept_file_count: self.removal.kept_file_count,
             other_branch: self.removal.other_branch.clone(),
-        }
+        };
+        event.in_repository(self.repository.as_deref())
     }
 }
 
@@ -2281,7 +2438,7 @@ fn folder_in_use(record: &SessionRecord, others: &[SessionRecord], is_running: i
 
 /// [`folder_in_use`] with the saved records read again. A record list that
 /// cannot be read counts as in use, so nothing is removed on a guess.
-fn folder_in_use_now(record: &SessionRecord, sessions: &SessionRegistry) -> bool {
+pub(super) fn folder_in_use_now(record: &SessionRecord, sessions: &SessionRegistry) -> bool {
     match TranscriptStore::default_location().and_then(|store| store.list_records()) {
         Ok(others) => folder_in_use(record, &others, |id| sessions.is_running(id)),
         Err(e) => {
@@ -2333,7 +2490,7 @@ fn cleanup_archived(
     let setting = crate::core::read_settings().map(|s| s.agent_sessions_archive_removes_worktree);
     let setting_on = *setting.as_ref().unwrap_or(&true);
     let branch = branch_of(&record, setting_on)?.to_string();
-    let cleanup = |removal| ArchiveCleanup { folder: record.folder.clone(), branch_name: branch.clone(), removal };
+    let cleanup = |removal| ArchiveCleanup { repository: None, folder: record.folder.clone(), branch_name: branch.clone(), removal };
     if let Err(e) = setting {
         let problem = format!("Could not read your settings: {}", e);
         return Some(cleanup(crate::sync::SessionWorktreeRemoval::failed(problem)));
@@ -2361,14 +2518,26 @@ pub(crate) fn remove_worktree_of(
     at_start: Option<&crate::sync::UntrackedFiles>,
     sessions: &SessionRegistry,
 ) -> Result<crate::sync::SessionWorktreeRemoval, String> {
+    let store = TranscriptStore::default_location()?;
+    let remember = |other: Option<&str>| remember_other_branch(&store, record, other);
+    remove_checkout_of(record, branch, at_start, &|| folder_in_use_now(record, sessions), &remember)
+}
+
+/// [`remove_worktree_of`], for a caller that decides whether the folder is
+/// in use and how the branch it is removed on is saved.
+pub(super) fn remove_checkout_of(
+    record: &SessionRecord,
+    branch: &str,
+    at_start: Option<&crate::sync::UntrackedFiles>,
+    in_use: &dyn Fn() -> bool,
+    remember: crate::sync::Remember,
+) -> Result<crate::sync::SessionWorktreeRemoval, String> {
     let raw = crate::core::read_project(&record.project)?;
     let parsed: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", record.project, e))?;
     let folder = PathBuf::from(&record.folder);
-    let in_use = || folder_in_use_now(record, sessions);
-    let store = TranscriptStore::default_location()?;
-    let remember = |other: Option<&str>| remember_other_branch(&store, record, other);
-    let mut removal = crate::sync::undo_session_worktree(&parsed, &folder, branch, record.worktree_start_branch.as_deref(), at_start, &in_use, &remember);
+    let mut removal =
+        crate::sync::undo_session_worktree(&parsed, &folder, branch, record.worktree_start_branch.as_deref(), at_start, in_use, remember);
     let folder_gone = matches!(
         removal.worktree,
         crate::sync::WorktreeRemoval::Removed
@@ -2473,7 +2642,7 @@ pub(crate) async fn record_saved_event(app: &AppHandle, session_id: &str, event:
 
 /// Append `event` to stopped session `session_id`'s saved transcript, after
 /// its last saved event. Returns the event's sequence number.
-async fn append_saved_event(session_id: &str, event: SessionEvent) -> Result<u64, String> {
+pub(super) async fn append_saved_event(session_id: &str, event: SessionEvent) -> Result<u64, String> {
     let store = TranscriptStore::default_location()?;
     let id = session_id.to_string();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2491,7 +2660,7 @@ async fn append_saved_event(session_id: &str, event: SessionEvent) -> Result<u64
 /// Change a saved session's record off the async thread, under the record
 /// lock. Only for a session that is not running: a running one writes its
 /// own copy of the record, so its change goes through it.
-async fn change_saved_record(
+pub(super) async fn change_saved_record(
     session_id: &str,
     change: impl FnOnce(SessionRecord) -> SessionRecord + Send + 'static,
 ) -> Result<(), String> {
@@ -2518,7 +2687,7 @@ async fn update_saved_record(
 }
 
 /// Load a saved session's record off the async thread.
-async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
+pub(super) async fn load_saved_record(session_id: &str) -> Result<SessionRecord, String> {
     let store = TranscriptStore::default_location()?;
     let session_id = session_id.to_string();
     tauri::async_runtime::spawn_blocking(move || store.load_record(&session_id))
@@ -3014,15 +3183,17 @@ pub async fn agent_session_offer_project_doc(
 }
 
 /// The git state of the worktree Automatic made for a session, looked up by
-/// the session's saved record. `None` when git is not installed or the
+/// the session's saved record. `repository` names one of a session that works
+/// on several, here and in the other reads below. `None` when git is not installed or the
 /// folder is not a repository.
 #[tauri::command]
 pub async fn agent_session_worktree_git_activity(
     session_id: String,
+    repository: Option<String>,
 ) -> Result<Option<crate::core::git_activity::GitActivity>, String> {
     let store = TranscriptStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let record = store.load_record(&session_id)?;
+        let record = store.load_record(&session_id)?.checkout_view(repository.as_deref())?;
         crate::agent_sessions::rail::session_worktree_git(&record)
     })
     .await
@@ -3036,10 +3207,11 @@ pub async fn agent_session_worktree_git_activity(
 #[tauri::command]
 pub async fn agent_session_changes(
     session_id: String,
+    repository: Option<String>,
 ) -> Result<crate::agent_sessions::changes::SessionChanges, String> {
     let store = TranscriptStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let record = store.load_record(&session_id)?;
+        let record = store.load_record(&session_id)?.checkout_view(repository.as_deref())?;
         crate::agent_sessions::changes::session_changes(&record)
     })
     .await
@@ -3138,11 +3310,12 @@ pub async fn agent_session_open_file(
 #[tauri::command]
 pub async fn agent_session_file_diff(
     session_id: String,
+    repository: Option<String>,
     path: String,
 ) -> Result<crate::agent_sessions::changes::FileDiff, String> {
     let store = TranscriptStore::default_location()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let record = store.load_record(&session_id)?;
+        let record = store.load_record(&session_id)?.checkout_view(repository.as_deref())?;
         crate::agent_sessions::changes::session_file_diff(&record, &path)
     })
     .await
@@ -4043,6 +4216,7 @@ esac
             worktrees_at_start: vec!["/work/shop-wt".into()],
             head_at_start: Some("abc123".into()),
             dirty_at_start: None,
+            repositories: Vec::new(),
         }
     }
 
@@ -4178,6 +4352,7 @@ esac
             main_checkout: Some(PathBuf::from("/work/proj")),
             merge_branch: Some("main".into()),
             dirty_now: None,
+            repositories: Vec::new(),
             archive_setting_on: true,
             git_plugin: true,
             scripts_plugin: true,
@@ -4207,6 +4382,7 @@ esac
                 handover: true,
                 moved_from: None,
                 work_type: None,
+                repositories: Vec::new(),
                 archive_removes_worktree: true,
                 git_plugin: true,
                 scripts_plugin: true,
@@ -4241,6 +4417,7 @@ esac
             project: "proj".into(),
             folder: folder.path().to_path_buf(),
             worktree: None,
+            repositories: Vec::new(),
             title: None,
             external_ref: None,
             work_type: Some(chosen.clone()),
@@ -4344,6 +4521,7 @@ esac
     #[test]
     fn the_archive_cleanup_reaches_the_gui_as_one_flat_object() {
         let cleanup = ArchiveCleanup {
+            repository: None,
             folder: "/w/session-x".into(),
             branch_name: "session/x".into(),
             removal: crate::sync::SessionWorktreeRemoval {
@@ -4919,7 +5097,7 @@ esac
             crate::sync::BranchRemoval::Deleted,
         );
         removal.add_problem("trust".into());
-        let cleanup = ArchiveCleanup { folder: "/w".into(), branch_name: "session/x".into(), removal };
+        let cleanup = ArchiveCleanup { repository: None, folder: "/w".into(), branch_name: "session/x".into(), removal };
         assert_eq!(cleanup.worktree_problem(), Some(WorktreeProblem { kept: false, problem: "trust".into() }));
     }
 

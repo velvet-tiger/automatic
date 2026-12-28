@@ -6,7 +6,11 @@ import {
   respondPermission,
   answerQuestion,
   answerSessionRequest,
+  repositoryNames,
   resumeSession,
+  sessionSetTrust,
+  trustSessionSet,
+  untrustedFolders,
   DEFAULT_CHOICE,
   listModels,
   saveEffort,
@@ -24,6 +28,7 @@ import {
   type FolderTrust,
   type SessionFeed,
   type SessionSummary,
+  type SetFolderTrust,
 } from "../../lib/agentSessions";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
@@ -32,12 +37,17 @@ import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import DismissButton from "./agent-sessions/DismissButton";
 import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession from "./agent-sessions/NewSession";
-import { TrustReview } from "./agent-sessions/TrustReview";
+import { SetTrustReview, TrustReview } from "./agent-sessions/TrustReview";
 import OrchestratorView from "./agent-sessions/OrchestratorView";
 import SessionPanel from "./agent-sessions/SessionPanel";
 import { sendFromComposer } from "./agent-sessions/composerSend";
 import { useOptionalTerminal } from "../../components/terminal/TerminalContext";
 import type { EngineLinks } from "./agent-sessions/EngineMessageCard";
+
+/** What the user must trust before a session resumes: its worktree, or the folders of a session over several repositories. */
+type ResumeReview =
+  | { kind: "folder"; sessionId: string; trust: FolderTrust }
+  | { kind: "set"; sessionId: string; folders: SetFolderTrust[] };
 
 /**
  * Agent sessions: chat with the user's own Claude Code or Codex CLI in a
@@ -126,14 +136,18 @@ export default function AgentSessions({
   const terminal = useOptionalTerminal();
 
   // The worktree a resume needs the user to review before its session starts.
-  const [review, setReview] = useState<{ sessionId: string; trust: FolderTrust } | null>(null);
+  const [review, setReview] = useState<ResumeReview | null>(null);
   const [trusting, setTrusting] = useState(false);
 
   /** The trust to review when `session` runs in a worktree that is not trusted, else null. */
-  const reviewFor = async (session: SessionSummary) => {
+  const reviewFor = async (session: SessionSummary): Promise<ResumeReview | null> => {
+    if (session.repositories?.some((r) => r.branch)) {
+      const folders = untrustedFolders(await sessionSetTrust(session.project, session.folder, repositoryNames(session), session.agent));
+      return folders.length === 0 ? null : { kind: "set", sessionId: session.id, folders };
+    }
     if (!session.worktreeBranch) return null;
     const trust = await worktreeTrust(session.project, session.folder, session.agent);
-    return trust.trusted ? null : { sessionId: session.id, trust };
+    return trust.trusted ? null : { kind: "folder", sessionId: session.id, trust };
   };
 
   /** Show the trust review of `session`'s worktree after a start that failed, when it needs one. */
@@ -159,10 +173,11 @@ export default function AgentSessions({
     }
   };
 
-  const trustAndResume = async (session: SessionSummary, trust: FolderTrust) => {
+  const trustAndResume = async (session: SessionSummary, shown: ResumeReview) => {
     setTrusting(true);
     try {
-      await trustWorktree(session.project, session.folder, trust);
+      if (shown.kind === "set") await trustSessionSet(session.project, session.folder, shown.folders);
+      else await trustWorktree(session.project, session.folder, shown.trust);
       await resume(session);
     } catch (e: unknown) {
       setSessionError(String(e));
@@ -194,12 +209,21 @@ export default function AgentSessions({
       aboveComposer={
         review?.sessionId === openSession.id && !openSession.running ? (
           <div className="mb-2">
-            <TrustReview
-              trust={review.trust}
-              busy={trusting}
-              onTrust={() => void trustAndResume(openSession, review.trust)}
-              onCancel={() => setReview(null)}
-            />
+            {review.kind === "set" ? (
+              <SetTrustReview
+                folders={review.folders}
+                busy={trusting}
+                onTrust={() => void trustAndResume(openSession, review)}
+                onCancel={() => setReview(null)}
+              />
+            ) : (
+              <TrustReview
+                trust={review.trust}
+                busy={trusting}
+                onTrust={() => void trustAndResume(openSession, review)}
+                onCancel={() => setReview(null)}
+              />
+            )}
           </div>
         ) : (
           aboveComposer

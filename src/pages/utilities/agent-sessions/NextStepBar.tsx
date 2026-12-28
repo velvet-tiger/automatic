@@ -7,6 +7,7 @@ import {
   nextStepSummary,
   offersKind,
   parseNextStep,
+  repositoryStepText,
   shortFolder,
   type NextStep,
   type NextStepAction,
@@ -16,6 +17,7 @@ import {
   type NextStepSend,
   type NextStepSummary,
   type NextStepTone,
+  type RepositoryStep,
 } from "./nextStep";
 import { fixRequest, placeText } from "./mergeQueue";
 import type { SessionMergeQueue } from "./useMergeQueue";
@@ -297,12 +299,28 @@ function SummaryDetail({ summary, folder }: { summary: NextStepSummary; folder: 
   );
 }
 
+/** Where the work stands in each repository, for a session that works on several. */
+function RepositoryLines({ steps }: { steps: readonly RepositoryStep[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <ul aria-label="Repositories" className="mt-1.5 space-y-0.5 pl-[21px] text-[11px]">
+      {steps.map((step) => (
+        <li key={step.name} title={step.folder} className="flex flex-wrap items-center gap-x-2">
+          <span className="font-mono text-text-base">{step.name}</span>
+          <span>{repositoryStepText(step)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * The Next Step bar, under the agent's last reply when a turn ends. One
  * card: what git says about the work, with the commit, branch and worktree
  * as chips, then a small button for each likely next step. Every button is
  * optional and nothing runs on its own. Its left edge is green when the
  * work is done. A quiet state has no close button.
+ * A session that works on several repositories has a line for each.
  * The file count opens the Changes panel: pinned in the sidebar when the
  * session has a rail, else the sidebar, which then shows Changes itself.
  * `mergeQueue` is the session's place in the project's merge queue, and
@@ -380,6 +398,7 @@ export default function NextStepBar({
           </button>
         )}
       </div>
+      <RepositoryLines steps={step.repositories ?? []} />
       <MergeQueueRow queue={mergeQueue} onFix={onFixQueue} />
       {actions.actions.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-[21px]">

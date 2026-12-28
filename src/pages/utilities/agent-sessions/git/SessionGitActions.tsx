@@ -3,6 +3,7 @@ import { PushPanel, usePushFlow } from "../../../workspace/projects/git/NetworkA
 import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
 import { pushingText, pushLabel } from "../../../workspace/projects/git/writeLogic";
 import { Act, Actions } from "../rail/ui";
+import { RepositoriesGitActions } from "./RepositoriesGitActions";
 import type { SessionGit, SessionGitOrigin } from "./SessionGit";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel, SessionTrustNotice } from "./SessionGitPanels";
 import { askCommitBlock, onMainBlock, railGitBlocks, sessionPush, type GitTask } from "./sessionGitLogic";
@@ -20,6 +21,9 @@ import { askCommitBlock, onMainBlock, railGitBlocks, sessionPush, type GitTask }
  * git action runs. Must sit inside a `PushFlowProvider`, which holds this
  * place's push steps.
  *
+ * A session that works on several repositories has these for all of them,
+ * with a Push for each. See `RepositoriesGitActions`.
+ *
  * @param git the session's git actions
  * @param origin where results show; each place passes its own
  * @param primary the button drawn in the brand colour
@@ -35,7 +39,13 @@ export function SessionGitActions({
   origin: SessionGitOrigin;
   primary?: GitTask;
   extra?: ReactNode;
-}) {
+}) {  if (git.repositories.length > 0) return <RepositoriesGitActions git={git} origin={origin} primary={primary} extra={extra} />;
+  return <CheckoutGitActions git={git} origin={origin} primary={primary} extra={extra} />;
+}
+
+/** The actions for a session with one checkout. */
+function CheckoutGitActions({ git, origin, primary, extra }: { git: SessionGit; origin: SessionGitOrigin; primary: GitTask; extra?: ReactNode }) {
+
   const write = useGitWrite();
   const flow = usePushFlow();
   const [open, setOpen] = useState<"commit" | "merge" | null>(null);

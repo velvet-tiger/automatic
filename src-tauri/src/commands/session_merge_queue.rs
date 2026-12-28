@@ -11,12 +11,13 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::agent_sessions::{announce_sessions_changed, archive_and_clean, blocking, record_in_session, send_automatic_text};
-use super::git::{project_checkout, run_write_unless_busy, with_undo};
+use super::git::{project_checkout, run_write_unless_busy, session_set, with_undo};
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{ArchiveSource, PromptOrigin, SessionEvent, SessionGitAction, SubagentStatus};
 use crate::agent_sessions::queued_merge::{branch_to_queue, check_queued, merge_checked, Checked, MergeWait, QueueStep, QueuedBranch};
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session_git::failed_event;
+use crate::agent_sessions::set_merge::{merge_set, set_work, RepositoryWork};
 use crate::agent_sessions::session_merge_queue::{
     conflict_message, run_queue, QueueItem, QueueRunners, QueueSnapshot, QueueWork, SessionMergeQueue, Standing, UnsentConflict,
     RETRY_AFTER,
@@ -180,15 +181,26 @@ fn refuse_project(project: &Project) -> Result<(), String> {
     Ok(())
 }
 
+/// The work a session puts in the queue: its branch, and for a session that
+/// works on several repositories, each one's.
+type Work = (QueuedBranch, Vec<RepositoryWork>);
+
 /// Read what session `session` of `project` would queue now, with the
 /// project's canonical identifier.
-fn read_work(project: &str, session: &str) -> Result<(String, QueuedBranch), String> {
-    let found = project_checkout(project, Some(session))?;
+fn read_work(project: &str, session: &str) -> Result<(String, Work), String> {
+    if let Some(set) = session_set(project, session)? {
+        refuse_project(&set.project)?;
+        refuse_to_queue(&set.record)?;
+        let repositories = set_work(&set.record, &set.project, &set.dir)?;
+        let first = repositories.first().ok_or("There is nothing to merge.")?.work.clone();
+        return Ok((crate::core::canonical_project_ident(project)?, (first, repositories)));
+    }
+    let found = project_checkout(project, Some(session), None)?;
     refuse_project(&found.project)?;
     let record = found.record.as_ref().ok_or("The session was not found.")?;
     refuse_to_queue(record)?;
     let work = branch_to_queue(&found.checkout, found.merge_hints())?;
-    Ok((crate::core::canonical_project_ident(project)?, work))
+    Ok((crate::core::canonical_project_ident(project)?, (work, Vec::new())))
 }
 
 /// Add `session` to `project`'s merge queue, at the commit its branch is at
@@ -205,9 +217,9 @@ pub async fn session_merge_queue_add(
 ) -> Result<(), String> {
     let queue = queues.queue()?;
     let (ident, changed) = blocking(move || {
-        let (ident, work) = read_work(&project, &session)?;
+        let (ident, (work, repositories)) = read_work(&project, &session)?;
         let added_at = chrono::Utc::now().to_rfc3339();
-        let item = QueueItem { session_id: session, work, added_at, waiting: None, agent_can_fix: false, archive_after };
+        let item = QueueItem { session_id: session, work, added_at, waiting: None, agent_can_fix: false, archive_after, repositories };
         let changed = queue.add(&ident, item)?;
         Ok((ident, changed))
     })
@@ -318,7 +330,7 @@ async fn deliver_conflict(sessions: &SessionRegistry, conflict: &UnsentConflict)
     if !takes_conflict(&record, sessions.agent_activity(id)) {
         return Ok(());
     }
-    let text = conflict_message(&conflict.work, &conflict.files);
+    let text = conflict_message(conflict);
     match send_automatic_text(sessions, id, &text, PromptOrigin::MergeQueue).await {
         Ok(_) => Ok(()),
         Err(e) => after_failed_send(find_saved_record(id).await?.as_ref(), e),
@@ -366,7 +378,7 @@ fn step_of(tried: Result<Option<QueueStep>, String>) -> QueueStep {
 /// Check `queued` of session `session` of `project`, with everything read
 /// afresh. Blocks.
 fn check_item(project: &str, session: &str, queued: &QueuedBranch) -> Result<Checked, String> {
-    let found = project_checkout(project, Some(session))?;
+    let found = project_checkout(project, Some(session), None)?;
     refuse_project(&found.project)?;
     Ok(check_queued(&TrustStore::default_location()?, &found.checkout, found.merge_hints(), queued))
 }
@@ -375,6 +387,9 @@ fn check_item(project: &str, session: &str, queued: &QueuedBranch) -> Result<Che
 /// beside the user's own git actions. Only the merge, with its last checks,
 /// takes a turn as the project's one git write.
 async fn merge_item(project: &str, item: &QueueItem, claim: impl FnOnce() -> bool + Send + 'static) -> QueueStep {
+    if !item.repositories.is_empty() {
+        return merge_set_item(project, item, claim).await;
+    }
     let read = {
         let (project, session, queued) = (project.to_string(), item.session_id.clone(), item.work.clone());
         move || check_item(&project, &session, &queued)
@@ -398,6 +413,29 @@ async fn merge_item(project: &str, item: &QueueItem, claim: impl FnOnce() -> boo
     })
     .await;
     step_of(tried)
+}
+
+/// [`merge_item`] for a session that works on several repositories. The
+/// checks run with the merges, as the project's one git write, because all
+/// of them must hold together.
+async fn merge_set_item(project: &str, item: &QueueItem, claim: impl FnOnce() -> bool + Send + 'static) -> QueueStep {
+    let (key, session, work) = (project.to_string(), item.session_id.clone(), item.repositories.clone());
+    let tried = run_write_unless_busy(project, move |cancel| {
+        let set = session_set(&key, &session)?.ok_or("This session no longer works on several repositories.")?;
+        refuse_project(&set.project)?;
+        let store = TrustStore::default_location()?;
+        merge_set(&store, &set.record, &set.project, &set.dir, &work, cancel, with_undo, claim)
+    })
+    .await;
+    step_of(tried.map(|tried| {
+        tried.map(|merged| match merged {
+            None => QueueStep::Withdrawn,
+            Some(mut merge) => match merge.wait.take() {
+                Some((name, wait)) => QueueStep::Wait(MergeWait::InRepository(name, Box::new(wait))),
+                None => QueueStep::Set(merge),
+            },
+        })
+    }))
 }
 
 /// [`QueueWork`] for one project's queue in the running app.
@@ -539,6 +577,7 @@ mod tests {
             waiting: None,
             agent_can_fix: false,
             archive_after: false,
+            repositories: Vec::new(),
         }
     }
 
@@ -609,7 +648,7 @@ mod tests {
         let record = SessionRecord::new(&id, AgentKind::Claude, &project, &folder, &choice, PermissionMode::default(), "t");
         let record = SessionRecord { worktree_branch: Some(work.branch.clone()), ..record };
         TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
-        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None, agent_can_fix: false, archive_after: false };
+        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None, agent_can_fix: false, archive_after: false, repositories: Vec::new() };
         let before = repo.main_state();
 
         crate::core::set_project_archived(&project, true).unwrap();
@@ -653,7 +692,7 @@ mod tests {
         assert!(refusal(&step).contains("changed since you trusted it"), "{step:?}");
         repo.trust_in(&TrustStore::default_location().unwrap());
 
-        assert_eq!(read_work(&project, &id).unwrap(), (project.clone(), work));
+        assert_eq!(read_work(&project, &id).unwrap(), (project.clone(), (work, Vec::new())));
         let step = merge_item(&project, &queued, || true).await;
         assert!(matches!(step, QueueStep::Settled(SessionEvent::GitActed { .. })), "{step:?}");
         let step = merge_item(&project, &queued, || true).await;
@@ -666,7 +705,7 @@ mod tests {
     #[tokio::test]
     async fn a_conflict_reaches_an_idle_agent_and_never_ends_a_pause() {
         let store = TranscriptStore::default_location().unwrap();
-        let conflict = |id: &str| UnsentConflict { session_id: id.into(), work: item("a").work, files: vec!["a.txt".into()] };
+        let conflict = |id: &str| UnsentConflict { session_id: id.into(), work: item("a").work, files: vec!["a.txt".into()], repositories: Vec::new() };
         // Whether the record says paused, and whether the session itself is.
         for (recorded, live) in [(false, false), (true, true), (false, true)] {
             let id = uuid::Uuid::new_v4().to_string();
@@ -706,5 +745,51 @@ mod tests {
         assert_eq!(after_failed_send(Some(&SessionRecord { paused: true, ..record() }), "stuck".into()), Ok(()));
         assert_eq!(after_failed_send(Some(&SessionRecord { on_hold: true, ..record() }), "stuck".into()), Ok(()));
         assert_eq!(after_failed_send(None, "stuck".into()), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_session_over_several_repositories_merges_from_the_queue() {
+        use crate::agent_sessions::set_merge::{RepositoryMergeState, SetMerge};
+        use crate::sync::session_sets::tests::{commit, SetProject};
+        let f = SetProject::in_shared_home("queue-set");
+        let set = f.create(&["crm", "web"], "session/one").unwrap();
+        let store = TrustStore::default_location().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let choice = Default::default();
+        let mut record = SessionRecord::new(&id, AgentKind::Claude, &f.name, &set.folder, &choice, PermissionMode::default(), "t");
+        for made in &set.repositories {
+            let folder = std::path::Path::new(&made.folder);
+            std::fs::write(folder.join("new.txt"), "new").unwrap();
+            commit(folder, "work");
+            let main = f.root.join(&made.name);
+            let print = crate::core::git_ops::GitRepo::open(&main).unwrap().unwrap().trust_scan().unwrap().fingerprint;
+            store.trust_git(&main, Some(&crate::agent_sessions::trust::settings_fingerprint(&main)), &print).unwrap();
+            let entry = serde_json::json!({ "name": made.name, "folder": made.folder, "branch": "session/one", "startBranch": "main" });
+            record.repositories.push(serde_json::from_value(entry).unwrap());
+        }
+        TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
+
+        let (_, (work, repositories)) = read_work(&f.name, &id).unwrap();
+        assert_eq!(repositories.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["crm", "web"]);
+        let queued = QueueItem { session_id: id, work, repositories, ..item("one") };
+
+        // A repository that waits holds up both, and names itself.
+        std::fs::write(f.root.join("web/a.txt"), "not committed").unwrap();
+        let step = merge_item(&f.name, &queued, || panic!("the merge must not start")).await;
+        let QueueStep::Wait(wait) = &step else { panic!("{step:?}") };
+        assert!(wait.to_string().starts_with("web: ") && wait.agent_can_fix(), "{wait}");
+        std::fs::write(f.root.join("web/a.txt"), "one\n").unwrap();
+
+        // One that cannot merge ends the try, with nothing merged.
+        std::fs::write(f.root.join("web/new.txt"), "the user's own").unwrap();
+        let step = merge_item(&f.name, &queued, || panic!("the merge must not start")).await;
+        assert!(matches!(&step, QueueStep::Set(SetMerge { all_merged: false, .. })), "{step:?}");
+        assert!(!f.root.join("crm/new.txt").exists());
+        std::fs::remove_file(f.root.join("web/new.txt")).unwrap();
+
+        assert_eq!(merge_item(&f.name, &queued, || false).await, QueueStep::Withdrawn);
+        let QueueStep::Set(merge) = merge_item(&f.name, &queued, || true).await else { panic!("not merged") };
+        assert!(merge.all_merged && merge.repositories.iter().all(|r| r.state == RepositoryMergeState::Merged), "{merge:?}");
+        assert!(f.root.join("crm/new.txt").exists() && f.root.join("web/new.txt").exists());
     }
 }

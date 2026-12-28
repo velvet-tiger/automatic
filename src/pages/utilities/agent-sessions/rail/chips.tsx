@@ -203,7 +203,7 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
     }
     case "git": {
       const repo = rail.git.status === "loaded" ? rail.git.activity.repo : null;
-      const branch = repo?.branch ?? rail.worktree?.branch ?? "Git";
+      const branch = repo?.branch ?? rail.worktree?.branch ?? (rail.repositories.length > 0 ? `${rail.repositories.length} repositories` : "Git");
       return (
         <>
           <GitBranch size={12} aria-hidden="true" />

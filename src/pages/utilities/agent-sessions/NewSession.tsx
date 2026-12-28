@@ -6,6 +6,7 @@ import {
   canStartWith,
   checkAttachments,
   checkOutWorktree,
+  createSessionSet,
   cliDefaultChoice,
   enabledAgentFor,
   finishWorktree,
@@ -33,9 +34,12 @@ import {
   resolveStart,
   reviewFingerprint,
   settingsDefaultChoice,
+  sessionSetTrust,
   startSession,
   trustFolder,
+  trustSessionSet,
   trustWorktree,
+  untrustedFolders,
   worktreeRepositories,
   worktreeTrust,
   type AgentId,
@@ -47,7 +51,9 @@ import {
   type ModelOption,
   type PermissionMode,
   type SessionRepositories,
+  type SessionSet,
   type SessionWorktree,
+  type SetFolderTrust,
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { useSessionDefaultsSettled, useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
@@ -64,7 +70,8 @@ import { FooterSelect } from "../../../components/FooterSelect";
 import { startingWorkType, useWorkTypes } from "../../../lib/workTypes";
 import ModeSelect from "./ModeSelect";
 import SkillsModal from "./SkillsModal";
-import { TrustReview } from "./TrustReview";
+import { SetTrustReview, TrustReview } from "./TrustReview";
+import { RepositoryPicker } from "../../workspace/projects/git/RepositoryPicker";
 import { useFileDrop } from "./useFileDrop";
 import { useDictation } from "../../../lib/dictation";
 import type { SessionDraft } from "./AgentSessionsProvider";
@@ -144,8 +151,9 @@ const NO_SESSIONS: readonly SessionSummary[] = [];
  * here. It is kept if the start fails, so sending again reuses it rather
  * than making another. A worktree whose agent settings differ from the
  * trusted project folder asks for trust like a new folder. When the project
- * folder is not a git repository but holds some, the user picks which one
- * the worktree is made from.
+ * folder is not a git repository but holds some, the user picks one or
+ * more of them. The session then runs in a folder of its own, with a
+ * worktree of each, and one trust review covers them all.
  *
  * Each project keeps its own unsent message, so leaving this screen or
  * switching project does not lose it. Picking a project with no unsent
@@ -254,8 +262,14 @@ export default function NewSession({
   const [repositories, setRepositories] = useState<Record<string, SessionRepositories>>({});
   /** Why the repositories of a project could not be read, by project key. */
   const [repositoriesError, setRepositoriesError] = useState<Record<string, string>>({});
-  /** The repository picked for a worktree, when the project folder is not one. */
-  const [repository, setRepository] = useState("");
+  /** The repositories picked for a session's worktrees, when the project folder is not one. */
+  const [pickedRepositories, setPickedRepositories] = useState<string[]>([]);
+  /** The folder of worktrees made for this chat, once made. */
+  const [workSet, setWorkSet] = useState<SessionSet | null>(null);
+  /** The branch name a new choice of repositories replaced, to tell the user. */
+  const [replacedBranch, setReplacedBranch] = useState<string | null>(null);
+  /** The folders of `workSet` the user must trust first, or null. */
+  const [setFolders, setSetFolders] = useState<SetFolderTrust[] | null>(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
   /** False once the user leaves the form, which unmounts it. A start can outlive it. */
   const shown = useRef(true);
@@ -275,9 +289,7 @@ export default function NewSession({
   useEffect(() => {
     if (draft === null) return;
     setProject(draft.project);
-    setWorktree(null);
-    setCheckedOut(null);
-    setProgress(null);
+    forgetWorktree();
     // The text goes to the draft's project, whichever project is shown now.
     // Empty text picks the project and leaves its unsent message as it is.
     if (draft.text !== "") updateDraft(draft.project, (current) => ({ ...current, text: draft.text }));
@@ -473,16 +485,13 @@ export default function NewSession({
   /** The repositories to pick from, when the project folder is not one. Null otherwise or until read. */
   const repositoryChoices =
     projectRepositories && !projectRepositories.projectIsRepository ? projectRepositories.repositories : null;
-  const chosenRepository =
-    repositoryChoices === null
-      ? null
-      : repositoryChoices.includes(repository)
-        ? repository
-        : (repositoryChoices[0] ?? null);
+  const stillThere = repositoryChoices?.filter((name) => pickedRepositories.includes(name)) ?? [];
+  const chosenRepositories = stillThere.length > 0 ? stillThere : (repositoryChoices?.slice(0, 1) ?? []);
   const worktreeReady =
-    projectRepositories !== undefined && (projectRepositories.projectIsRepository || chosenRepository !== null);
+    projectRepositories !== undefined && (projectRepositories.projectIsRepository || chosenRepositories.length > 0);
+  const reviewing = review !== null || setFolders !== null;
   const canSend =
-    review === null &&
+    !reviewing &&
     chosenProject !== "" &&
     setup !== undefined &&
     setup.enabled &&
@@ -504,6 +513,7 @@ export default function NewSession({
     if (next === "worktree" && branch === "") setBranch(defaultWorktreeBranch());
   };
   const chooseProject = (next: string) => {
+    setReplacedBranch(null);
     const target = drafts[next] ?? savedDraft(next);
     if (next !== chosenProject && isEmpty(target) && !isEmpty(unsent)) {
       // The message was started in the wrong project, so it moves along.
@@ -514,17 +524,25 @@ export default function NewSession({
     forgetWorktree();
   };
   const chooseBranch = (next: string) => {
+    setReplacedBranch(null);
     setBranch(next);
     forgetWorktree();
   };
-  const chooseRepository = (next: string) => {
-    setRepository(next);
+  const chooseRepositories = (next: string[]) => {
+    setPickedRepositories(next);
+    // The folder already made holds this branch in the earlier choice.
+    if (workSet) {
+      setReplacedBranch(branch);
+      setBranch(defaultWorktreeBranch());
+    }
     forgetWorktree();
   };
   /** Drop the kept worktree, and the steps that made it. */
   const forgetWorktree = () => {
     setWorktree(null);
     setCheckedOut(null);
+    setWorkSet(null);
+    setSetFolders(null);
     setProgress(null);
   };
 
@@ -569,16 +587,19 @@ export default function NewSession({
     update(requestCancel);
   };
 
-  /** Start the session, in `wt` when given, then send `message`. */
-  const startAndSend = async (wt: SessionWorktree | null, message: string) => {
+  /** Start the session, in `wt` or `set` when given, then send `message`. */
+  const startAndSend = async (wt: SessionWorktree | null, message: string, set: SessionSet | null = null) => {
     const files = attachments.map((a) => a.path);
     const id = await step("start", () =>
-      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan, {}, workType.id),
+      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan, {}, workType.id, set),
     );
     update((p, now) => finishStep(p, "start", now));
     const problems: string[] = [];
     if (wt && wt.warnings.length > 0) {
       problems.push(`The worktree was created, but: ${wt.warnings.join(" ")}`);
+    }
+    if (set && set.warnings.length > 0) {
+      problems.push(`The session's folder was created, but: ${set.warnings.join(" ")}`);
     }
     update((p, now) => beginStep(p, "send", now));
     try {
@@ -612,7 +633,7 @@ export default function NewSession({
     if (made) {
       update((p) => skipStep(p, "checkout", "reused"));
     } else {
-      const out = await step("checkout", () => checkOutWorktree(chosenProject, branch, chosenRepository));
+      const out = await step("checkout", () => checkOutWorktree(chosenProject, branch, null));
       setCheckedOut(out);
       update((p, now) => finishStep(p, "checkout", now, null, out.warnings));
       made = out;
@@ -632,6 +653,30 @@ export default function NewSession({
     return { wt, fresh: true };
   };
 
+  /** The steps for a session over the chosen repositories: make its folder, or reuse the one kept, and read its trust. */
+  const prepareSet = async (names: string[]): Promise<{ set: SessionSet; untrusted: SetFolderTrust[] }> => {
+    let set = workSet;
+    if (set) {
+      const { folder, branch: madeBranch } = set;
+      update((p) => ({ ...skipStep(skipStep(p, "checkout", "reused"), "config", "reused"), worktree: { folder, branch: madeBranch } }));
+    } else {
+      const made = await step("checkout", () => createSessionSet(chosenProject, branch, names, agent));
+      setWorkSet(made);
+      update((p, now) => ({
+        ...skipStep(finishStep(p, "checkout", now, countOf(made.repositories.length, "repository", "repositories"), made.warnings), "config", "included"),
+        worktree: { folder: made.folder, branch: made.branch },
+      }));
+      set = made;
+    }
+    stopIfCancelled();
+    const { folder, repositories: inSet, trust } = set;
+    // A folder kept from an earlier try is checked again.
+    const now = await step("trust", async () =>
+      workSet ? sessionSetTrust(chosenProject, folder, inSet.map((r) => r.name), agent) : trust,
+    );
+    return { set, untrusted: untrustedFolders(now) };
+  };
+
   /** Send `message`, the text typed so far unless given, showing each start-up step. */
   const send = (message: string = text.trim()) => {
     cancelled.current = false;
@@ -646,6 +691,22 @@ export default function NewSession({
         update((p, now) => finishStep(p, "files", now, countOf(files.length, "file", "files")));
       }
       stopIfCancelled();
+      if (inWorktree && repositoryChoices !== null) {
+        const { set, untrusted } = await prepareSet(chosenRepositories);
+        if (untrusted.length === 0) {
+          update((p, now) => finishStep(p, "trust", now, "trusted"));
+        } else if (cancelled.current) {
+          update((p, now) => finishStep(p, "trust", now, "not trusted"));
+        }
+        stopIfCancelled();
+        if (untrusted.length > 0) {
+          update((p, now) => waitOnStep(p, "trust", now));
+          setSetFolders(untrusted);
+          return;
+        }
+        await startAndSend(null, message, set);
+        return;
+      }
       let wt: SessionWorktree | null = null;
       let trust: FolderTrust;
       if (inWorktree) {
@@ -720,9 +781,29 @@ export default function NewSession({
       await startAndSend(inWorktree ? worktree : null, text.trim());
     });
 
+  /** Trust the folders shown, then start in `set`. After a refusal, show them as they are now. */
+  const trustSetAndStart = (set: SessionSet, folders: SetFolderTrust[]) =>
+    run(async () => {
+      try {
+        if (folders.length > 0) await trustSessionSet(chosenProject, set.folder, folders);
+      } catch (e: unknown) {
+        try {
+          setSetFolders(untrustedFolders(await sessionSetTrust(chosenProject, set.folder, set.repositories.map((r) => r.name), agent)));
+        } catch (read: unknown) {
+          // The trust error is shown either way. The review stays as it was.
+          console.warn("[agent-sessions] could not read the folders' settings again", read);
+        }
+        throw e;
+      }
+      setSetFolders(null);
+      update((p, now) => finishStep(resumeStart(p), "trust", now, "trusted"));
+      await startAndSend(null, text.trim(), set);
+    });
+
   /** The user closed the trust review: the start stops, as if cancelled. */
   const cancelReview = () => {
     setReview(null);
+    setSetFolders(null);
     update(cancelRemaining);
   };
 
@@ -732,7 +813,7 @@ export default function NewSession({
     setChecking(false);
   };
 
-  const locked = review !== null || busy;
+  const locked = reviewing || busy;
   const dictation = useDictation({ value: text, onChange: setText, enabled: !locked });
   // Files belong to a project's draft. Until the projects load there is none,
   // and files attached then would be lost once one is chosen.
@@ -756,7 +837,7 @@ export default function NewSession({
   };
   const projectName = projects.find((p) => p.key === chosenProject)?.name ?? chosenProject;
   /** The worktree kept for this chat, with or without its config. */
-  const kept = worktree ?? checkedOut;
+  const kept = worktree ?? checkedOut ?? workSet;
 
   return (
     <div ref={dropZone} className="relative flex-1 flex flex-col min-w-0 min-h-0">
@@ -869,14 +950,13 @@ export default function NewSession({
                   disabled={locked}
                   className="shrink-0"
                 />
-                {inWorktree && repositoryChoices !== null && chosenRepository !== null && (
-                  <FooterSelect
-                    label="Repository"
-                    icon={<Folder size={13} className="shrink-0" />}
-                    value={chosenRepository}
-                    options={repositoryChoices.map((r) => ({ value: r, label: r }))}
-                    onChange={chooseRepository}
+                {inWorktree && repositoryChoices !== null && chosenRepositories.length > 0 && (
+                  <RepositoryPicker
+                    available={repositoryChoices}
+                    chosen={chosenRepositories}
+                    onChange={chooseRepositories}
                     disabled={locked}
+                    className="shrink-0"
                   />
                 )}
                 {inWorktree && (
@@ -927,6 +1007,20 @@ export default function NewSession({
               trust={review}
               busy={busy}
               onTrust={() => void trustAndStart(review)}
+              onCancel={cancelReview}
+            />
+          )}
+
+          {inWorktree && replacedBranch !== null && (
+            <p role="status" className="text-[12px] text-text-muted">
+              The branch name changed. {replacedBranch} is already used by the worktrees made for your earlier choice of repositories.
+            </p>
+          )}
+          {setFolders && workSet && (
+            <SetTrustReview
+              folders={setFolders}
+              busy={busy}
+              onTrust={() => void trustSetAndStart(workSet, setFolders)}
               onCancel={cancelReview}
             />
           )}

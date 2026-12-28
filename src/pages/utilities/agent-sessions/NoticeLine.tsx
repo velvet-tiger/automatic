@@ -166,6 +166,7 @@ function NoticeCard({ entry, links }: { entry: NoticeEntry; links?: EngineLinks 
       </span>
       {entry.topic === "git" ? (
         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-text-base" aria-hidden>
+          {entry.git.repository !== undefined && <GitChip>{entry.git.repository}</GitChip>}
           <GitBody git={entry.git} />
           {entry.git.hash !== null && <GitChip muted>{entry.git.hash}</GitChip>}
           {entry.git.note !== null && <span className="basis-full text-text-muted">{entry.git.note}</span>}

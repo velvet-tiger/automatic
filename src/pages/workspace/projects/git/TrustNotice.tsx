@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { GitItemList, TrustSettingsList } from "../../../utilities/agent-sessions/TrustReview";
 import type { GitTrustState } from "./gitTypes";
+import { repositoryArgs, useRepository } from "./repository";
 import { errorText } from "./useGitRead";
 import { localRemotesText, trustSummary } from "./writeLogic";
 
@@ -30,6 +31,7 @@ export function TrustNotice({
   /** Spacing around the notice. */
   className?: string;
 }) {
+  const repository = useRepository();
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +43,7 @@ export function TrustNotice({
       await invoke("git_trust_folder", {
         project,
         ...(session === undefined ? {} : { session }),
+        ...repositoryArgs(repository),
         settingsFingerprint: trust.folder.trusted ? null : trust.folder.fingerprint,
         gitFingerprint: trust.git.fingerprint,
       });

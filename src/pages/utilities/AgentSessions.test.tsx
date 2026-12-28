@@ -443,39 +443,6 @@ describe("AgentSessions", () => {
     expect(callsTo("agent_session_trust_worktree")).toHaveLength(0);
   });
 
-  it("makes the worktree from a picked repository when the project folder holds several", async () => {
-    const folder = "/work/app/.automatic/worktrees/web/fix-1";
-    mockInvoke(
-      routes({
-        agent_session_worktree_repositories: { projectIsRepository: false, repositories: ["crm", "web"] },
-        ...worktreeRoutes({
-          folder,
-          branch: "fix/1",
-          warnings: [],
-          trust: { folder, trusted: true, fingerprint: "wt-fp", settings: [], git: null, project: null, projectDiffers: [] },
-        }),
-        agent_session_start: SESSION_ID,
-        agent_session_prompt: null,
-      }),
-    );
-    render(page());
-    await screen.findByRole("button", { name: "Model" });
-    await choose("Where", "New worktree");
-    fireEvent.change(screen.getByRole("textbox", { name: "New branch" }), { target: { value: "fix/1" } });
-    await screen.findByRole("button", { name: "Repository" });
-    expect(shownText("Repository")).toBe("crm");
-    await choose("Repository", "web");
-    await sendWhenReady("Fix the build");
-
-    await waitFor(() => expect(callsTo("agent_session_start")).toHaveLength(1));
-    expect(callsTo("agent_session_check_out_worktree")[0][1]).toEqual({
-      project: "key-app",
-      branch: "fix/1",
-      repository: "web",
-    });
-    expect(callsTo("agent_session_start")[0][1]).toMatchObject({ worktree: { folder, branch: "fix/1" } });
-  });
-
   it("explains that a worktree needs a git repository when the project folder has none", async () => {
     mockInvoke(routes({ agent_session_worktree_repositories: { projectIsRepository: false, repositories: [] } }));
     render(page());
@@ -1051,11 +1018,46 @@ describe("AgentSessions", () => {
     expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
   });
 
+  it("asks to trust only the untrusted repositories of a session when it resumes, then resumes it", async () => {
+    const set = "/work/app/.automatic/worktrees/.sets/session-x";
+    const trusted = new Set(["web"]);
+    mockInvoke(
+      routes({
+        agent_session_list: [
+          summary({
+            folder: set,
+            running: false,
+            repositories: ["crm", "web"].map((name) => ({ name, folder: `${set}/${name}`, branch: "session/x" })),
+          }),
+        ],
+        agent_session_resume: () => (trusted.has("crm") ? null : Promise.reject("Trust the folder first.")),
+        agent_session_set_trust: () => [
+          { repository: null, trust: untrustedFolder(set, "set-fp", { trusted: true }) },
+          ...["crm", "web"].map((repository) => ({ repository, trust: untrustedFolder(`${set}/${repository}`, `${repository}-fp`, { trusted: trusted.has(repository) }) })),
+        ],
+        agent_session_trust_set: () => void trusted.add("crm"),
+      }),
+    );
+    render(page());
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    expect(await screen.findByRole("region", { name: "crm" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "web" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Trust and start" }));
+    await waitFor(() => expect(callsTo("agent_session_resume")).toHaveLength(2));
+    expect(callsTo("agent_session_trust_set")[0][1]).toEqual({
+      project: "key-app",
+      folder: set,
+      accepted: [{ repository: "crm", shown: expect.objectContaining({ fingerprint: "crm-fp" }), shownProject: null }],
+    });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "crm" })).toBeNull());
+  });
+
   it("says what archiving did with the worktree and branch", async () => {
     mockInvoke(
       routes({
         agent_session_list: [summary({ worktreeBranch: "session/x" })],
-        agent_session_set_archived: () => ({
+        agent_session_set_archived: () => [{
           folder: "/work/app/.automatic/worktrees/session-x",
           branchName: "session/x",
           worktree: "removed",
@@ -1063,7 +1065,7 @@ describe("AgentSessions", () => {
           problem: null,
           keptFiles: [],
           keptFileCount: 0,
-        }),
+        }],
       }),
     );
     render(page());
@@ -1079,7 +1081,7 @@ describe("AgentSessions", () => {
     mockInvoke(
       routes({
         agent_session_list: [summary({ worktreeBranch: "session/x" })],
-        agent_session_set_archived: () => ({ worktree: "vanished" }),
+        agent_session_set_archived: () => [{ worktree: "vanished" }],
       }),
     );
     render(page());
@@ -1739,7 +1741,7 @@ describe("AgentSessions attachments", () => {
     mockInvoke(
       routes({
         agent_session_list: [summary({ worktreeBranch: "session/x" })],
-        agent_session_set_archived: () => ({
+        agent_session_set_archived: () => [{
           folder: "/work/app/.automatic/worktrees/session-x",
           branchName: "session/x",
           worktree: "removed",
@@ -1747,7 +1749,7 @@ describe("AgentSessions attachments", () => {
           problem: null,
           keptFiles: [],
           keptFileCount: 0,
-        }),
+        }],
         agent_session_default_choice: { model: null, effort: null },
         orchestrator_list: [orchestrator],
         orchestrator_ledger: { work: [], approvals: [], decisions: [], notes: {} },
@@ -1768,7 +1770,7 @@ describe("AgentSessions attachments", () => {
     mockInvoke(
       routes({
         agent_session_list: [summary({ worktreeBranch: "session/x" })],
-        agent_session_set_archived: () => ({
+        agent_session_set_archived: () => [{
           folder: "/work/app/.automatic/worktrees/session-x",
           branchName: "session/x",
           worktree: "removed",
@@ -1776,7 +1778,7 @@ describe("AgentSessions attachments", () => {
           problem: null,
           keptFiles: [],
           keptFileCount: 0,
-        }),
+        }],
       }),
     );
     render(page());

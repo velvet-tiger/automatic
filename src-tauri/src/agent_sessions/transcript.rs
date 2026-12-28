@@ -34,6 +34,31 @@ pub(crate) const TITLE_CHARS: usize = 80;
 /// take it.
 static RECORD_CHANGES: Mutex<()> = Mutex::new(());
 
+/// One repository of a session that works on several: a project folder that
+/// holds repositories but is not one itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRepository {
+    /// Its folder name in the project folder.
+    pub name: String,
+    /// The folder the session works on it in: a worktree Automatic made, or
+    /// the main checkout for a session in the project folder.
+    pub folder: String,
+    /// The branch of that worktree. `None` for the main checkout. This and
+    /// the fields below are as the `worktree_*` and `*_at_start` fields of
+    /// [`SessionRecord`], for this repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_at_start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirty_at_start: Option<crate::agent_sessions::before_session::FileFingerprints>,
+}
+
 /// What the session list shows and what resume needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +221,15 @@ pub struct SessionRecord {
     /// as `None`.
     #[serde(default)]
     pub complete_override: Option<bool>,
+    /// The repositories the session works on, for a project folder that
+    /// holds several and is not one. Empty for any other session, and in
+    /// records saved before it existed; `worktree_branch` and the fields
+    /// beside it then describe the session's one checkout. When it is not
+    /// empty those fields are `None`, and either every repository has a
+    /// worktree in `folder` or none has. Read git state through
+    /// [`SessionRecord::for_repository`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<SessionRepository>,
 }
 
 /// One saved event.
@@ -585,7 +619,72 @@ impl SessionRecord {
             dirty_at_start: None,
             work_state: None,
             complete_override: None,
+            repositories: Vec::new(),
         }
+    }
+
+    /// This session as if it worked on `repository` alone, in the one
+    /// checkout it has there. Everything that reads or changes the git state
+    /// of a session with one checkout then works for each repository. It has
+    /// the session's id, so it must never be saved.
+    pub fn for_repository(&self, repository: &SessionRepository) -> SessionRecord {
+        SessionRecord {
+            folder: repository.folder.clone(),
+            worktree_branch: repository.branch.clone(),
+            worktree_start_branch: repository.start_branch.clone(),
+            worktree_other_branch: repository.other_branch.clone(),
+            worktrees_at_start: None,
+            head_at_start: repository.head_at_start.clone(),
+            dirty_at_start: repository.dirty_at_start.clone(),
+            repositories: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The session's repository named `name`. Refused for a name the session
+    /// does not work on, so it cannot name a path.
+    pub fn repository(&self, name: &str) -> Result<&SessionRepository, String> {
+        self.repositories
+            .iter()
+            .find(|repository| repository.name == name)
+            .ok_or_else(|| format!("This session does not work in a repository named {}.", crate::sync::shown_path(name)))
+    }
+
+    /// The checkout of this session a command acts on: the one of repository
+    /// `name`, or the session's only one without a name. Refused when a
+    /// session with several repositories is given no name, or the reverse.
+    pub fn checkout_view(&self, name: Option<&str>) -> Result<SessionRecord, String> {
+        match name {
+            Some(name) => Ok(self.for_repository(self.repository(name)?)),
+            None if self.repositories.is_empty() => Ok(self.clone()),
+            None => Err("This session works on several repositories. Choose one of them.".to_string()),
+        }
+    }
+
+    /// Whether the session runs in a folder that holds a worktree of each of
+    /// its repositories ([`crate::sync::create_session_set`]).
+    pub fn runs_in_set(&self) -> bool {
+        self.repositories.iter().any(|repository| repository.branch.is_some())
+    }
+
+    /// The record with `change` made to its repository `name`.
+    pub fn with_repository(mut self, name: &str, change: impl FnOnce(&mut SessionRepository)) -> SessionRecord {
+        if let Some(repository) = self.repositories.iter_mut().find(|repository| repository.name == name) {
+            change(repository);
+        }
+        self
+    }
+
+    /// The record working on `added` too. One it already works on stays as
+    /// it is, so this is safe to repeat.
+    pub fn with_added(&self, added: &[SessionRepository]) -> SessionRecord {
+        let mut next = self.clone();
+        for repository in added {
+            if next.repository(&repository.name).is_err() {
+                next.repositories.push(repository.clone());
+            }
+        }
+        next
     }
 
     /// Whether the session counts as complete. The user's pick wins when
@@ -709,6 +808,10 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             work_state: Some(*state),
             ..record.clone()
         }),
+        SessionEvent::RepositoriesAdded { repositories } => {
+            let next = record.with_added(repositories);
+            (next != *record).then_some(next)
+        }
         SessionEvent::CompleteMarked { complete } if record.complete_override != *complete => Some(SessionRecord {
             complete_override: *complete,
             ..record.clone()
@@ -931,6 +1034,7 @@ mod tests {
             dirty_at_start: None,
             work_state: None,
             complete_override: None,
+            repositories: Vec::new(),
         }
     }
 
@@ -1750,5 +1854,67 @@ mod tests {
         let link = dir.path().join(format!("{}.json", LOOP));
         std::os::unix::fs::symlink(&link, &link).unwrap();
         assert_eq!(store.list_records().unwrap().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec![ID]);
+    }
+
+    fn over_repositories() -> SessionRecord {
+        let repository = |name: &str| SessionRepository {
+            name: name.into(),
+            folder: format!("/p/.automatic/worktrees/.sets/one/{name}"),
+            branch: Some("session/one".into()),
+            start_branch: Some("main".into()),
+            other_branch: None,
+            head_at_start: Some("abc".into()),
+            dirty_at_start: None,
+        };
+        SessionRecord { repositories: vec![repository("crm"), repository("web")], ..record() }
+    }
+
+    #[test]
+    fn a_record_without_repositories_is_saved_as_it_was_before() {
+        let plain = record();
+        let saved = serde_json::to_value(&plain).unwrap();
+        assert!(saved.get("repositories").is_none());
+        assert_eq!(serde_json::from_value::<SessionRecord>(saved).unwrap(), plain);
+        assert!(!plain.runs_in_set());
+        assert_eq!(plain.checkout_view(None).unwrap(), plain);
+        assert!(plain.checkout_view(Some("crm")).is_err());
+    }
+
+    #[test]
+    fn each_repository_of_a_record_is_seen_as_its_one_checkout() {
+        let record = over_repositories();
+        assert_eq!(serde_json::from_value::<SessionRecord>(serde_json::to_value(&record).unwrap()).unwrap(), record);
+        let view = record.checkout_view(Some("web")).unwrap();
+        assert_eq!(view.folder, "/p/.automatic/worktrees/.sets/one/web");
+        assert_eq!(view.worktree_branch.as_deref(), Some("session/one"));
+        assert_eq!(view.worktree_start_branch.as_deref(), Some("main"));
+        assert_eq!(view.head_at_start.as_deref(), Some("abc"));
+        assert!(view.repositories.is_empty());
+        assert!(record.checkout_view(None).unwrap_err().contains("Choose one"));
+        for bad in ["../web", "api", ""] {
+            assert!(record.checkout_view(Some(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn added_repositories_join_the_record_once() {
+        let whole = over_repositories();
+        let first = SessionRecord { repositories: whole.repositories[..1].to_vec(), ..whole.clone() };
+        let event = SessionEvent::RepositoriesAdded { repositories: whole.repositories[1..].to_vec() };
+        let next = updated_record(&first, &event, "t1").expect("changed");
+        assert_eq!(next.repositories, whole.repositories);
+        assert_eq!(updated_record(&next, &event, "t2").map(|r| r.repositories), None);
+        let sent = serde_json::to_value(&event).unwrap();
+        assert_eq!((&sent["type"], &sent["repositories"][0]["name"]), (&"repositoriesAdded".into(), &"web".into()));
+    }
+
+    #[test]
+    fn an_event_about_one_repository_names_it() {
+        let event = SessionEvent::CompleteMarked { complete: Some(true) };
+        assert_eq!(event.clone().in_repository(None), event);
+        let named = serde_json::to_value(event.in_repository(Some("crm"))).unwrap();
+        assert_eq!(named["type"], "inRepository");
+        assert_eq!(named["repository"], "crm");
+        assert_eq!(named["event"]["type"], "completeMarked");
     }
 }

@@ -19,7 +19,7 @@
 //! I/O is in [`detect_current_project`], which reads the environment, the
 //! working directory and the registry.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::*;
 
@@ -262,7 +262,7 @@ fn starts_a_repository(dir: &Path, root: &Path, common: Option<&Path>) -> bool {
             if is_linked_worktree(dir, common) {
                 return false;
             }
-            if !is_nested_session_worktree(root, dir) {
+            if !is_nested_session_worktree(root, dir) && !is_session_set_worktree(root, dir) {
                 return true;
             }
         }
@@ -293,6 +293,29 @@ pub(crate) fn nested_repositories(project_dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The folder names of [`nested_repositories`], sorted. A name that is not
+/// valid text is left out, since no command could name it.
+pub(crate) fn nested_repository_names(project_dir: &Path) -> Vec<String> {
+    nested_repositories(project_dir).iter().filter_map(|dir| dir.file_name()?.to_str().map(str::to_string)).collect()
+}
+
+/// The folder git commands run in for a project at `project_dir`: the
+/// folder itself, or with `repository` the repository of that name directly
+/// inside it. The name is matched against [`nested_repositories`], so it
+/// cannot name a path, a link or a folder that is not a repository.
+pub(crate) fn project_repository(project_dir: &Path, repository: Option<&str>) -> Result<PathBuf, String> {
+    let Some(name) = repository else {
+        return Ok(project_dir.to_path_buf());
+    };
+    if is_main_checkout(project_dir) {
+        return Err(format!("{} is a git repository itself, so no repository inside it can be chosen.", project_dir.display()));
+    }
+    nested_repositories(project_dir)
+        .into_iter()
+        .find(|dir| dir.file_name().and_then(|n| n.to_str()) == Some(name))
+        .ok_or_else(|| format!("{:?} is not a git repository in {}.", name, project_dir.display()))
+}
+
 /// Whether `dir` is a real folder with a real `.git` folder in it.
 fn is_main_checkout(dir: &Path) -> bool {
     let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
@@ -311,17 +334,77 @@ pub(crate) fn is_nested_session_worktree(root: &Path, dir: &Path) -> bool {
     if repo_folder.parent() != Some(root.join(SESSION_WORKTREE_DIR).as_path()) {
         return false;
     }
-    let Some(repo) = repo_folder.file_name() else {
+    repo_folder.file_name().is_some_and(|repo| is_worktree_of_nested(root, repo, dir))
+}
+
+/// The folder below [`SESSION_WORKTREE_DIR`] that holds session sets. It
+/// starts with a dot, and a hidden folder is never a nested repository, so
+/// it cannot take a repository's place.
+pub(crate) const SESSION_SETS: &str = ".sets";
+
+/// Whether `dir` is a worktree in a session set of the project folder
+/// `root`: a linked worktree at
+/// `<root>/.automatic/worktrees/.sets/<set>/<repo>` of the main checkout
+/// `<root>/<repo>`, which git's own record confirms. `root` and `dir` must
+/// be canonical paths.
+pub(crate) fn is_session_set_worktree(root: &Path, dir: &Path) -> bool {
+    let (Some(set), Some(repo)) = (dir.parent(), dir.file_name()) else {
         return false;
     };
+    is_session_set_folder(root, set) && is_worktree_of_nested(root, repo, dir)
+}
+
+/// Whether `set` is where a session set of the project folder `root` goes:
+/// `<root>/.automatic/worktrees/.sets/<name>`. Compares paths only.
+pub(crate) fn is_session_set_folder(root: &Path, set: &Path) -> bool {
+    set.parent() == Some(root.join(SESSION_WORKTREE_DIR).join(SESSION_SETS).as_path())
+}
+
+/// Whether `dir` is a linked worktree of the main checkout `<root>/<repo>`.
+fn is_worktree_of_nested(root: &Path, repo: &std::ffi::OsStr, dir: &Path) -> bool {
     let main = root.join(repo);
-    if !is_main_checkout(&main) {
+    if repo.to_string_lossy().starts_with('.') || !is_main_checkout(&main) {
         return false;
     }
     let Ok(common) = std::fs::canonicalize(main.join(".git")) else {
         return false;
     };
     is_linked_worktree(dir, Some(&common))
+}
+
+/// The main checkout the session worktree at `worktree` was made from, for
+/// the project folder `project_dir`: a repository directly inside it when
+/// the folder is not one itself and `worktree` is at
+/// `.automatic/worktrees/<repo>/<name>` or, in a session set, at
+/// `.automatic/worktrees/.sets/<set>/<repo>`, else `project_dir`.
+///
+/// `worktree` is the folder Automatic recorded. The answer comes from that
+/// path and never from the worktree's `.git` file, which an agent can
+/// rewrite, so it also works once the worktree is gone. It does not prove
+/// the folder is still a worktree of that repository: check that with git
+/// before relying on it.
+pub(crate) fn session_main_checkout(project_dir: &Path, worktree: &Path) -> PathBuf {
+    nested_session_main_checkout(project_dir, worktree).unwrap_or_else(|| project_dir.to_path_buf())
+}
+
+/// The nested repository of [`session_main_checkout`], when there is one.
+fn nested_session_main_checkout(project_dir: &Path, worktree: &Path) -> Option<PathBuf> {
+    if is_main_checkout(project_dir) {
+        return None;
+    }
+    // The record holds a canonical path, and the registry may not.
+    let relative = worktree.strip_prefix(project_dir).ok().map(Path::to_path_buf).or_else(|| {
+        let root = std::fs::canonicalize(project_dir).ok()?;
+        worktree.strip_prefix(root).ok().map(Path::to_path_buf)
+    })?;
+    let mut parts = relative.strip_prefix(SESSION_WORKTREE_DIR).ok()?.components();
+    let repo = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Component::Normal(repo)), Some(Component::Normal(_)), None, None) => repo,
+        (Some(Component::Normal(sets)), Some(Component::Normal(_)), Some(Component::Normal(repo)), None) if sets == SESSION_SETS => repo,
+        _ => return None,
+    };
+    let main = project_dir.join(repo);
+    (!repo.to_string_lossy().starts_with('.') && is_main_checkout(&main)).then_some(main)
 }
 
 /// The folder a `.git` file in `dir` points at.
@@ -920,6 +1003,49 @@ mod tests {
     }
 
     #[test]
+    fn a_project_repository_is_chosen_by_a_listed_name_only() {
+        let (_tmp, root, _worktree) = folder_of_repositories(".automatic/worktrees/crm/wt");
+        std::fs::create_dir_all(root.join("plain")).expect("mkdir");
+        assert_eq!(project_repository(&root, None).unwrap(), root);
+        assert_eq!(project_repository(&root, Some("crm")).unwrap(), root.join("crm"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("crm"), root.join("linked")).expect("symlink");
+        for name in ["", ".", "..", "gone", "plain", "linked", "./crm", "crm/", "plain/../crm", ".automatic/worktrees/crm/wt"] {
+            let err = project_repository(&root, Some(name)).unwrap_err();
+            assert!(err.contains("is not a git repository in"), "{name}: {err}");
+        }
+        std::fs::create_dir_all(root.join(".git")).expect("mkdir");
+        assert!(project_repository(&root, Some("crm")).unwrap_err().contains("is a git repository itself"));
+    }
+
+    #[test]
+    fn a_session_main_checkout_comes_from_the_recorded_path_alone() {
+        let (_tmp, root, worktree) = folder_of_repositories(".automatic/worktrees/crm/wt");
+        assert_eq!(session_main_checkout(&root, &worktree), root.join("crm"));
+        std::fs::remove_dir_all(&worktree).expect("remove");
+        assert_eq!(session_main_checkout(&root, &worktree), root.join("crm"), "it outlives the worktree");
+        // Anything else is answered with the project folder.
+        for other in [
+            ".automatic/worktrees/gone/wt",
+            ".automatic/worktrees/crm",
+            ".automatic/worktrees/crm/wt/src",
+            ".automatic/worktrees/../crm/wt",
+            "crm/wt",
+        ] {
+            assert_eq!(session_main_checkout(&root, &root.join(other)), root, "{other}");
+        }
+        // A linked repository folder is not one of the project's.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("crm"), root.join("linked")).expect("symlink");
+            assert_eq!(session_main_checkout(&root, &root.join(".automatic/worktrees/linked/wt")), root);
+        }
+        // A project that is a repository never means one inside it.
+        std::fs::create_dir_all(root.join(".git")).expect("mkdir");
+        assert_eq!(session_main_checkout(&root, &worktree), root);
+    }
+
+    #[test]
     fn nested_repositories_skips_hidden_folders_links_and_plain_folders() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = std::fs::canonicalize(tmp.path()).expect("canonical");
@@ -1128,5 +1254,33 @@ mod tests {
         let id_only = current(Some(ID_A), None);
         let marked: Vec<bool> = summaries.iter().map(|s| id_only.includes(s)).collect();
         assert_eq!(marked, vec![false, true, true]);
+    }
+
+    #[test]
+    fn a_session_set_path_names_its_repositorys_main_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for repository in ["crm", ".hidden"] {
+            std::fs::create_dir_all(root.join(repository).join(".git/objects")).unwrap();
+            std::fs::create_dir_all(root.join(repository).join(".git/refs")).unwrap();
+            std::fs::write(root.join(repository).join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        let main_of = |path: &str| session_main_checkout(&root, &root.join(path));
+        assert_eq!(main_of(".automatic/worktrees/.sets/one/crm"), root.join("crm"));
+        for other in [
+            ".automatic/worktrees/.sets/one",
+            ".automatic/worktrees/.sets/one/web",
+            ".automatic/worktrees/.sets/one/.hidden",
+            ".automatic/worktrees/.sets/one/crm/src",
+            ".automatic/worktrees/sets/one/crm",
+        ] {
+            assert_eq!(main_of(other), root, "{other}");
+        }
+        assert!(is_session_set_folder(&root, &root.join(".automatic/worktrees/.sets/one")));
+        assert!(!is_session_set_folder(&root, &root.join(".automatic/worktrees/one")));
+        // Nothing there is a worktree that git knows.
+        let planted = root.join(".automatic/worktrees/.sets/one/crm");
+        std::fs::create_dir_all(planted.join(".git")).unwrap();
+        assert!(!is_session_set_worktree(&root, &planted));
     }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { GitActivity } from "../types";
 import { checkErrorText } from "../helpers";
+import { repositoryArgs } from "../git/repository";
 
 export type ProjectGitState =
   | { status: "loading" }
@@ -19,9 +20,9 @@ const IDLE: ProjectGitState = { status: "none" };
  * shown until that read returns.
  */
 const lastKnown = new Map<string, ProjectGitState>();
-/** Projects with a read running. Shared, so a remount cannot start a second. */
+/** Reads running, by {@link cacheKey}. Shared, so a remount cannot start a second. */
 const inFlight = new Set<string>();
-/** Projects asked for again while their read ran. */
+/** Reads asked for again while they ran. */
 const pending = new Set<string>();
 /** Mounted hooks, told when any project's result changes. */
 const listeners = new Set<() => void>();
@@ -33,20 +34,26 @@ export function clearGitActivityCache(): void {
   pending.clear();
 }
 
+/** The cache's key for one repository of a project. */
+function cacheKey(projectKey: string, repository: string | null): string {
+  return repository === null ? projectKey : `${projectKey}\n${repository}`;
+}
+
 /**
- * Read `key`'s history into the cache. One read per project runs at a time.
+ * Read a project's history into the cache. One read per project runs at a time.
  * A request made while one runs is held and made once that read finishes,
  * so a burst of focus events costs at most one more read and a save is never
  * answered with a read that started before it.
  */
-async function loadGitActivity(key: string): Promise<void> {
+async function loadGitActivity(projectKey: string, repository: string | null): Promise<void> {
+  const key = cacheKey(projectKey, repository);
   if (inFlight.has(key)) {
     pending.add(key);
     return;
   }
   inFlight.add(key);
   try {
-    const reply: unknown = await invoke("get_project_git_activity", { project: key });
+    const reply: unknown = await invoke("get_project_git_activity", { project: projectKey, ...repositoryArgs(repository) });
     lastKnown.set(key, gitStateFromReply(reply));
   } catch (err: unknown) {
     console.error("Failed to load git activity:", err);
@@ -55,7 +62,7 @@ async function loadGitActivity(key: string): Promise<void> {
     inFlight.delete(key);
   }
   for (const listener of listeners) listener();
-  if (pending.delete(key)) void loadGitActivity(key);
+  if (pending.delete(key)) void loadGitActivity(projectKey, repository);
 }
 
 function isGitActivity(value: unknown): value is GitActivity {
@@ -102,15 +109,17 @@ export function gitStateFromReply(reply: unknown): ProjectGitState {
  * row does, which a save writes. The window regaining focus also reloads, so
  * the uncommitted count follows work done in another app. Results are cached
  * by project, so a reply for a project that is no longer shown is kept but
- * not displayed.
+ * not displayed. `repository` names one of the repositories inside a folder
+ * that is not one itself.
  */
 export function useProjectGitActivity(
   projectKey: string | null,
   refreshKey: number | undefined,
+  repository: string | null = null,
 ): ProjectGitState {
   const [, setVersion] = useState(0);
-  const currentKey = useRef(projectKey);
-  currentKey.current = projectKey;
+  const current = useRef({ projectKey, repository });
+  current.current = { projectKey, repository };
 
   useEffect(() => {
     const listener = () => setVersion((v) => v + 1);
@@ -121,13 +130,13 @@ export function useProjectGitActivity(
   }, []);
 
   const load = useCallback(() => {
-    const key = currentKey.current;
-    if (key !== null) void loadGitActivity(key);
+    const { projectKey: key, repository: name } = current.current;
+    if (key !== null) void loadGitActivity(key, name);
   }, []);
 
   useEffect(() => {
     load();
-  }, [load, projectKey, refreshKey]);
+  }, [load, projectKey, repository, refreshKey]);
 
   useEffect(() => {
     window.addEventListener("focus", load);
@@ -135,5 +144,5 @@ export function useProjectGitActivity(
   }, [load]);
 
   if (projectKey === null) return IDLE;
-  return lastKnown.get(projectKey) ?? { status: "loading" };
+  return lastKnown.get(cacheKey(projectKey, repository)) ?? { status: "loading" };
 }

@@ -62,10 +62,12 @@ pub fn get_all_activity(limit: usize) -> Result<String, String> {
 /// Recent commits and working-tree state for a project's folder, for the
 /// Summary. `None` when the folder is not in a git repository. The folder
 /// comes from the project registry, never from the caller, so this cannot be
-/// pointed at an arbitrary path.
+/// pointed at an arbitrary path. `repository` names one of the repositories
+/// inside a folder that is not one itself, as `git_repositories` lists them.
 #[tauri::command]
 pub async fn get_project_git_activity(
     project: String,
+    repository: Option<String>,
 ) -> Result<Option<crate::core::git_activity::GitActivity>, String> {
     tokio::task::spawn_blocking(move || {
         let ident = crate::core::canonical_project_ident(&project)?;
@@ -73,6 +75,7 @@ pub async fn get_project_git_activity(
         let project: crate::core::Project =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project data: {}", e))?;
         let dir = crate::core::git_activity::project_git_dir(&project)?;
+        let dir = crate::core::project_repository(&dir, repository.as_deref())?;
         crate::core::git_activity::read_git_activity(&dir, &project)
     })
     .await

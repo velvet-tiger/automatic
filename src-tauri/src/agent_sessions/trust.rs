@@ -1189,6 +1189,19 @@ impl TrustStore {
         Ok(true)
     }
 
+    /// Remove `folder`'s git trust and keep it trusted for sessions. For a
+    /// review that showed git could not be checked: the user no longer
+    /// trusts what git ran there before. Safe to repeat.
+    pub fn forget_git(&self, folder: &Path) -> Result<(), String> {
+        let key = canonical(folder)?;
+        let _changing = lock_changes();
+        let mut next = self.load()?;
+        match next.git.remove(key.to_string_lossy().as_ref()) {
+            Some(_) => self.save(&next),
+            None => Ok(()),
+        }
+    }
+
     /// Remove the trust entry for `folder`, if there is one. `folder` need
     /// not exist yet: a path that cannot be resolved is matched as given,
     /// so pass a path built from a canonical parent.

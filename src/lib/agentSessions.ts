@@ -38,6 +38,8 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "completeMarked",
   // Archiving or unarchiving moves a session in or out of Archived.
   "archiveChanged",
+  // The repositories a session works on come from its record.
+  "repositoriesAdded",
   // These change what a running session is doing, which the list groups by.
   "turnStarted",
   "turnEnded",
@@ -917,7 +919,21 @@ export type SessionEvent =
     }
   /** Archiving removed or kept the session's worktree, and deleted or kept
    * its branch. */
-  | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string; keptFiles?: string[]; keptFileCount?: number; otherBranch?: string };
+  | { type: "worktreeCleanedUp"; branchName: string; worktree: WorktreeRemoval; branch: BranchRemoval; problem?: string; keptFiles?: string[]; keptFileCount?: number; otherBranch?: string }
+  /** `event`, about one repository of a session that works on several. */
+  | { type: "inRepository"; repository: string; event: SessionEvent }
+  /** The user added repositories to a session that works on several. */
+  | { type: "repositoriesAdded"; repositories: SessionRepository[] };
+
+/** One repository of a session that works on several. Mirrors `SessionRepository` in `agent_sessions/transcript.rs`. */
+export interface SessionRepository {
+  /** Its folder name in the project folder and in the session's folder. */
+  name: string;
+  /** The folder the session works on it in. */
+  folder: string;
+  /** The branch of the worktree Automatic made of it. Missing for a session in the project folder. */
+  branch?: string | null;
+}
 
 /** What archived or unarchived a session. Mirrors `ArchiveSource` in `agent_sessions/events.rs`. */
 export type ArchiveSource = "chat" | "sessionList" | "finished" | "orchestrator" | "mergeQueue" | "resume";
@@ -981,6 +997,10 @@ export interface SessionSummary {
   /** The branch of the worktree Automatic made for this session, when
    * `folder` is that worktree. Missing or null for a project-folder session. */
   worktreeBranch?: string | null;
+  /** The repositories the session works on, for a project folder that holds
+   * several. Missing for any other session. `worktreeBranch` is then null,
+   * and each repository names its own branch. */
+  repositories?: SessionRepository[];
   /** The work type chosen at the start, with its name as it was then.
    * Missing when the type adds no instructions, and in records saved before work types existed. */
   workType?: { name: string } | null;
@@ -1601,6 +1621,20 @@ export interface ModelChoice {
   effort: string | null;
 }
 
+/**
+ * The branch of the worktree Automatic made for `session`, or of its
+ * worktrees when it works on several repositories. Null for a session in
+ * the project folder. Pure.
+ */
+export function sessionBranch(session: Pick<SessionSummary, "worktreeBranch" | "repositories">): string | null {
+  return session.worktreeBranch ?? session.repositories?.find((r) => r.branch)?.branch ?? null;
+}
+
+/** The names of the repositories `session` works on. Empty for a session with one checkout. Pure. */
+export function repositoryNames(session: Pick<SessionSummary, "repositories">): string[] {
+  return (session.repositories ?? []).map((r) => r.name);
+}
+
 export const DEFAULT_CHOICE: ModelChoice = { model: null, effort: null };
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -1845,6 +1879,69 @@ export interface SessionWorktree {
   trust: FolderTrust;
 }
 
+/** The trust of one folder of a session set. Mirrors `SetFolderTrust` in `commands/session_sets.rs`. */
+export interface SetFolderTrust {
+  /** The repository, or null for the session's own folder around them. */
+  repository: string | null;
+  trust: FolderTrust;
+}
+
+/** A folder with a worktree per repository, made for a session. Mirrors `SessionSet`. */
+export interface SessionSet {
+  /** The folder the agent runs in. */
+  folder: string;
+  /** The new branch, the same in every repository. */
+  branch: string;
+  repositories: { name: string; folder: string; startBranch: string | null }[];
+  /** Steps that did not work. The folder is usable. */
+  warnings: string[];
+  trust: SetFolderTrust[];
+}
+
+/** Make a folder with a worktree of each of `repositories` of `project`, on the new branch `branch`. All are made, or none. */
+export function createSessionSet(project: string, branch: string, repositories: readonly string[], agent: AgentId | null = null): Promise<SessionSet> {
+  return invoke<SessionSet>("agent_session_create_set", { project, branch, repositories, agent });
+}
+
+/** The trust now of the session folder `folder` and its worktrees `repositories`. */
+export function sessionSetTrust(project: string, folder: string, repositories: readonly string[], agent: AgentId | null = null): Promise<SetFolderTrust[]> {
+  return invoke<SetFolderTrust[]>("agent_session_set_trust", { project, folder, repositories, agent });
+}
+
+/** Trust each folder of `reviews` as shown. Trusts none of them when one changed since. */
+export function trustSessionSet(project: string, folder: string, reviews: readonly SetFolderTrust[]): Promise<void> {
+  return invoke<void>("agent_session_trust_set", {
+    project,
+    folder,
+    accepted: reviews.map(acceptedFolder),
+  });
+}
+
+/** The trust now of the project's own folders of `repositories`, before they are added to a session. */
+export function reviewAddedRepositories(sessionId: string, repositories: readonly string[]): Promise<SetFolderTrust[]> {
+  return invoke<SetFolderTrust[]>("agent_session_review_added", { sessionId, repositories });
+}
+
+/**
+ * Add `repositories` to a session that runs in its own folder of worktrees.
+ * `accepted` are the reviews of {@link reviewAddedRepositories} the user
+ * trusted. Refused while one of them is not trusted. Returns the new
+ * worktrees with their own trust.
+ */
+export function addSessionRepositories(sessionId: string, repositories: readonly string[], accepted: readonly SetFolderTrust[]): Promise<SessionSet> {
+  return invoke<SessionSet>("agent_session_add_repositories", { sessionId, repositories, accepted: accepted.map(acceptedFolder) });
+}
+
+/** `review` as accepted by the user, for the backend to check. */
+function acceptedFolder({ repository, trust }: SetFolderTrust) {
+  return { repository, shown: shownFolder(trust), shownProject: trust.project ? shownFolder(trust.project) : null };
+}
+
+/** The folders of `reviews` the user must still trust. Pure. */
+export function untrustedFolders(reviews: readonly SetFolderTrust[]): SetFolderTrust[] {
+  return reviews.filter((r) => !r.trust.trusted);
+}
+
 /** Which repositories a session worktree can be made from. Mirrors `SessionRepositories`. */
 export interface SessionRepositories {
   /** The project folder is a git repository, so worktrees are made from it. */
@@ -1942,6 +2039,7 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
  * `workType` is the id of the work type whose instructions the session gets;
  * null adds none, not even the user's own for General.
+ * `set` starts it in a folder {@link createSessionSet} made, instead of `worktree`.
  * The backend refuses a title or reference that is not one short line.
  */
 export function startSession(
@@ -1953,8 +2051,12 @@ export function startSession(
   plan: string | null = null,
   labels: { title?: string; externalRef?: string } = {},
   workType: string | null = null,
+  set: SessionSet | null = null,
 ): Promise<string> {
   return invoke<string>("agent_session_start", {
+    ...(set === null
+      ? {}
+      : { set: { folder: set.folder, branch: set.branch, repositories: set.repositories.map(({ name, startBranch }) => ({ name, startBranch })) } }),
     project,
     agent,
     plan,
@@ -3032,6 +3134,8 @@ export type BranchRemoval = "deleted" | "already_gone" | "kept_unmerged" | "kept
 
 /** Mirrors `ArchiveCleanup` in `commands/agent_sessions.rs`. */
 export interface ArchiveCleanup {
+  /** The repository, for a session that works on several. Null otherwise. */
+  repository: string | null;
   folder: string;
   branchName: string;
   worktree: WorktreeRemoval;
@@ -3064,16 +3168,23 @@ const WORKTREE_REMOVALS: readonly WorktreeRemoval[] = [
 const BRANCH_REMOVALS: readonly BranchRemoval[] = ["deleted", "already_gone", "kept_unmerged", "kept_with_worktree", "failed"];
 
 /**
- * Parse what `agent_session_set_archived` returns. Null when archiving left
- * the worktree alone. Throws on any other shape, or on a variant this build
- * does not know.
+ * Parse what `agent_session_set_archived` returns: one entry per worktree of
+ * the session, and none when archiving left them alone. Throws on any other
+ * shape, or on a variant this build does not know.
  */
-export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
-  if (raw === null) return null;
+export function parseArchiveCleanups(raw: unknown): ArchiveCleanup[] {
+  if (!Array.isArray(raw)) throw new Error("Archive cleanup is not a list");
+  return raw.map(parseArchiveCleanup);
+}
+
+function parseArchiveCleanup(raw: unknown): ArchiveCleanup {
   if (!isRecord(raw)) throw new Error("Archive cleanup is not an object");
-  const { folder, branchName, worktree, branch, problem, keptFiles, keptFileCount, otherBranch = null } = raw;
+  const { folder, branchName, worktree, branch, problem, keptFiles, keptFileCount, otherBranch = null, repository = null } = raw;
   if (typeof folder !== "string" || typeof branchName !== "string") {
     throw new Error("Archive cleanup has no folder or branch name");
+  }
+  if (repository !== null && typeof repository !== "string") {
+    throw new Error("Archive cleanup has a repository that is not a name");
   }
   const worktreeRemoval = WORKTREE_REMOVALS.find((value) => value === worktree);
   if (worktreeRemoval === undefined) {
@@ -3095,23 +3206,23 @@ export function parseArchiveCleanup(raw: unknown): ArchiveCleanup | null {
   if (otherBranch !== null && typeof otherBranch !== "string") {
     throw new Error("Archive cleanup has another branch that is not a name");
   }
-  return { folder, branchName, worktree: worktreeRemoval, branch: branchRemoval, problem, keptFiles, keptFileCount, otherBranch };
+  return { repository, folder, branchName, worktree: worktreeRemoval, branch: branchRemoval, problem, keptFiles, keptFileCount, otherBranch };
 }
 
 /**
  * Hide a saved session under Archived, or show it again. Its transcript is
  * kept. Archiving also removes the session's worktree when the setting and
- * the worktree allow it. Resolves to what happened to the worktree, or null
- * when archiving left it alone.
+ * the worktree allow it. Resolves to what happened to each worktree, and to
+ * nothing when archiving left them alone.
  */
 export async function setSessionArchived(
   sessionId: string,
   archived: boolean,
   from: ArchiveFrom,
-): Promise<ArchiveCleanup | null> {
+): Promise<ArchiveCleanup[]> {
   const raw = await invoke<unknown>("agent_session_set_archived", { sessionId, archived, from });
   try {
-    return parseArchiveCleanup(raw);
+    return parseArchiveCleanups(raw);
   } catch (e: unknown) {
     // The change is saved by now. Only the report about the worktree is
     // unreadable, so the caller must not say the archive failed.
@@ -3202,13 +3313,22 @@ function asSentence(text: string): string {
  * What to tell the user about what archiving did with the session's worktree
  * and branch, or null when there is nothing worth saying.
  */
-export function archiveCleanupMessage(cleanup: Omit<ArchiveCleanup, "folder"> | null): string | null {
-  if (cleanup === null) return null;
+export function archiveCleanupMessage(cleanup: Omit<ArchiveCleanup, "folder" | "repository">): string | null {
   const problem = cleanup.problem === null ? null : asSentence(cleanup.problem);
   const text = [worktreeSentence(cleanup), branchSentence(cleanup.branchName, cleanup.branch, cleanup.worktree), problem]
     .filter((part): part is string => part !== null)
     .join(" ");
   return text === "" ? null : text;
+}
+
+/** {@link archiveCleanupMessage} for every worktree of a session, one line each, with its repository's name when there are several. */
+export function archiveCleanupsMessage(cleanups: readonly ArchiveCleanup[]): string | null {
+  const lines = cleanups.flatMap((cleanup) => {
+    const text = archiveCleanupMessage(cleanup);
+    if (text === null) return [];
+    return [cleanup.repository === null ? text : `${cleanup.repository}: ${text}`];
+  });
+  return lines.length === 0 ? null : lines.join("\n");
 }
 
 /**
@@ -3318,6 +3438,8 @@ export interface GitNoticeDetail {
   hash: string | null;
   /** What the user should know about the result. Null when there is nothing to add. */
   note: string | null;
+  /** The repository, for a session that works on several. */
+  repository?: string;
 }
 
 /** A line Automatic adds to the chat. `text` is the whole line as plain text. */
@@ -3819,6 +3941,12 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
       };
     case "gitStopped":
       return { ...view, entries: [...view.entries, { kind: "notice", topic: "gitStopped", text: gitStoppedText(event), action: event.action }] };
+    case "inRepository":
+      return aboutRepository(event.repository, view, applyEvent(view, event.event));
+    case "repositoriesAdded": {
+      const names = event.repositories.map((r) => r.name).join(", ");
+      return { ...view, entries: [...view.entries, { kind: "notice", topic: "worktree", text: `Added ${names} to this session.` }] };
+    }
     case "worktreeCleanedUp": {
       const problem = event.problem ?? null;
       const text = archiveCleanupMessage({
@@ -4397,6 +4525,17 @@ export function gitStoppedText(event: Extract<SessionEvent, { type: "gitStopped"
     case "failed":
       return event.error === undefined ? `${subject} failed.` : `${subject} failed: ${asSentence(event.error)}`;
   }
+}
+
+/** `next`, with `repository` named on the notices it has and `before` does not. */
+function aboutRepository(repository: string, before: SessionView, next: SessionView): SessionView {
+  const known = before.entries.length;
+  const entries = next.entries.map((entry, i): TranscriptEntry => {
+    if (i < known || entry.kind !== "notice") return entry;
+    const text = `${repository}: ${entry.text}`;
+    return entry.topic === "git" ? { ...entry, text, git: { ...entry.git, repository } } : { ...entry, text };
+  });
+  return { ...next, entries };
 }
 
 /** The chat line for an archive or unarchive, naming what did it. */

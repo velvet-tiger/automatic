@@ -605,6 +605,15 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// `event`, about one repository of a session that works on several:
+    /// a git action, or what happened to its worktree there.
+    InRepository {
+        repository: String,
+        event: Box<SessionEvent>,
+    },
+    /// The user added repositories to a session that works on several. The
+    /// record takes them from here.
+    RepositoriesAdded { repositories: Vec<super::transcript::SessionRepository> },
     /// Archiving removed the worktree Automatic made for the session, or
     /// kept it, and deleted or kept its branch. Automatic records it so the
     /// chat keeps what happened to the work's folder; the CLI never sees it.
@@ -687,6 +696,14 @@ pub enum GitStopReason {
 }
 
 impl SessionEvent {
+    /// This event, about repository `name` when there is one.
+    pub fn in_repository(self, name: Option<&str>) -> SessionEvent {
+        match name {
+            Some(name) => SessionEvent::InRepository { repository: name.to_string(), event: Box::new(self) },
+            None => self,
+        }
+    }
+
     /// The subagent whose own transcript this event belongs to, or `None`
     /// for an event of the main conversation. Code that reads the main
     /// conversation, such as a handover or an orchestrator's view of a

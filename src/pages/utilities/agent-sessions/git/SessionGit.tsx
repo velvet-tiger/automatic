@@ -13,6 +13,14 @@ import { useOptionalRail } from "../rail/RailContext";
 export interface SessionGit {
   projectKey: string;
   sessionId: string;
+  /**
+   * The repositories the session works on, when it works on several. Empty
+   * for one checkout. With several, `status` and `trust` stay null: each
+   * repository has its own, which its part of a panel reads.
+   */
+  repositories: readonly SessionGitRepository[];
+  /** The session runs in its own folder of worktrees, whose branches can merge. False for a session in the project folder. */
+  inSet: boolean;
   /** The checkout's status. Null while it is read, or when it is not a repository. */
   status: GitStatus | null;
   /** Why the status could not be read. Null when it was. */
@@ -21,6 +29,8 @@ export interface SessionGit {
   trust: GitTrustState | null;
   /** Read the status and trust again. */
   reread: () => void;
+  /** Call after a git action that ran outside the session's own `GitWriteProvider`, so everything reads again. */
+  changed: () => void;
   /** Goes up each time the session's git state should be read again, for reads of its own. */
   version: number;
   /**
@@ -50,6 +60,17 @@ export interface SessionGit {
   askMerge: ((note: string | null) => void) | null;
 }
 
+/** One repository of a session that works on several, from the Next Step bar's last read. */
+export interface SessionGitRepository {
+  name: string;
+  /** Files that were already changed when the session started. Null before the bar has read them. */
+  beforeSession: readonly string[] | null;
+  /** Files with changes of the session's that are not committed. */
+  uncommitted: number;
+}
+
+const ONE_CHECKOUT: readonly SessionGitRepository[] = [];
+
 /**
  * The places a session's git action can start: the Next Step bar, the
  * rail, or one git card in the chat, named by its own id so its result
@@ -78,6 +99,8 @@ export function SessionGitProvider({
   enabled,
   projectKey,
   sessionId,
+  repositories = ONE_CHECKOUT,
+  inSet = false,
   turnActive,
   beforeSession = null,
   mainBranch = null,
@@ -90,6 +113,10 @@ export function SessionGitProvider({
   enabled: boolean;
   projectKey: string;
   sessionId: string;
+  /** See {@link SessionGit.repositories}. */
+  repositories?: readonly SessionGitRepository[];
+  /** See {@link SessionGit.inSet}. */
+  inSet?: boolean;
   /** The agent is working on a turn. The state is read again when it ends. */
   turnActive: boolean;
   /** See {@link SessionGit.beforeSession}. */
@@ -124,18 +151,19 @@ export function SessionGitProvider({
 
   const args = { project: projectKey, session: sessionId };
   const identity = `${projectKey}\n${sessionId}`;
-  const statusRead = useGitRead(enabled ? "git_status" : null, args, parseGitStatus, identity, version);
-  const trustRead = useGitRead(enabled ? "git_trust" : null, args, parseGitTrust, identity, version);
-  const status = enabled ? readValue(statusRead) : null;
-  const trust = enabled ? readValue(trustRead) : null;
-  const statusError = enabled && statusRead.status === "failed" ? statusRead.error : null;
+  const readsOne = enabled && repositories.length === 0;
+  const statusRead = useGitRead(readsOne ? "git_status" : null, args, parseGitStatus, identity, version);
+  const trustRead = useGitRead(readsOne ? "git_trust" : null, args, parseGitTrust, identity, version);
+  const status = readsOne ? readValue(statusRead) : null;
+  const trust = readsOne ? readValue(trustRead) : null;
+  const statusError = readsOne && statusRead.status === "failed" ? statusRead.error : null;
 
   const value = useMemo<SessionGit | null>(
     () =>
       enabled
-        ? { projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null, askCommit, askMerge }
+        ? { projectKey, sessionId, repositories, inSet, changed, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, claim, openGitArea: openGitArea ?? null, askCommit, askMerge }
         : null,
-    [enabled, projectKey, sessionId, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea, askCommit, askMerge],
+    [enabled, projectKey, sessionId, repositories, inSet, changed, status, statusError, trust, reread, version, beforeSession, mainBranch, origin, openGitArea, askCommit, askMerge],
   );
 
   return (

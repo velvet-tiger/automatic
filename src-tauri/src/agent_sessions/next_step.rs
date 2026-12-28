@@ -20,6 +20,7 @@
 //! [`git_guard`]: crate::core::git_guard
 //! [`before_session`]: crate::agent_sessions::before_session
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,30 @@ pub struct NextStep {
     pub session_commits: Option<u64>,
     /// The start of the HEAD commit's hash.
     pub head: Option<String>,
+    /// For a session that works on several repositories: the state of each
+    /// one that has work of the session's, or a worktree of it. The fields
+    /// above then sum them up, and `state` is the most urgent
+    /// ([`combined_state`]). Empty for any other session.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<RepositoryStep>,
+    /// For such a session in the project folder: the files of
+    /// `before_session_files` in each repository it left alone, by the
+    /// repository's name. Those have no entry in `repositories`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_alone: BTreeMap<String, Vec<String>>,
+}
+
+/// The next step of one repository of a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryStep {
+    pub name: String,
+    /// Git could not be read there, so `step` says nothing, not even which
+    /// files are from before the session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    #[serde(flatten)]
+    pub step: NextStep,
 }
 
 impl NextStep {
@@ -104,6 +129,8 @@ impl NextStep {
             ahead_of_main: None,
             session_commits: None,
             head: None,
+            repositories: Vec::new(),
+            left_alone: BTreeMap::new(),
         }
     }
 }
@@ -174,9 +201,15 @@ pub fn sweep_candidates(
 ) -> Vec<&SessionRecord> {
     records
         .iter()
-        .filter(|record| record.worktree_branch.is_some())
+        .filter(|record| record.worktree_branch.is_some() || record.runs_in_set())
         .filter(|record| !record.archived && record.work_state != Some(NextStepState::Finished))
-        .filter(|record| !is_running(&record.id) && !folder_exists(&record.folder))
+        .filter(|record| !is_running(&record.id))
+        // The folder of a set can outlive its worktrees, for a file beside
+        // them.
+        .filter(|record| match record.runs_in_set() {
+            true => record.repositories.iter().all(|repository| !folder_exists(&repository.folder)),
+            false => !folder_exists(&record.folder),
+        })
         .collect()
 }
 
@@ -238,6 +271,80 @@ pub fn session_next_step(record: &SessionRecord) -> Result<NextStep, String> {
     next_step_for(record, &project)
 }
 
+/// The next step of a session that works on several repositories: each
+/// repository's own, and one state for all of them.
+fn repositories_next_step(record: &SessionRecord, project: &Project) -> Result<NextStep, String> {
+    let in_set = record.runs_in_set();
+    let mut steps = Vec::new();
+    let mut left_alone = BTreeMap::new();
+    let mut unread = None;
+    for repository in &record.repositories {
+        let view = record.for_repository(repository);
+        let gone = !in_set && !Path::new(&view.folder).is_dir();
+        let folder = Path::new(&view.folder);
+        let read = if gone { Ok(NextStep::none(folder, false)) } else { next_step_for(&view, project) };
+        let step = match read {
+            Ok(step) => step,
+            Err(e) => {
+                // Its state is unknown, which also keeps the session from
+                // counting as finished. The other repositories still show.
+                eprintln!("[automatic] could not read the next step in {}: {}", folder.display(), e);
+                unread = Some(format!("{}: {}", repository.name, e));
+                steps.push(RepositoryStep { name: repository.name.clone(), unread: true, step: NextStep::none(folder, in_set) });
+                continue;
+            }
+        };
+        // In the project folder, a repository the session left alone is
+        // the user's own business, whatever branch it is on.
+        if in_set || step.uncommitted_files > 0 || step.session_commits.is_some_and(|commits| commits > 0) {
+            steps.push(RepositoryStep { name: repository.name.clone(), unread: false, step });
+        } else if step.branch.is_some() || step.head.is_some() {
+            // Without either, git read nothing there, so its files from
+            // before the session are not known to be none.
+            left_alone.insert(repository.name.clone(), step.before_session_files);
+        }
+    }
+    if let Some(error) = unread.filter(|_| steps.iter().all(|r| r.step.state == NextStepState::None)) {
+        return Err(error);
+    }
+    let same = |field: fn(&NextStep) -> &Option<String>| {
+        let first = steps.first().and_then(|r| field(&r.step).clone());
+        first.filter(|value| steps.iter().all(|r| field(&r.step).as_ref() == Some(value)))
+    };
+    Ok(NextStep {
+        state: combined_state(&steps.iter().map(|r| r.step.state).collect::<Vec<_>>()),
+        in_worktree: in_set,
+        branch: same(|step| &step.branch),
+        main_branch: same(|step| &step.main_branch),
+        uncommitted_files: steps.iter().map(|r| r.step.uncommitted_files).sum(),
+        ahead_of_main: steps.iter().filter_map(|r| r.step.ahead_of_main).reduce(|a, b| a + b),
+        session_commits: steps.iter().filter_map(|r| r.step.session_commits).reduce(|a, b| a + b),
+        repositories: steps,
+        left_alone,
+        ..NextStep::none(Path::new(&record.folder), in_set)
+    })
+}
+
+/// One state for a session whose repositories are in `states`: the most
+/// urgent one. It is `Finished` only when every repository is, and `Merged`
+/// only when none can hold work that is not. An unknown state (`None`) hides
+/// both, since that repository may hold some. No repositories is `Clean`:
+/// the session changed none. Pure.
+pub fn combined_state(states: &[NextStepState]) -> NextStepState {
+    use NextStepState::{Clean, Finished, Merged, None, Uncommitted, Unmerged, Untouched};
+    let any = |state| states.contains(&state);
+    if let Some(urgent) = [Uncommitted, Unmerged, None].into_iter().find(|state| any(*state)) {
+        return urgent;
+    }
+    if !states.is_empty() && states.iter().all(|state| *state == Finished) {
+        return Finished;
+    }
+    if any(Merged) || any(Finished) {
+        return Merged;
+    }
+    if any(Untouched) { Untouched } else { Clean }
+}
+
 /// Refuse, with the reason, when `record`'s project has a "Merge into"
 /// setting naming a branch the repository of `folder` does not have.
 /// `Ok` otherwise, including when git cannot read `folder`. Blocks.
@@ -260,6 +367,9 @@ fn check_merge_setting_in(project: &Project, folder: &Path) -> Result<(), String
 
 /// [`session_next_step`] for a project already read.
 fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, String> {
+    if !record.repositories.is_empty() {
+        return repositories_next_step(record, project);
+    }
     let session_folder = PathBuf::from(&record.folder);
     let dirty = record.dirty_at_start.as_ref();
     if let Some(branch) = &record.worktree_branch {
@@ -311,14 +421,14 @@ fn newest_new_worktree(
 fn removed_worktree_step(record: &SessionRecord, branch: &str, project: &Project) -> Result<NextStep, String> {
     let mut step = NextStep::none(Path::new(&record.folder), true);
     step.branch = Some(branch.to_string());
-    let repo = Path::new(&project.directory);
+    let repo = crate::core::session_main_checkout(Path::new(&project.directory), Path::new(&record.folder));
     if !repo.is_dir() {
         return Ok(step);
     }
     let Some(install) = git_install() else {
         return Ok(step);
     };
-    let git = GuardedGit::open(install, repo, PURPOSE)?;
+    let git = GuardedGit::open(install, &repo, PURPOSE)?;
     if git.has_local_branch(branch)? {
         return Ok(step);
     }
@@ -434,6 +544,8 @@ fn next_step_from(
         ahead_of_main,
         session_commits,
         head: checkout.head.as_ref().map(|hash| hash.chars().take(SHORT_HASH).collect()),
+        repositories: Vec::new(),
+        left_alone: BTreeMap::new(),
     }
 }
 
@@ -995,6 +1107,23 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_worktree_of_a_nested_repository_is_finished_once_its_branch_is_gone() {
+        if !crate::core::git_guard::git_available() {
+            return;
+        }
+        let (_tmp, root) = repo();
+        let holder = root.parent().unwrap();
+        let wt = holder.join(".automatic/worktrees/app/session-one");
+        git(&root, &["worktree", "add", "-q", "-b", "session/one", &wt.to_string_lossy()]);
+        git(&root, &["worktree", "remove", &wt.to_string_lossy()]);
+        let record = SessionRecord { worktree_branch: Some("session/one".into()), ..record(&wt, None) };
+        let p = project(holder);
+        assert_eq!(next_step_for(&record, &p).unwrap().state, NextStepState::None);
+        git(&root, &["branch", "-d", "session/one"]);
+        assert_eq!(next_step_for(&record, &p).unwrap().state, NextStepState::Finished);
+    }
+
+    #[test]
     fn a_folder_outside_a_repository_has_no_bar() {
         let tmp = tempfile::tempdir().unwrap();
         let step = read_next_step(tmp.path(), false, &project(tmp.path()), StartRecord::default()).unwrap();
@@ -1104,5 +1233,143 @@ mod tests {
         later(&second, "2030-01-01T00:00:00Z");
         let found = newest_new_worktree(&record(&root, Some(Vec::new())), &root).unwrap();
         assert_eq!(found, Some(first));
+    }
+
+    #[test]
+    fn a_session_over_several_repositories_shows_the_most_urgent_state() {
+        use NextStepState::{Clean, Finished, Merged, None, Uncommitted, Unmerged, Untouched};
+        for (states, expected) in [
+            (vec![], Clean),
+            (vec![Clean, Clean], Clean),
+            (vec![Clean, Untouched], Untouched),
+            (vec![Merged, Unmerged, Uncommitted], Uncommitted),
+            (vec![Merged, Unmerged, None], Unmerged),
+            (vec![Merged, Untouched], Merged),
+            (vec![Finished, Finished], Finished),
+            (vec![Finished, Untouched], Merged),
+            // One that cannot be read may hold work, so the session is not
+            // shown as done.
+            (vec![Finished, None], None),
+            (vec![Merged, None], None),
+        ] {
+            assert_eq!(combined_state(&states), expected, "{states:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_in_the_project_folder_tells_which_files_were_there_before() {
+        use crate::sync::session_sets::tests::SetProject;
+        let f = SetProject::new("next-step-before");
+        std::fs::write(f.root.join("crm/mine.txt"), "the user's\n").unwrap();
+        let root = f.root.to_string_lossy().into_owned();
+        let id = "00000000-0000-4000-8000-000000000000";
+        let kind = crate::agent_sessions::AgentKind::Claude;
+        let mut record = SessionRecord::new(id, kind, &f.name, &root, &Default::default(), Default::default(), "t0");
+        let started = |name: &str| {
+            let folder = f.root.join(name);
+            serde_json::from_value(serde_json::json!({
+                "name": name, "folder": folder,
+                "headAtStart": crate::agent_sessions::changes::head_now(&folder),
+                "dirtyAtStart": crate::agent_sessions::before_session::dirty_now(&folder, &f.name),
+            }))
+            .unwrap()
+        };
+        record.repositories = vec![started("crm"), started("web")];
+
+        let step = session_next_step(&record).unwrap();
+        assert!(step.repositories.is_empty(), "the session changed none: {step:?}");
+        assert_eq!(step.left_alone["crm"], ["mine.txt"]);
+        assert!(step.left_alone["web"].is_empty());
+
+        // One repository git cannot read does not hide the others.
+        std::fs::write(f.root.join("web/new.txt"), "the agent's\n").unwrap();
+        std::fs::write(f.root.join("api/.git/HEAD"), "broken").unwrap();
+        record.repositories.push(started("api"));
+        let step = session_next_step(&record).unwrap();
+        assert!(step.repositories.iter().any(|r| r.name == "web" && r.step.state == NextStepState::Uncommitted), "{step:?}");
+        assert!(!step.left_alone.contains_key("api"), "its files are not known to be none: {step:?}");
+        let web = serde_json::to_value(step.repositories.iter().find(|r| r.name == "web").unwrap()).unwrap();
+        assert!(web.get("unread").is_none());
+
+        // A file from before the session that cannot be read fails the read.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(f.root.join("crm/mine.txt"), std::fs::Permissions::from_mode(0o000)).unwrap();
+            let step = session_next_step(&record).unwrap();
+            assert!(step.repositories.iter().any(|r| r.name == "crm" && r.unread), "{step:?}");
+            assert!(step.repositories.iter().any(|r| r.name == "web" && !r.unread), "{step:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_in_a_set_adds_up_its_repositories() {
+        use crate::sync::session_sets::tests::{commit, SetProject};
+        let f = SetProject::new("next-step-set");
+        let set = f.create(&["crm", "web"], "session/one").unwrap();
+        let mut record = SessionRecord::new(
+            "00000000-0000-4000-8000-000000000000",
+            crate::agent_sessions::AgentKind::Claude,
+            &f.name,
+            &set.folder,
+            &Default::default(),
+            Default::default(),
+            "t0",
+        );
+        record.repositories = set
+            .repositories
+            .iter()
+            .map(|made| {
+                serde_json::from_value(serde_json::json!({
+                    "name": made.name, "folder": made.folder, "branch": "session/one", "startBranch": made.start_branch,
+                    "headAtStart": crate::agent_sessions::changes::head_now(Path::new(&made.folder)),
+                }))
+                .unwrap()
+            })
+            .collect();
+        let step = |record: &SessionRecord| next_step_for(record, &f.project()).unwrap();
+        assert!(matches!(step(&record).state, NextStepState::Untouched | NextStepState::Clean), "{:?}", step(&record));
+
+        let web = Path::new(&set.folder).join("web");
+        std::fs::write(web.join("new.txt"), "new").unwrap();
+        commit(&web, "work");
+        std::fs::write(Path::new(&set.folder).join("crm/a.txt"), "changed").unwrap();
+        let both = step(&record);
+        assert_eq!(both.state, NextStepState::Uncommitted);
+        assert_eq!((both.uncommitted_files, both.ahead_of_main), (1, Some(1)));
+        assert_eq!((both.branch.as_deref(), both.main_branch.as_deref()), (Some("session/one"), Some("main")));
+        let named: Vec<_> = both.repositories.iter().map(|r| (r.name.as_str(), r.step.state)).collect();
+        assert_eq!(named, [("crm", NextStepState::Uncommitted), ("web", NextStepState::Unmerged)]);
+        let sent = serde_json::to_value(&both).unwrap();
+        assert_eq!(sent["repositories"][1]["name"], "web");
+        assert_eq!(sent["repositories"][1]["state"], "unmerged");
+
+        // In the project folder, only what the session changed is shown.
+        for (repository, main) in record.repositories.iter_mut().zip(["crm", "web"]) {
+            repository.branch = None;
+            repository.start_branch = None;
+            repository.folder = f.root.join(main).to_string_lossy().into_owned();
+        }
+        record.folder = f.root.to_string_lossy().into_owned();
+        assert!(step(&record).repositories.is_empty());
+        std::fs::write(f.root.join("crm/a.txt"), "changed").unwrap();
+        let own = step(&record);
+        assert_eq!(own.repositories.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["crm"]);
+        assert!(!own.in_worktree);
+    }
+
+    #[test]
+    fn the_sweep_takes_a_set_only_when_every_worktree_is_gone() {
+        let mut record = SessionRecord::new(
+            "one", crate::agent_sessions::AgentKind::Claude, "p", "/set", &Default::default(), Default::default(), "t0",
+        );
+        record.repositories = ["crm", "web"]
+            .iter()
+            .map(|name| serde_json::from_value(serde_json::json!({ "name": name, "folder": format!("/set/{name}"), "branch": "b" })).unwrap())
+            .collect();
+        let records = [record];
+        assert_eq!(sweep_candidates(&records, |_| false, |folder| folder == "/set/web").len(), 0);
+        assert_eq!(sweep_candidates(&records, |_| false, |folder| folder == "/set").len(), 1);
+        assert_eq!(sweep_candidates(&records, |_| true, |_| false).len(), 0);
     }
 }

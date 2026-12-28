@@ -5,7 +5,7 @@ import type { McpConnectionStatus } from "../../../../components/McpConnectionBa
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
 import type { ScriptList } from "../../../../plugins/scripts/types";
 import type { Feature } from "../../../../plugins/build/Features";
-import { FULL_USAGE_SUPPORT, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
+import { FULL_USAGE_SUPPORT, type AgentId, type SessionRepository, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
 import { usePlugin } from "../../../../plugins/usePlugin";
 import { useInboxState } from "../../../../plugins/github-prs/inboxStore";
 import { pullsForBranch } from "../../../../plugins/github-prs/logic";
@@ -51,6 +51,8 @@ export interface SessionPulls {
   error: string | null;
 }
 
+const NO_REPOSITORIES: readonly SessionRepository[] = [];
+
 /** How long a confirmation such as "Attached to the next message" stays on screen. */
 const NOTICE_MS = 2_500;
 
@@ -59,10 +61,14 @@ export interface RailValue {
   sessionId: string;
   /** The project's local key or name. */
   projectKey: string;
+  /** The session's agent. Missing where no session names one. */
+  agent?: AgentId;
   /** The project's folder. */
   directory: string;
   /** The worktree Automatic made for this session, when it runs in one. */
   worktree: { branch: string; folder: string } | null;
+  /** The repositories the session works on, when it works on several. Empty for one checkout. */
+  repositories: readonly SessionRepository[];
   project: RailProject;
   docs: Loaded<DocsIndex>;
   memories: Loaded<MemoryRecord>;
@@ -84,7 +90,7 @@ export interface RailValue {
   scriptsOn: boolean;
   /** The project's scripts, read in the session's own folder. */
   scripts: Loaded<ScriptList>;
-  /** The worktree's git state for a worktree session, else the project folder's. */
+  /** The worktree's git state for a worktree session, else the project folder's. "none" for a session over several repositories. */
   git: ProjectGitState;
   /** True when the Pull Requests plugin is on. */
   pullsOn: boolean;
@@ -146,9 +152,13 @@ const RailCtx = createContext<RailValue | null>(null);
 export interface RailProviderProps {
   sessionId: string;
   projectKey: string;
+  /** The session's agent. Missing where no session names one. */
+  agent?: AgentId;
   /** The project's folder, or null when the project is not known. Null reads nothing and shows no rail. */
   directory: string | null;
   worktree: { branch: string; folder: string } | null;
+  /** See {@link RailValue.repositories}. */
+  repositories?: readonly SessionRepository[];
   /** The agent is working on a turn. The rail reads again when a turn ends. */
   turnActive: boolean;
   /** The session's agent process is running. A sync applies when it starts again. */
@@ -208,7 +218,9 @@ export function RailProvider(props: RailProviderProps) {
   const serversOn = usePlugin("dev-servers");
   const scriptsOn = usePlugin("scripts");
   const pullsOn = usePlugin("github_prs");
-  const pulls = useSessionPulls(projectKey, pullsOn ? props.worktree?.branch ?? null : null);
+  const repositories = props.repositories ?? NO_REPOSITORIES;
+  const several = repositories.length > 0;
+  const pulls = useSessionPulls(projectKey, pullsOn ? props.worktree?.branch ?? null : null, repositories);
   // The feature tools refuse a project without the Build tool, so the chip
   // needs both the plugin and the project's tool.
   const buildOn = enabled && buildPlugin && (project.project?.tools ?? []).includes("build");
@@ -217,8 +229,8 @@ export function RailProvider(props: RailProviderProps) {
   const [scripts, reloadScripts] = useProjectScripts(projectKey, props.worktree?.folder ?? null, enabled && scriptsOn);
   const [refreshKey, setRefreshKey] = useState(0);
   const inWorktree = props.worktree !== null;
-  const projectGit = useProjectGitActivity(enabled && !inWorktree ? projectKey : null, refreshKey);
-  const worktreeGit = useWorktreeGitActivity(sessionId, enabled && inWorktree, refreshKey);
+  const projectGit = useProjectGitActivity(enabled && !inWorktree && !several ? projectKey : null, refreshKey);
+  const worktreeGit = useWorktreeGitActivity(sessionId, enabled && inWorktree && !several, refreshKey);
   const [pinned, setPinned] = useState<RailChipId[]>(savedPinnedPanels);
   const [featureChoice, setFeatureChoice] = useState<string | null>(() => savedFeatureChoice(sessionId));
   const featureList = loadedValue(features);
@@ -277,8 +289,10 @@ export function RailProvider(props: RailProviderProps) {
       : {
           sessionId,
           projectKey,
+          agent: props.agent,
           directory: props.directory,
           worktree: props.worktree,
+          repositories,
           project,
           docs,
           memories,
@@ -297,7 +311,7 @@ export function RailProvider(props: RailProviderProps) {
           reloadServers,
           scriptsOn,
           scripts,
-          git: inWorktree ? worktreeGit : projectGit,
+          git: several ? { status: "none" } : inWorktree ? worktreeGit : projectGit,
           pullsOn,
           pulls,
           usage: props.usage,
@@ -334,12 +348,13 @@ export function RailProvider(props: RailProviderProps) {
  * The open pull requests from `branch` in project `projectKey`, from the
  * shared pull request list. Starts no request of its own. A null branch,
  * such as a project-folder session or the plugin turned off, matches none.
+ * With `repositories`, only pull requests of those count.
  */
-function useSessionPulls(projectKey: string, branch: string | null): SessionPulls {
+function useSessionPulls(projectKey: string, branch: string | null, repositories: readonly SessionRepository[]): SessionPulls {
   const { inbox, refreshedAt, loading, error } = useInboxState();
   const list = useMemo(
-    () => (inbox && branch ? pullsForBranch(inbox.pulls, branch, projectKey) : []),
-    [inbox, branch, projectKey],
+    () => (inbox && branch ? pullsForBranch(inbox.pulls, branch, projectKey, repositories.map((r) => r.name)) : []),
+    [inbox, branch, projectKey, repositories],
   );
   return { list, loaded: inbox !== null, refreshedAt, loading, error };
 }

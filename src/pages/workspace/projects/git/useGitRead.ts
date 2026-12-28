@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { repositoryArgs, useRepository } from "./repository";
 
 /**
  * One read's state. A read that runs again keeps showing the last value
@@ -19,7 +20,9 @@ export function errorText(error: unknown): string {
  * `identity` or `refresh` changes. A new `identity` (such as another file)
  * starts from loading; a new `refresh` (such as the refresh tick) keeps
  * the last value until the reply. A reply that arrives after a newer read
- * started is dropped. `null` for `command` reads nothing.
+ * started is dropped. `null` for `command` reads nothing. The read is of
+ * the repository {@link useRepository} names, which counts as part of
+ * `identity`.
  *
  * @param command the Tauri command, or null to skip the read
  * @param args the command's arguments, read when the read runs
@@ -35,11 +38,12 @@ export function useGitRead<T>(
   refresh: number | string = 0,
 ): GitRead<T> {
   const [state, setState] = useState<GitRead<T>>({ status: "loading" });
+  const repository = useRepository();
   // Read inside the effect, so a new args object each render does not rerun it.
   const latest = useRef({ args, parse });
-  latest.current = { args, parse };
+  latest.current = { args: { ...args, ...repositoryArgs(repository) }, parse };
   const last = useRef<{ identity: string | null; value: T | null }>({ identity: null, value: null });
-  const identityKey = `${command ?? ""}\n${identity}`;
+  const identityKey = `${command ?? ""}\n${repository ?? ""}\n${identity}`;
 
   useEffect(() => {
     if (command === null) return;

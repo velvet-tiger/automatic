@@ -15,6 +15,7 @@ import {
   type FileDiff,
   type SessionChanges,
 } from "./changes";
+import { repositoryArgs } from "../../../workspace/projects/git/repository";
 import DiffBodyView from "./DiffBodyView";
 
 type Loaded<T> = { status: "loading" } | { status: "loaded"; value: T } | { status: "failed"; error: string };
@@ -36,24 +37,38 @@ function errorText(error: unknown): string {
  * The files a session changed, with added and removed line counts, and the
  * diff of one file at a time. Read-only. It reads again when a turn ends,
  * and on Refresh. The heading comes from the panel that shows it, so this
- * renders only the body.
+ * renders only the body. `repository` names the one to read, for a session
+ * that works on several. `onRead` hears how many files each read found.
  */
-export default function ChangesSection({ sessionId, turnActive }: { sessionId: string; turnActive: boolean }) {
+export default function ChangesSection({
+  sessionId,
+  turnActive,
+  repository,
+  onRead,
+}: {
+  sessionId: string;
+  turnActive: boolean;
+  repository?: string;
+  onRead?: (files: number) => void;
+}) {
   const [changes, setChanges] = useState<Loaded<SessionChanges>>({ status: "loading" });
   const [refreshing, setRefreshing] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   // Only the newest read may set the state, so a slow read cannot
   // overwrite a newer one.
   const latest = useRef(0);
+  const heard = useRef(onRead);
+  heard.current = onRead;
 
   const load = useCallback(() => {
     const request = ++latest.current;
     setRefreshing(true);
-    invoke<unknown>("agent_session_changes", { sessionId })
+    invoke<unknown>("agent_session_changes", { sessionId, ...repositoryArgs(repository ?? null) })
       .then((reply) => {
         if (request !== latest.current) return;
         const parsed = parseSessionChanges(reply);
         setChanges({ status: "loaded", value: parsed });
+        heard.current?.(parsed.files.length);
         setOpen((current) => (current && parsed.files.some((f) => f.path === current) ? current : null));
       })
       .catch((error: unknown) => {
@@ -62,7 +77,7 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
       .finally(() => {
         if (request === latest.current) setRefreshing(false);
       });
-  }, [sessionId]);
+  }, [sessionId, repository]);
 
   useEffect(() => {
     setChanges({ status: "loading" });
@@ -92,7 +107,7 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
           type="button"
           onClick={load}
           disabled={refreshing}
-          aria-label="Refresh changes"
+          aria-label={repository === undefined ? "Refresh changes" : `Refresh changes in ${repository}`}
           title="Read the changes again"
           className="ml-auto p-0.5 rounded hover:bg-surface-hover hover:text-text-base disabled:opacity-50"
         >
@@ -121,7 +136,7 @@ export default function ChangesSection({ sessionId, turnActive }: { sessionId: s
                         open={open === file.path}
                         onToggle={() => setOpen(open === file.path ? null : file.path)}
                       />
-                      {open === file.path && <FileDiffView sessionId={sessionId} file={file} />}
+                      {open === file.path && <FileDiffView sessionId={sessionId} repository={repository ?? null} file={file} />}
                     </li>
                   ))}
                 </ul>
@@ -184,7 +199,7 @@ function FileRow({ file, open, onToggle }: { file: ChangedFile; open: boolean; o
 }
 
 /** The diff of one file, read when it opens. */
-function FileDiffView({ sessionId, file }: { sessionId: string; file: ChangedFile }) {
+function FileDiffView({ sessionId, repository, file }: { sessionId: string; repository: string | null; file: ChangedFile }) {
   const [diff, setDiff] = useState<Loaded<FileDiff>>({ status: "loading" });
   const { path, insertions, deletions } = file;
 
@@ -192,7 +207,7 @@ function FileDiffView({ sessionId, file }: { sessionId: string; file: ChangedFil
   useEffect(() => {
     let current = true;
     setDiff({ status: "loading" });
-    invoke<unknown>("agent_session_file_diff", { sessionId, path })
+    invoke<unknown>("agent_session_file_diff", { sessionId, path, ...repositoryArgs(repository) })
       .then((reply) => {
         if (current) setDiff({ status: "loaded", value: parseFileDiff(reply) });
       })
@@ -202,7 +217,7 @@ function FileDiffView({ sessionId, file }: { sessionId: string; file: ChangedFil
     return () => {
       current = false;
     };
-  }, [sessionId, path, insertions, deletions]);
+  }, [sessionId, repository, path, insertions, deletions]);
 
   if (diff.status === "loading") {
     return (

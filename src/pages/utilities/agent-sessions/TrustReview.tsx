@@ -12,6 +12,7 @@ import {
   type FolderGit,
   type FolderTrust,
   type RepoSetting,
+  type SetFolderTrust,
   type SettingTone,
 } from "../../../lib/agentSessions";
 import type { GitTrustItem } from "../../../lib/gitTrust";
@@ -58,23 +59,79 @@ export function TrustReview({
         hooks change.
       </p>
 
-      <div className="flex justify-end gap-2">
-        <button
-          onClick={onCancel}
-          disabled={busy}
-          className="px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 ui2:border-line text-text-base hover:bg-surface-hover"
-        >
-          Cancel
-        </button>
-        <button
-          onClick={onTrust}
-          disabled={busy}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40"
-        >
-          {busy && <Loader2 size={12} className="animate-spin" />}
-          Trust and start
-        </button>
+      <ReviewButtons label="Trust and start" busy={busy} onTrust={onTrust} onCancel={onCancel} />
+    </div>
+  );
+}
+
+/**
+ * Ask the user to trust the folders of a session that works on several
+ * repositories. Each folder has its own section, and one answer covers the
+ * ones shown. `action` says what happens next, such as "Trust and start".
+ */
+export function SetTrustReview({
+  folders,
+  busy,
+  action = "Trust and start",
+  onTrust,
+  onCancel,
+}: {
+  folders: readonly SetFolderTrust[];
+  busy: boolean;
+  action?: string;
+  onTrust: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="rounded-lg border border-border-strong/40 ui2:border-line bg-bg-input p-4 space-y-3">
+      <div className="flex items-center gap-2 text-[13px] font-medium text-text-base">
+        <ShieldAlert size={15} className="text-warning" />
+        {folders.length === 1 ? "Trust this folder?" : `Trust these ${folders.length} folders?`}
       </div>
+      <p className="text-[12px] text-text-muted">
+        The agent applies a folder's own settings when it works there. Git actions in Automatic, such as commit, run each
+        repository's own hooks and settings. Trust them only if you trust everyone who can change them.
+      </p>
+      {folders.map(({ repository, trust }) => (
+        <section
+          key={repository ?? ""}
+          aria-label={repository ?? "Session folder"}
+          className="space-y-3 border-t border-border-strong/40 ui2:border-line pt-3"
+        >
+          <h3 className="text-[12px] font-medium text-text-base">{repository ?? "Session folder"}</h3>
+          <p className="font-mono text-[11px] text-text-muted break-all">{trust.folder}</p>
+          <TrustSettingsList settings={trust.settings} />
+          <FolderGitList git={trust.git} />
+          {trust.project && <ProjectFolderReview worktree={trust} project={trust.project} />}
+        </section>
+      ))}
+      <p className="text-[11px] text-text-muted">
+        You are asked once per folder on this computer. Trusting one repository does not trust another.
+      </p>
+      <ReviewButtons label={action} busy={busy} onTrust={onTrust} onCancel={onCancel} />
+    </div>
+  );
+}
+
+/** The two answers to a trust review. */
+function ReviewButtons({ label, busy, onTrust, onCancel }: { label: string; busy: boolean; onTrust: () => void; onCancel: () => void }) {
+  return (
+    <div className="flex justify-end gap-2">
+      <button
+        onClick={onCancel}
+        disabled={busy}
+        className="px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 ui2:border-line text-text-base hover:bg-surface-hover"
+      >
+        Cancel
+      </button>
+      <button
+        onClick={onTrust}
+        disabled={busy}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40"
+      >
+        {busy && <Loader2 size={12} className="animate-spin" />}
+        {label}
+      </button>
     </div>
   );
 }
