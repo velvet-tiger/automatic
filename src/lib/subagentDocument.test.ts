@@ -203,6 +203,16 @@ describe("extraFrontmatterNotes", () => {
     expect(extraFrontmatterNotes("# context: fork\nhooks:\n  context: fork\n")).toEqual([]);
     expect(extraFrontmatterNotes("constructor: x")).toEqual(["Claude Code ignores constructor."]);
   });
+
+  it("warns that another spelling of a tool limit limits nothing in Claude Code", () => {
+    expect(extraFrontmatterNotes("allowed-tools: Read")).toEqual([
+      "Claude Code ignores allowed-tools, so it does not limit this agent's tools. Use tools instead.",
+    ]);
+    expect(extraFrontmatterNotes("disallowed-tools: Bash\npriority: high")).toEqual([
+      "Claude Code ignores disallowed-tools, so it does not limit this agent's tools. Use disallowedTools instead.",
+      "Claude Code ignores priority.",
+    ]);
+  });
 });
 
 describe("conflictingExtraKeys", () => {

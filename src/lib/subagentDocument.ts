@@ -283,7 +283,7 @@ const OTHER_READER_KEYS: readonly string[] = [
   // Codex, converted in codex_cli.rs
   "modelReasoningEffort",
   // Pi, read in pi.rs
-  "extensions", "max_turns", "allowedTools", "allowed-tools", "disallowed-tools",
+  "extensions", "max_turns",
   // Cursor
   "readonly", "is_background",
   // Droid
@@ -305,6 +305,17 @@ const READ_KEYS: ReadonlySet<string> = new Set([...CLAUDE_CODE_KEYS, ...OTHER_RE
 /** SKILL.md keys that people also try in a sub-agent file. */
 const SKILL_ONLY_KEYS: ReadonlySet<string> = new Set(["context", "agent"]);
 
+/**
+ * Other spellings of the tool limits, with the key Claude Code reads. The Pi
+ * conversion honours them, but in Claude Code the agent is not limited at all,
+ * so they need a clearer note than a key that merely does nothing.
+ */
+const TOOL_LIMIT_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["allowedTools", "tools"],
+  ["allowed-tools", "tools"],
+  ["disallowed-tools", "disallowedTools"],
+]);
+
 function joinWords(words: readonly string[]): string {
   return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }
@@ -319,7 +330,7 @@ export function extraFrontmatterNotes(extraFrontmatter: string): string[] {
     if (entry.key !== null) keys.add(entry.key);
   }
   const skillOnly = [...keys].filter(k => SKILL_ONLY_KEYS.has(k));
-  const unknown = [...keys].filter(k => !SKILL_ONLY_KEYS.has(k) && !READ_KEYS.has(k));
+  const unknown = [...keys].filter(k => !SKILL_ONLY_KEYS.has(k) && !TOOL_LIMIT_ALIASES.has(k) && !READ_KEYS.has(k));
 
   const notes: string[] = [];
   if (skillOnly.length > 0) {
@@ -327,6 +338,12 @@ export function extraFrontmatterNotes(extraFrontmatter: string): string[] {
     notes.push(
       `${joinWords(skillOnly)} ${verb} in skills, not in sub-agents. A sub-agent already runs in its own context.`,
     );
+  }
+  for (const key of keys) {
+    const readKey = TOOL_LIMIT_ALIASES.get(key);
+    if (readKey !== undefined) {
+      notes.push(`Claude Code ignores ${key}, so it does not limit this agent's tools. Use ${readKey} instead.`);
+    }
   }
   if (unknown.length > 0) notes.push(`Claude Code ignores ${joinWords(unknown)}.`);
   return notes;
