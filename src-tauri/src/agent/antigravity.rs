@@ -177,7 +177,8 @@ impl Agent for Antigravity {
 
     fn project_file_name(&self) -> &'static str {
         // Antigravity also loads AGENTS.md, but Automatic keeps writing
-        // GEMINI.md. Changing the written file is a separate decision.
+        // GEMINI.md. Switching would move every existing project's
+        // instructions to a new file, so it needs a first-hand test first.
         // Global rules also live in ~/.gemini/GEMINI.md, shared with Gemini CLI.
         "GEMINI.md"
     }
@@ -201,9 +202,10 @@ impl Agent for Antigravity {
              Antigravity supports only Streamable HTTP for remote servers. Environment variable \
              interpolation is not \
              documented for either file, so any ${VAR} placeholder Automatic writes may reach \
-             the child server as a literal string \u{2014} verify server env after sync. In an \
-             untrusted folder, Antigravity's Restricted Mode ignores .agents/mcp_config.json \
-             until you trust the folder. Automatic does not set that trust for you.",
+             the child server as a literal string \u{2014} verify server env after sync. The \
+             Antigravity App loads .agents/mcp_config.json only after you trust the folder. \
+             Untrusted folders open in Restricted Mode. The Antigravity CLI asks for trust when \
+             it starts. Automatic does not set that trust for you.",
         )
     }
 
@@ -357,7 +359,8 @@ mod tests {
     fn test_note_covers_restricted_mode_and_trust() {
         let note = Antigravity.mcp_note().expect("Antigravity should carry an MCP note");
         assert!(note.contains("Restricted Mode"));
-        assert!(note.contains("untrusted folder"));
+        assert!(note.contains("only after you trust the folder"));
+        assert!(note.contains("CLI asks for trust"));
         assert!(note.contains(".agents/mcp_config.json"));
         assert!(note.contains("Automatic does not set that trust"));
     }
