@@ -17,8 +17,8 @@ use super::{discover_mcp_servers_from_json, Agent};
 ///   map (same shape as Claude Code and Cursor). Automatic owns the file
 ///   outright.
 /// - **Sub-agents** — `.kimi-code/agents/`, one Markdown file per agent with
-///   YAML frontmatter (`name`, `description`, `whenToUse`, `tools`,
-///   `disallowedTools`, `model_preference`).
+///   YAML frontmatter (`name`, `description`, `whenToUse`, `override`,
+///   `tools`, `disallowedTools`, `subagents`).
 /// - **Commands / hooks** — off in this phase. Kimi's slash-command surface
 ///   overlaps with skills (`/skill:<name>`), and hooks are documented only
 ///   for the user-level `~/.kimi-code/config.toml`, which project sync should
