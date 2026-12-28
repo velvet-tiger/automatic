@@ -157,10 +157,19 @@ fn discover_sub_agents(
             let imported = match read_project_text(project_dir, &path) {
                 Ok(None) => continue,
                 Ok(Some(raw)) => {
-                    if let Some(global_id) =
+                    if let Some(global) =
                         match_global_user_agent(agent_instance, &raw, &global_user_agents)
                     {
-                        user_agent_ids.insert(global_id);
+                        match stored_agent_that_wrote(agent_instance, stored, &raw, fallback_id) {
+                            Some(own) if own.content != global.content => {
+                                if seen_custom_agent_ids.insert(fallback_id.to_string()) {
+                                    custom_agents.push(own.clone());
+                                }
+                            }
+                            _ => {
+                                user_agent_ids.insert(global.id.clone());
+                            }
+                        }
                         continue;
                     }
                     merge_lossy_agent_file(agent_instance, stored, &raw, fallback_id)
@@ -206,7 +215,19 @@ fn discover_sub_agents(
         }
     }
 
-    let mut user_agents: Vec<String> = user_agent_ids.into_iter().collect();
+    // One agent's file may be the project's own while another's only matches
+    // the library.  The project's own agent wins, as it does in sync.
+    let own_names: Vec<String> = seen_custom_agent_ids.into_iter().collect();
+    let shares_own_name = |id: &String| {
+        global_user_agents.iter().any(|global| {
+            global.id == *id
+                && core::agent_machine_name("Sub-agent", &global.content, &global.id)
+                    .is_ok_and(|name| super::helpers::custom_agent_takes_name(&own_names, &name))
+        })
+    };
+    refused_names.retain(|id| !shares_own_name(id));
+    let mut user_agents: Vec<String> =
+        user_agent_ids.into_iter().filter(|id| !shares_own_name(id)).collect();
     user_agents.sort();
     custom_agents.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
@@ -216,6 +237,22 @@ fn discover_sub_agents(
         refused,
         refused_names,
     })
+}
+
+/// The project's stored agent that `disk` was written from, if any.  A format
+/// that cannot hold every setting (Codex has no `tools`) renders different
+/// agents to the same file, so matching the library alone is not enough.
+fn stored_agent_that_wrote<'a>(
+    agent_instance: &dyn agent::Agent,
+    stored: &'a [CustomAgent],
+    disk: &str,
+    machine_name: &str,
+) -> Option<&'a CustomAgent> {
+    let own = stored_agent_with_machine_name(stored, machine_name)?;
+    let expected = agent_instance.convert_agent_content(&own.content, machine_name);
+    (expected == disk
+        || written_by_an_older_render(agent_instance, disk, &own.content, &expected))
+    .then_some(own)
 }
 
 fn stored_agent_with_machine_name<'a>(
@@ -469,11 +506,11 @@ fn load_global_user_agents() -> Result<Vec<GlobalUserAgent>, String> {
     Ok(result)
 }
 
-fn match_global_user_agent(
+fn match_global_user_agent<'a>(
     agent_instance: &dyn agent::Agent,
     raw_disk_content: &str,
-    global_user_agents: &[GlobalUserAgent],
-) -> Option<String> {
+    global_user_agents: &'a [GlobalUserAgent],
+) -> Option<&'a GlobalUserAgent> {
     for global_agent in global_user_agents {
         let expected =
             agent_instance.convert_agent_content(&global_agent.content, &global_agent.id);
@@ -485,7 +522,7 @@ fn match_global_user_agent(
                 &expected,
             )
         {
-            return Some(global_agent.id.clone());
+            return Some(global_agent);
         }
     }
     None
@@ -1056,7 +1093,9 @@ Inspect the repo carefully.\n\
         let older = agent::CodexCli
             .convert_agent_content(content, "planner")
             .replace("model_reasoning_effort = \"high\"\n", "");
-        let matched = |disk: &str| match_global_user_agent(&agent::CodexCli, disk, &library);
+        let matched = |disk: &str| {
+            match_global_user_agent(&agent::CodexCli, disk, &library).map(|global| global.id.clone())
+        };
 
         assert_eq!(matched(&older).as_deref(), Some("planner"));
         assert_eq!(matched(&older.replace("Plan.", "Edited.")), None);

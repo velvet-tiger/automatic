@@ -1377,6 +1377,14 @@ fn remove_managed_agent_file(root: &Path, path: &Path) -> Result<bool, String> {
     }
 }
 
+/// `true` when one of the project's own agents has `machine_name`, so a
+/// library agent of that name must not be written.  Both would use one file,
+/// and the library copy may allow tools the project's agent denies.  Names are
+/// compared without case, as macOS and Windows compare file names.
+pub(crate) fn custom_agent_takes_name(custom_agent_names: &[String], machine_name: &str) -> bool {
+    custom_agent_names.iter().any(|name| name.eq_ignore_ascii_case(machine_name))
+}
+
 /// Sync workspace user agents (from `~/.automatic/agents/`) to a project's
 /// agents directory.
 ///
@@ -1386,6 +1394,9 @@ fn remove_managed_agent_file(root: &Path, path: &Path) -> Result<bool, String> {
 /// 3. Write to `agents_dir/{agent_file_name(machine_name)}`
 /// 4. Remove stale *managed* agent files not in the selected list (but NOT
 ///    custom agents, and NOT anything the user placed there by hand)
+///
+/// A selected agent with the machine name of a custom one is skipped, see
+/// [`custom_agent_takes_name`].
 pub(crate) fn sync_user_agents(
     root: &Path,
     agents_dir: &std::path::Path,
@@ -1401,6 +1412,9 @@ pub(crate) fn sync_user_agents(
             let user_agent: crate::core::Subagent =
                 serde_json::from_str(&content).map_err(|e| e.to_string())?;
             let machine_name = agent_machine_name("Sub-agent", &user_agent.content, name)?;
+            if custom_agent_takes_name(custom_agent_names, &machine_name) {
+                continue;
+            }
             selected.push((user_agent, machine_name));
         }
     }

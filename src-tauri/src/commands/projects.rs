@@ -8615,6 +8615,100 @@ mod adopt_custom_asset_tests {
         });
     }
 
+    /// The library copy of [`LIMITED_PLANNER`], without its tool limit. Codex
+    /// files hold no `tools`, so both write the same `.codex/agents` file.
+    const LIBRARY_PLANNER: &str = "---\nname: planner\ndescription: Plans\n---\nPlan.\n";
+    const LIMITED_PLANNER: &str =
+        "---\nname: planner\ndescription: Plans\ntools: Read\n---\nPlan.\n";
+
+    fn limited_planner_project(name: &str, agents: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+        core::save_subagent("planner", "Planner", LIBRARY_PLANNER).expect("save library agent");
+        make_project(name, |p| {
+            p.agents = agents.iter().map(|agent| agent.to_string()).collect();
+            p.custom_agents = Some(vec![core::CustomAgent {
+                name: "planner".into(),
+                content: LIMITED_PLANNER.into(),
+            }]);
+        })
+    }
+
+    fn assert_limited_planner_only(name: &str) {
+        let project: core::Project =
+            serde_json::from_str(&core::read_project(name).expect("read project")).expect("json");
+        assert_eq!(project.user_agents, Vec::<String>::new());
+        let custom = project.custom_agents.expect("custom agents");
+        assert_eq!(custom.len(), 1);
+        assert!(custom[0].content.contains("tools: Read"), "{}", custom[0].content);
+    }
+
+    /// The Codex file of a custom agent can equal the library agent's. Taking
+    /// it for the library one would make sync replace the custom agent and
+    /// drop its tool limit.
+    #[test]
+    fn rebuild_keeps_a_custom_agent_whose_codex_file_equals_a_library_agents() {
+        for agents in [&["claude", "codex"][..], &["codex", "claude"], &["codex"]] {
+            with_temp_home(|_| {
+                let (_keep, dir) = limited_planner_project("limited", agents);
+                sync_project("limited").expect("sync");
+
+                rebuild_project("limited").expect("rebuild");
+                assert_limited_planner_only("limited");
+
+                sync_project("limited").expect("sync again");
+                if agents.contains(&"claude") {
+                    let written = std::fs::read_to_string(dir.join(".claude/agents/planner.md"))
+                        .expect("read agent");
+                    assert!(written.contains("tools: Read"), "{written}");
+                }
+                assert_eq!(drift_reasons("limited"), Vec::new());
+            });
+        }
+    }
+
+    /// With no stored agent, the Claude file still shows the project has its
+    /// own, whichever file rebuild reads first.
+    #[test]
+    fn rebuild_imports_a_limited_agent_beside_a_codex_file_that_equals_the_library() {
+        use crate::agent::{Agent, ClaudeCode, CodexCli};
+        for agents in [["claude", "codex"], ["codex", "claude"]] {
+            with_temp_home(|_| {
+                core::save_subagent("planner", "Planner", LIBRARY_PLANNER).expect("save");
+                let (_keep, dir) = make_project("unstored", |p| {
+                    p.agents = agents.iter().map(|agent| agent.to_string()).collect();
+                });
+                write(
+                    &dir.join(".claude/agents/planner.md"),
+                    &ClaudeCode.convert_agent_content(LIMITED_PLANNER, "planner"),
+                );
+                write(
+                    &dir.join(".codex/agents/planner.toml"),
+                    &CodexCli.convert_agent_content(LIMITED_PLANNER, "planner"),
+                );
+
+                rebuild_project("unstored").expect("rebuild");
+
+                assert_limited_planner_only("unstored");
+            });
+        }
+    }
+
+    /// A project can list a custom and a library agent of one name, from an
+    /// earlier rebuild or a hand edit. The project's own agent wins.
+    #[test]
+    fn sync_keeps_a_custom_agent_over_a_library_agent_of_the_same_name() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("both", &["claude", "codex"]);
+            save_edited("both", |p| p.user_agents = vec!["planner".into()]);
+
+            sync_project("both").expect("sync");
+
+            let written =
+                std::fs::read_to_string(dir.join(".claude/agents/planner.md")).expect("read agent");
+            assert!(written.contains("tools: Read"), "{written}");
+            assert_eq!(drift_reasons("both"), Vec::new());
+        });
+    }
+
     /// A name rebuild refuses keeps the file too, and drift says so rather
     /// than reporting something sync never clears as stale.
     #[cfg(unix)]

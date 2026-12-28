@@ -2270,6 +2270,12 @@ fn collect_agents_drift(
         expected_file_names.insert(agent_instance.agent_file_name(&machine_name));
     }
 
+    // Sync does not write a library agent that shares a custom one's name.
+    let custom_machine_names: Vec<String> = custom_agents
+        .iter()
+        .filter_map(|agent| crate::core::custom_agent_machine_name(agent).ok())
+        .collect();
+
     // Add user agent filenames (from workspace registry)
     for name in user_agent_names {
         if let Ok(content) = crate::core::read_subagent(name) {
@@ -2279,6 +2285,9 @@ fn collect_agents_drift(
                 else {
                     continue;
                 };
+                if super::helpers::custom_agent_takes_name(&custom_machine_names, &machine_name) {
+                    continue;
+                }
                 if agent_instance.agent_content_refusal(&agent.content).is_some() {
                     continue;
                 }
@@ -2324,6 +2333,9 @@ fn collect_agents_drift(
                 else {
                     continue;
                 };
+                if super::helpers::custom_agent_takes_name(&custom_machine_names, &machine_name) {
+                    continue;
+                }
                 if agent_instance.agent_content_refusal(&agent.content).is_some() {
                     continue;
                 }
