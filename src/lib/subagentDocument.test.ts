@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   conflictingExtraKeys,
   duplicateSubagentIdentity,
+  extraFrontmatterNotes,
   parseSubagent,
   serializeSubagent,
   subagentMachineName,
@@ -51,6 +52,7 @@ describe("parseSubagent", () => {
       description: "Reviews code for quality. Use PROACTIVELY after code changes.",
       tools: "Read, Glob, Grep, Bash",
       model: "sonnet",
+      effort: "",
       color: "yellow",
     });
     expect(doc.extraFrontmatter).toBe("");
@@ -146,6 +148,60 @@ describe("serializeSubagent round trip", () => {
   it("adds a line break before a new body when the file ended at the closing line", () => {
     const doc = { ...parseSubagent("---\nname: a\n---"), body: "Hello" };
     expect(serializeSubagent(doc)).toBe("---\nname: a\n---\nHello");
+  });
+});
+
+describe("effort", () => {
+  const WITH_EFFORT = CLAUDE_AGENT.replace("model: sonnet\n", "model: sonnet\neffort: 'high' # thorough\n");
+
+  it("is a field, not an extra setting", () => {
+    const doc = parseSubagent(CLAUDE_AGENT.replace("model: sonnet\n", "model: sonnet\neffort: xhigh\n"));
+    expect(doc.fields.effort).toBe("xhigh");
+    expect(doc.extraFrontmatter).toBe("");
+  });
+
+  it("is kept byte for byte when another field changes", () => {
+    expect(serializeSubagent(parseSubagent(WITH_EFFORT))).toBe(WITH_EFFORT);
+    expect(serializeSubagent(edit(parseSubagent(WITH_EFFORT), { color: "red" })))
+      .toBe(WITH_EFFORT.replace("color: yellow", "color: red"));
+  });
+
+  it("is added, changed and removed", () => {
+    const added = serializeSubagent(edit(parseSubagent(CLAUDE_AGENT), { effort: "max" }));
+    expect(added).toBe(CLAUDE_AGENT.replace("color: yellow\n", "color: yellow\neffort: max\n"));
+    expect(serializeSubagent(edit(parseSubagent(added), { effort: "low" }))).toBe(added.replace("max", "low"));
+    expect(serializeSubagent(edit(parseSubagent(added), { effort: "" }))).toBe(CLAUDE_AGENT);
+  });
+});
+
+describe("extraFrontmatterNotes", () => {
+  it("says context and agent belong in skills", () => {
+    expect(extraFrontmatterNotes("context: fork")).toEqual([
+      "context works in skills, not in sub-agents. A sub-agent already runs in its own context.",
+    ]);
+    expect(extraFrontmatterNotes("context: fork\nagent: Explore")).toEqual([
+      "context and agent work in skills, not in sub-agents. A sub-agent already runs in its own context.",
+    ]);
+  });
+
+  it("groups the keys Claude Code ignores into one sentence", () => {
+    expect(extraFrontmatterNotes("priority: high")).toEqual(["Claude Code ignores priority."]);
+    expect(extraFrontmatterNotes("priority: 1\ntriggers:\n  - a\nversion: 2\nversion: 3")).toEqual([
+      "Claude Code ignores priority, triggers and version.",
+    ]);
+  });
+
+  it("is silent on keys that Claude Code, Automatic or another tool reads", () => {
+    expect(extraFrontmatterNotes(parseSubagent(WITH_EXTRAS).extraFrontmatter)).toEqual([]);
+    expect(extraFrontmatterNotes(
+      "author: OpenAI\nsource: codex\nmodelReasoningEffort: high\nextensions: true\nmax_turns: 5\nreadonly: true",
+    )).toEqual([]);
+  });
+
+  it("does not read nested keys, comments or odd names", () => {
+    expect(extraFrontmatterNotes("")).toEqual([]);
+    expect(extraFrontmatterNotes("# context: fork\nhooks:\n  context: fork\n")).toEqual([]);
+    expect(extraFrontmatterNotes("constructor: x")).toEqual(["Claude Code ignores constructor."]);
   });
 });
 

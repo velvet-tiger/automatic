@@ -17,7 +17,10 @@ import { escapeYamlDoubleQuoted } from "./yaml";
  */
 
 /** Front matter keys shown as their own fields, in the order they are added. */
-export const SUBAGENT_FIELD_KEYS = ["name", "description", "tools", "model", "color"] as const;
+export const SUBAGENT_FIELD_KEYS = ["name", "description", "tools", "model", "effort", "color"] as const;
+
+/** The `effort` levels Claude Code accepts, lowest first. */
+export const SUBAGENT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 export type SubagentFieldKey = (typeof SUBAGENT_FIELD_KEYS)[number];
 
@@ -58,7 +61,7 @@ function isFieldKey(key: string): key is SubagentFieldKey {
 }
 
 function emptyFields(): SubagentFields {
-  return { name: "", description: "", tools: "", model: "", color: "" };
+  return { name: "", description: "", tools: "", model: "", effort: "", color: "" };
 }
 
 function splitEntries(lines: string[]): FrontmatterEntry[] {
@@ -260,6 +263,73 @@ export function conflictingExtraKeys(doc: SubagentDocument): SubagentFieldKey[] 
     }
   }
   return SUBAGENT_FIELD_KEYS.filter(k => keys.has(k));
+}
+
+/** Front matter keys Claude Code reads in a sub-agent file. */
+const CLAUDE_CODE_KEYS: readonly string[] = [
+  "name", "description", "tools", "disallowedTools", "model", "permissionMode", "maxTurns",
+  "autoCompactWindow", "skills", "mcpServers", "memory", "background", "omitClaudeMd", "effort",
+  "isolation", "color", "initialPrompt", "experimental", "hooks",
+];
+
+/**
+ * Keys that Automatic or another agent tool reads. Automatic copies front
+ * matter to most tools as it stands, so these do something even though Claude
+ * Code ignores them.
+ */
+const OTHER_READER_KEYS: readonly string[] = [
+  // Automatic
+  "author", "source", "automatic-managed",
+  // Codex, converted in codex_cli.rs
+  "modelReasoningEffort",
+  // Pi, read in pi.rs
+  "extensions", "max_turns", "allowedTools", "allowed-tools", "disallowed-tools",
+  // Cursor
+  "readonly", "is_background",
+  // Droid
+  "reasoningEffort",
+  // Kimi Code
+  "whenToUse", "override", "subagents",
+  // OpenCode, current and older keys
+  "mode", "permissions", "steps", "hidden", "disabled", "request", "temperature", "top_p", "prompt",
+  "permission", "disable", "maxSteps", "variant",
+  // GitHub Copilot
+  "target", "mcp-servers", "infer", "handoffs", "agents", "argument-hint", "user-invocable",
+  "disable-model-invocation", "metadata",
+  // Gemini CLI
+  "kind", "timeout_mins",
+];
+
+const READ_KEYS: ReadonlySet<string> = new Set([...CLAUDE_CODE_KEYS, ...OTHER_READER_KEYS]);
+
+/** SKILL.md keys that people also try in a sub-agent file. */
+const SKILL_ONLY_KEYS: ReadonlySet<string> = new Set(["context", "agent"]);
+
+function joinWords(words: readonly string[]): string {
+  return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/**
+ * Advice on keys in the extra front matter that do nothing in a sub-agent
+ * file. Each note is one or two short sentences. They never block saving.
+ */
+export function extraFrontmatterNotes(extraFrontmatter: string): string[] {
+  const keys = new Set<string>();
+  for (const entry of splitEntries(extraFrontmatter.split(/\r?\n/))) {
+    if (entry.key !== null) keys.add(entry.key);
+  }
+  const skillOnly = [...keys].filter(k => SKILL_ONLY_KEYS.has(k));
+  const unknown = [...keys].filter(k => !SKILL_ONLY_KEYS.has(k) && !READ_KEYS.has(k));
+
+  const notes: string[] = [];
+  if (skillOnly.length > 0) {
+    const verb = skillOnly.length === 1 ? "works" : "work";
+    notes.push(
+      `${joinWords(skillOnly)} ${verb} in skills, not in sub-agents. A sub-agent already runs in its own context.`,
+    );
+  }
+  if (unknown.length > 0) notes.push(`Claude Code ignores ${joinWords(unknown)}.`);
+  return notes;
 }
 
 /** Rebuild the sub-agent file from its fields, extra front matter, and body. */

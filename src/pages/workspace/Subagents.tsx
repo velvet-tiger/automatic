@@ -18,11 +18,14 @@ import type { ProjectSummary } from "./projects/types";
 import { nextAvailableName } from "../../lib/uniqueName";
 import { validateLibraryName } from "../../lib/libraryNames";
 import { MarkdownPreview } from "../../components/MarkdownPreview";
+import { effortLabel } from "../../lib/agentSessions";
 import {
+  SUBAGENT_EFFORTS,
   type SubagentDocument,
   type SubagentFields,
   conflictingExtraKeys,
   duplicateSubagentIdentity,
+  extraFrontmatterNotes,
   parseSubagent,
   serializeSubagent,
   subagentMachineName,
@@ -155,6 +158,13 @@ const FIELD_EMPTY_CLASS = "text-[13px] text-text-muted";
 const FIELD_SELECT_CLASS =
   `w-full appearance-none text-[12px] text-text-base bg-bg-input border border-border-strong/50 rounded-md px-2.5 pr-7 py-1 focus:outline-none focus:ring-1 focus:ring-brand/60 focus:border-brand/60 transition-colors ${UI2_FIELD}`;
 
+/** Notes on other settings that do nothing in a sub-agent. Advice only. */
+function ExtraSettingsNotes({ extraFrontmatter }: { extraFrontmatter: string }) {
+  return extraFrontmatterNotes(extraFrontmatter).map(note => (
+    <p key={note} className="mt-1 text-[11px] text-text-muted break-words">{note}</p>
+  ));
+}
+
 interface SubagentFieldsEditorProps {
   draft: SubagentDocument;
   onChange: (next: SubagentDocument) => void;
@@ -181,6 +191,10 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
   const colorOptions = fields.color !== "" && !COLOR_OPTIONS.includes(fields.color)
     ? [...COLOR_OPTIONS, fields.color]
     : COLOR_OPTIONS;
+  const knownEfforts: readonly string[] = SUBAGENT_EFFORTS;
+  const effortOptions = fields.effort !== "" && !knownEfforts.includes(fields.effort)
+    ? [...knownEfforts, fields.effort]
+    : knownEfforts;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
@@ -223,20 +237,23 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
           />
         </div>
 
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,8rem)] gap-3">
-          <div className="min-w-0">
-            <label htmlFor="subagent-tools" className={FIELD_LABEL_CLASS}>Tools</label>
-            <input
-              id="subagent-tools"
-              type="text"
-              value={fields.tools}
-              onChange={(e) => setField("tools", e.target.value)}
-              placeholder="All tools"
-              spellCheck={false}
-              className={FIELD_INPUT_CLASS}
-            />
-          </div>
+        <div>
+          <label htmlFor="subagent-tools" className={FIELD_LABEL_CLASS}>Tools</label>
+          <input
+            id="subagent-tools"
+            type="text"
+            value={fields.tools}
+            onChange={(e) => setField("tools", e.target.value)}
+            placeholder="All tools"
+            spellCheck={false}
+            className={FIELD_INPUT_CLASS}
+          />
+          <p className="mt-1 text-[11px] text-text-muted">
+            Separate tools with commas, for example <code className="font-mono">Read, Grep, Bash</code>. Leave empty to allow every tool.
+          </p>
+        </div>
 
+        <div className="grid grid-cols-3 gap-3">
           <div className="min-w-0">
             <label htmlFor="subagent-model" className={FIELD_LABEL_CLASS}>Model</label>
             <div className="relative">
@@ -261,6 +278,22 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
           </div>
 
           <div className="min-w-0">
+            <label htmlFor="subagent-effort" className={FIELD_LABEL_CLASS}>Effort</label>
+            <div className="relative">
+              <ChoiceSelect
+                id="subagent-effort"
+                value={fields.effort}
+                onChange={(next) => setField("effort", next)}
+                options={[{ value: "", label: "Default" }, ...effortOptions.map((e) => ({ value: e, label: effortLabel(e) }))]}
+                label="Effort"
+                labelNative={false}
+                selectClassName={FIELD_SELECT_CLASS}
+                adornment={<ChevronDown size={12} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted" />}
+              />
+            </div>
+          </div>
+
+          <div className="min-w-0">
             <label htmlFor="subagent-color" className={FIELD_LABEL_CLASS}>Colour</label>
             <div className="relative">
               <ChoiceSelect
@@ -277,9 +310,6 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
             </div>
           </div>
         </div>
-        <p className="-mt-2 text-[11px] text-text-muted">
-          Separate tools with commas, for example <code className="font-mono">Read, Grep, Bash</code>. Leave empty to allow every tool.
-        </p>
 
         {showModelId && (
           <div>
@@ -320,6 +350,7 @@ function SubagentFieldsEditor({ draft, onChange }: SubagentFieldsEditorProps) {
               <p className="mt-1 text-[11px] text-text-muted">
                 Extra front matter in YAML, such as hooks or permissionMode. Saved exactly as written.
               </p>
+              <ExtraSettingsNotes extraFrontmatter={draft.extraFrontmatter} />
             </div>
           )}
           {conflicts.length > 0 && (
@@ -372,16 +403,23 @@ function SubagentFieldsView({ doc }: { doc: SubagentDocument }) {
             : <div className={FIELD_EMPTY_CLASS}>Not set</div>}
         </div>
 
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)_minmax(0,8rem)] gap-3">
-          <div className="min-w-0">
-            <span className={FIELD_LABEL_CLASS}>Tools</span>
-            {fields.tools
-              ? <div className={FIELD_VALUE_CLASS}>{fields.tools}</div>
-              : <div className={FIELD_EMPTY_CLASS}>All tools</div>}
-          </div>
+        <div>
+          <span className={FIELD_LABEL_CLASS}>Tools</span>
+          {fields.tools
+            ? <div className={FIELD_VALUE_CLASS}>{fields.tools}</div>
+            : <div className={FIELD_EMPTY_CLASS}>All tools</div>}
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
           <div className="min-w-0">
             <span className={FIELD_LABEL_CLASS}>Model</span>
             <div className={FIELD_VALUE_CLASS}>{modelLabel(fields.model)}</div>
+          </div>
+          <div className="min-w-0">
+            <span className={FIELD_LABEL_CLASS}>Effort</span>
+            {fields.effort
+              ? <div className={FIELD_VALUE_CLASS}>{effortLabel(fields.effort)}</div>
+              : <div className={FIELD_EMPTY_CLASS}>Default</div>}
           </div>
           <div className="min-w-0">
             <span className={FIELD_LABEL_CLASS}>Colour</span>
@@ -397,6 +435,7 @@ function SubagentFieldsView({ doc }: { doc: SubagentDocument }) {
             <pre className={`bg-bg-input border border-border-strong/40 rounded-md px-3 py-2 font-mono text-[11px] text-text-base leading-relaxed overflow-x-auto whitespace-pre ${UI2_BOX}`}>
               {doc.extraFrontmatter}
             </pre>
+            <ExtraSettingsNotes extraFrontmatter={doc.extraFrontmatter} />
           </div>
         )}
       </div>
