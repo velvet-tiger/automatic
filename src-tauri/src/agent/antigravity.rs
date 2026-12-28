@@ -67,6 +67,11 @@ use super::{discover_mcp_servers_from_json, Agent};
 /// }
 /// ```
 ///
+/// Antigravity CLI 1.6.2 also accepts comments, trailing commas and a byte
+/// order mark in the global file.  Automatic ignores a BOM when it reads the
+/// file.  It refuses a file with comments or trailing commas, because
+/// rewriting that file would drop them.
+///
 /// **Caveat:** Google's docs do not describe environment-variable
 /// interpolation in either file.  Automatic still writes the shared
 /// `${VAR}` placeholder for inherited env vars — the raw secret never
@@ -563,6 +568,69 @@ mod tests {
         let parsed: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         assert!(parsed["mcpServers"].get("legacy").is_none());
         assert_eq!(parsed["mcpServers"]["local"]["command"].as_str().unwrap(), "srv");
+    }
+
+    #[test]
+    fn test_global_write_merges_into_a_bom_file() {
+        let _home = crate::core::temp_test_home();
+        let path = Antigravity.global_mcp_target().unwrap().path;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "\u{feff}{\"mcpServers\": {\"old\": {\"command\": \"x\"}}}",
+        )
+        .unwrap();
+
+        let mut desired = Map::new();
+        desired.insert("local".to_string(), json!({"command": "srv"}));
+        let report = Antigravity
+            .write_global_mcp_config(&desired, &[])
+            .expect("a BOM file merges");
+        assert!(report.written.contains(&"local".to_string()), "{report:?}");
+
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["mcpServers"]["old"]["command"], json!("x"));
+        assert_eq!(parsed["mcpServers"]["local"]["command"], json!("srv"));
+    }
+
+    #[test]
+    fn test_global_write_refuses_a_commented_file_and_leaves_it_unchanged() {
+        let _home = crate::core::temp_test_home();
+        let path = Antigravity.global_mcp_target().unwrap().path;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = "{\n  // my own servers\n  \"mcpServers\": {}\n}\n";
+        fs::write(&path, original).unwrap();
+
+        let mut desired = Map::new();
+        desired.insert("local".to_string(), json!({"command": "srv"}));
+        let err = Antigravity
+            .write_global_mcp_config(&desired, &[])
+            .expect_err("a commented file is refused");
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("comments or trailing commas"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn test_global_discovery_reads_a_bom_file_and_returns_empty_for_comments() {
+        let _home = crate::core::temp_test_home();
+        let path = Antigravity.global_mcp_target().unwrap().path;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        fs::write(
+            &path,
+            "\u{feff}{\"mcpServers\": {\"local\": {\"command\": \"srv\"}}}",
+        )
+        .unwrap();
+        let found = Antigravity.discover_global_mcp_servers();
+        assert_eq!(found["local"]["command"], json!("srv"));
+
+        fs::write(
+            &path,
+            "// note\n{\"mcpServers\": {\"local\": {\"command\": \"srv\"}}}",
+        )
+        .unwrap();
+        assert!(Antigravity.discover_global_mcp_servers().is_empty());
     }
 
     #[test]
