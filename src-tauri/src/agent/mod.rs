@@ -2997,9 +2997,9 @@ pub(crate) fn read_mergeable_json_object(path: &Path) -> Result<Map<String, Valu
             path.display()
         )),
         Err(_) if has_jsonc_syntax(raw) => Err(format!(
-            "{} contains comments or trailing commas. Automatic cannot rewrite it without \
-             dropping them, so it has not changed the file. Remove them, or edit the MCP \
-             servers by hand.",
+            "{} contains comments or trailing commas. Automatic would drop them if it \
+             rewrote the file, so it has not changed it. Remove them and sync again, or \
+             make the change by hand.",
             path.display()
         )),
         Err(e) => Err(format!(
@@ -4496,9 +4496,6 @@ mod tests {
         assert!(Kiro.agent_file_differences(&expected, &expected).is_empty());
     }
 
-    /// Discovery runs on a timer against cloned repos.  A config that is a
-    /// FIFO or a link to `/dev/zero` yields nothing and does not block.
-    #[cfg(unix)]
     #[test]
     fn read_mergeable_json_object_ignores_a_leading_bom() {
         let dir = tempdir().unwrap();
@@ -4547,6 +4544,7 @@ mod tests {
     fn jsonc_detection_skips_comment_markers_inside_strings() {
         assert!(!has_jsonc_syntax(r#"{"url": "https://example/mcp", "k": "a,}"}"#));
         assert!(!has_jsonc_syntax("{\"a\": \"\\\"//\"}"));
+        assert!(!has_jsonc_syntax(r#"{"p": "C:\\", "u": "//x", "w": "a, ]"}"#));
         assert!(has_jsonc_syntax("{\"a\": 1 // note\n}"));
         assert!(has_jsonc_syntax("{\"a\": 1 /* note */}"));
         assert!(has_jsonc_syntax("{\"a\": [1, 2 ,\n ]}"));
@@ -4587,6 +4585,9 @@ mod tests {
         assert_eq!(names, HashSet::from(["local".to_string()]));
     }
 
+    /// Discovery runs on a timer against cloned repos.  A config that is a
+    /// FIFO or a link to `/dev/zero` yields nothing and does not block.
+    #[cfg(unix)]
     #[test]
     fn discovery_skips_a_config_that_is_not_a_regular_file() {
         let dir = tempdir().unwrap();
