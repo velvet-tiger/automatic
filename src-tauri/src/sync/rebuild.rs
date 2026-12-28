@@ -477,11 +477,34 @@ fn match_global_user_agent(
     for global_agent in global_user_agents {
         let expected =
             agent_instance.convert_agent_content(&global_agent.content, &global_agent.id);
-        if expected == raw_disk_content {
+        if expected == raw_disk_content
+            || written_by_an_older_render(
+                agent_instance,
+                raw_disk_content,
+                &global_agent.content,
+                &expected,
+            )
+        {
             return Some(global_agent.id.clone());
         }
     }
     None
+}
+
+/// `true` when `disk` is what an older version rendered from `content`.
+/// Without this, rebuild would turn a library agent into a custom one because
+/// Automatic changed what it writes.
+fn written_by_an_older_render(
+    agent_instance: &dyn agent::Agent,
+    disk: &str,
+    content: &str,
+    expected: &str,
+) -> bool {
+    let compared = agent_instance.without_retired_agent_fields(disk, content);
+    compared != disk
+        && agent_instance
+            .agent_file_differences(&compared, expected)
+            .is_empty()
 }
 
 /// Turn a sub-agent file in `agent_instance`'s own format back into the
@@ -1019,6 +1042,26 @@ Inspect the repo carefully.\n\
         )
         .unwrap();
         assert!(!writable.contains("tools:"), "{writable}");
+    }
+
+    /// Older versions wrote a library agent's file without the effort line.
+    /// Rebuild must still know it as that library agent.
+    #[test]
+    fn a_library_agent_file_without_the_effort_line_still_matches() {
+        let content = "---\nname: planner\ndescription: Plans\neffort: high\n---\nPlan.\n";
+        let library = [GlobalUserAgent {
+            id: "planner".into(),
+            content: content.into(),
+        }];
+        let older = agent::CodexCli
+            .convert_agent_content(content, "planner")
+            .replace("model_reasoning_effort = \"high\"\n", "");
+        let matched = |disk: &str| match_global_user_agent(&agent::CodexCli, disk, &library);
+
+        assert_eq!(matched(&older).as_deref(), Some("planner"));
+        assert_eq!(matched(&older.replace("Plan.", "Edited.")), None);
+        let changed = format!("model_reasoning_effort = \"low\"\n{older}");
+        assert_eq!(matched(&changed), None);
     }
 
     /// A body with a backslash and `"""` survives TOML and back unchanged.

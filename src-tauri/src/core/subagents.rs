@@ -590,6 +590,8 @@ mod tests {
         assert!(is_bundled_agent("automatic-code-reviewer"));
         assert!(is_bundled_agent("automatic-debugger"));
         assert!(is_bundled_agent("automatic-planner"));
+        assert!(is_bundled_agent("automatic-qa-reviewer"));
+        assert!(is_bundled_agent("automatic-security-reviewer"));
         assert!(!is_bundled_agent("custom-agent"));
     }
 
