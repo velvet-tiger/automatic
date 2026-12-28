@@ -133,6 +133,19 @@ fn discover_sub_agents(
     let mut user_agent_ids = HashSet::new();
     let mut custom_agents = Vec::new();
     let mut seen_custom_agent_ids = HashSet::new();
+    // Added after every directory is read, so the result does not depend on
+    // the order of the agents: a file that holds the whole agent wins, then
+    // one that holds part of it, then the stored copy.
+    let mut partial: Vec<CustomAgent> = Vec::new();
+    let mut kept: Vec<CustomAgent> = Vec::new();
+    // Whether an edit in one agent's file would change what another reads.
+    let shared = project
+        .agents
+        .iter()
+        .filter_map(|id| agent::from_id(id))
+        .filter(|agent| agent.agents_dir(project_dir).is_some())
+        .count()
+        > 1;
     let mut refused = Vec::new();
     let mut refused_names = Vec::new();
 
@@ -160,25 +173,28 @@ fn discover_sub_agents(
                     if let Some(global) =
                         match_global_user_agent(agent_instance, &raw, &global_user_agents)
                     {
-                        match stored_agent_that_wrote(agent_instance, stored, &raw, fallback_id) {
-                            Some(own) if own.content != global.content => {
-                                if seen_custom_agent_ids.insert(fallback_id.to_string()) {
-                                    custom_agents.push(own.clone());
-                                }
-                            }
+                        // Different agents can render to one Codex file, and
+                        // an older sync wrote library copies over custom
+                        // files.  So a match does not replace a stored agent.
+                        match stored_agent_with_machine_name(stored, fallback_id) {
+                            Some(own) if own.content != global.content => kept.push(own.clone()),
                             _ => {
                                 user_agent_ids.insert(global.id.clone());
                             }
                         }
                         continue;
                     }
-                    merge_lossy_agent_file(agent_instance, stored, &raw, fallback_id)
+                    merge_partial_agent_file(agent_instance, stored, &raw, fallback_id, shared)
                         .unwrap_or_else(|| import_agent_file(agent_instance, &raw, fallback_id))
                 }
                 Err(reason) => Err(reason),
             };
 
             let keep = match imported {
+                Ok(Some(custom_agent)) if holds_part_of_an_agent(agent_instance) => {
+                    partial.push(custom_agent);
+                    continue;
+                }
                 Ok(Some(custom_agent)) => {
                     let custom_id = crate::core::custom_agent_machine_name(&custom_agent)?;
                     if seen_custom_agent_ids.insert(custom_id) {
@@ -207,11 +223,14 @@ fn discover_sub_agents(
                     stored_agent_with_machine_name(stored, fallback_id)
                 }
             };
-            if let Some(agent) = keep {
-                if seen_custom_agent_ids.insert(fallback_id.to_string()) {
-                    custom_agents.push(agent.clone());
-                }
-            }
+            kept.extend(keep.cloned());
+        }
+    }
+
+    for custom_agent in partial.into_iter().chain(kept) {
+        let custom_id = crate::core::custom_agent_machine_name(&custom_agent)?;
+        if seen_custom_agent_ids.insert(custom_id) {
+            custom_agents.push(custom_agent);
         }
     }
 
@@ -237,22 +256,6 @@ fn discover_sub_agents(
         refused,
         refused_names,
     })
-}
-
-/// The project's stored agent that `disk` was written from, if any.  A format
-/// that cannot hold every setting (Codex has no `tools`) renders different
-/// agents to the same file, so matching the library alone is not enough.
-fn stored_agent_that_wrote<'a>(
-    agent_instance: &dyn agent::Agent,
-    stored: &'a [CustomAgent],
-    disk: &str,
-    machine_name: &str,
-) -> Option<&'a CustomAgent> {
-    let own = stored_agent_with_machine_name(stored, machine_name)?;
-    let expected = agent_instance.convert_agent_content(&own.content, machine_name);
-    (expected == disk
-        || written_by_an_older_render(agent_instance, disk, &own.content, &expected))
-    .then_some(own)
 }
 
 fn stored_agent_with_machine_name<'a>(
@@ -566,27 +569,46 @@ fn agent_file_to_markdown(
     }
 }
 
-/// Read a file in a lossy format against the stored definition it renders.
-/// `None` when the agent's format is not lossy or nothing is stored, so the
-/// file itself is all there is.  Otherwise the stored copy keeps everything
-/// the file cannot hold, and a frontmatter edit is `Err`, which keeps it.
-fn merge_lossy_agent_file(
+/// `true` when `agent_instance`'s sub-agent files leave out part of the
+/// definition.  Codex TOML, for one, has no `tools`, so reading such a file
+/// as the whole agent would remove its tool limit.
+fn holds_part_of_an_agent(agent_instance: &dyn agent::Agent) -> bool {
+    agent_instance.agent_markdown_is_lossy() || agent_instance.agents_file_ext() != "md"
+}
+
+/// Read a file that holds part of an agent against the stored definition it
+/// renders.  `None` when the format holds the whole agent or nothing is
+/// stored, so the file itself is all there is.  Otherwise the stored copy
+/// keeps everything the file cannot hold, and an edit that cannot be mapped
+/// back is `Err`, which keeps it.  `shared` says another configured agent
+/// reads the same stored copy.
+fn merge_partial_agent_file(
     agent_instance: &dyn agent::Agent,
     stored: &[CustomAgent],
     raw_disk_content: &str,
     fallback_id: &str,
+    shared: bool,
 ) -> Option<Result<Option<CustomAgent>, String>> {
-    if !agent_instance.agent_markdown_is_lossy() {
+    if !holds_part_of_an_agent(agent_instance) {
         return None;
     }
     let stored = stored_agent_with_machine_name(stored, fallback_id)?;
-    Some(
+    let merged = if agent_instance.agent_markdown_is_lossy() {
         super::agent_adopt::merge_body_into_stored(
             agent_instance,
             stored,
             raw_disk_content,
             fallback_id,
         )
+    } else if agent_instance.agents_file_ext() == "toml" {
+        super::agent_adopt::adopted_agent_markdown(agent_instance, stored, raw_disk_content, shared)
+    } else {
+        // Nothing converts Kiro's JSON back.  The caller keeps the stored
+        // agent, and that is no refusal.
+        return None;
+    };
+    Some(
+        merged
         .map(|content| {
             Some(CustomAgent {
                 name: stored.name.clone(),
@@ -1263,7 +1285,7 @@ mod lossy_tests {
     #[test]
     fn rebuild_keeps_the_stored_definition_for_a_pi_file() {
         let disk = agent::Pi.convert_agent_content(STORED, "planner");
-        let merged = merge_lossy_agent_file(&agent::Pi, &stored(), &disk, "planner")
+        let merged = merge_partial_agent_file(&agent::Pi, &stored(), &disk, "planner", false)
             .expect("lossy")
             .expect("merged")
             .expect("agent");
@@ -1275,18 +1297,18 @@ mod lossy_tests {
         let disk = agent::Pi
             .convert_agent_content(STORED, "planner")
             .replace("tools: read", "tools: read, bash");
-        assert!(merge_lossy_agent_file(&agent::Pi, &stored(), &disk, "planner")
+        assert!(merge_partial_agent_file(&agent::Pi, &stored(), &disk, "planner", false)
             .expect("lossy")
             .is_err());
     }
 
     #[test]
     fn rebuild_imports_a_pi_file_with_nothing_stored() {
-        assert!(merge_lossy_agent_file(&agent::Pi, &[], "---\nname: a\n---\nB\n", "a").is_none());
+        assert!(merge_partial_agent_file(&agent::Pi, &[], "---\nname: a\n---\nB\n", "a", false).is_none());
     }
 
     #[test]
     fn other_markdown_agents_are_read_whole() {
-        assert!(merge_lossy_agent_file(&agent::ClaudeCode, &stored(), STORED, "planner").is_none());
+        assert!(merge_partial_agent_file(&agent::ClaudeCode, &stored(), STORED, "planner", false).is_none());
     }
 }
