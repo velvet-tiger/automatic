@@ -8814,6 +8814,88 @@ mod adopt_custom_asset_tests {
         });
     }
 
+    /// A project that uses the library agent with a tool limit, synced.
+    fn limited_library_project(name: &str, agents: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+        core::save_subagent("planner", "Planner", LIMITED_PLANNER).expect("save library agent");
+        let made = make_project(name, |p| {
+            p.agents = agents.iter().map(|agent| agent.to_string()).collect();
+            p.user_agents = vec!["planner".into()];
+        });
+        sync_project(name).expect("sync");
+        made
+    }
+
+    fn edit_codex_planner(dir: &std::path::Path, from: &str, to: &str) {
+        let path = dir.join(".codex/agents/planner.toml");
+        let content = std::fs::read_to_string(&path).expect("read");
+        assert!(content.contains(from), "{content}");
+        write(&path, &content.replace(from, to));
+    }
+
+    /// An edited Codex file of a library agent becomes the project's own
+    /// agent. It must keep the limit that the file cannot show.
+    #[test]
+    fn rebuild_keeps_a_library_agents_limit_when_its_codex_file_was_edited() {
+        for agents in [&["codex"][..], &["claude", "codex"], &["codex", "claude"]] {
+            with_temp_home(|_| {
+                let (_keep, dir) = limited_library_project("library", agents);
+                edit_codex_planner(&dir, "Plan.", "Plan well.");
+
+                rebuild_project("library").expect("rebuild");
+
+                assert_eq!(
+                    stored_agent("library"),
+                    LIMITED_PLANNER.replace("Plan.", "Plan well."),
+                    "{agents:?}"
+                );
+            });
+        }
+    }
+
+    /// An edit that cannot be read back leaves the project on the library
+    /// agent.
+    #[test]
+    fn rebuild_keeps_the_library_agent_when_a_codex_edit_cannot_be_read_back() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_library_project("kept", &["codex"]);
+            edit_codex_planner(&dir, "description = ", "sandbox_mode = \"read-only\"\ndescription = ");
+
+            rebuild_project("kept").expect("rebuild");
+
+            let project: core::Project =
+                serde_json::from_str(&core::read_project("kept").expect("read")).expect("json");
+            assert_eq!(project.user_agents, vec!["planner".to_string()]);
+            assert!(project.custom_agents.unwrap_or_default().is_empty());
+        });
+    }
+
+    /// The project does not list the agent yet, but its Claude file is the
+    /// library's. The Codex file must not replace it.
+    #[test]
+    fn rebuild_keeps_a_library_agent_a_claude_file_shows_over_an_edited_codex_file() {
+        for agents in [["claude", "codex"], ["codex", "claude"]] {
+            with_temp_home(|_| {
+                let (_keep, dir) = limited_library_project("unlisted", &agents);
+                edit_codex_planner(&dir, "Plan.", "Plan well.");
+                // Saved without a sync, which would remove both files.
+                let mut listed: core::Project =
+                    serde_json::from_str(&core::read_project("unlisted").expect("read"))
+                        .expect("json");
+                listed.user_agents.clear();
+                core::save_project("unlisted", &serde_json::to_string(&listed).expect("json"))
+                    .expect("save");
+
+                rebuild_project("unlisted").expect("rebuild");
+
+                let project: core::Project =
+                    serde_json::from_str(&core::read_project("unlisted").expect("read"))
+                        .expect("json");
+                assert_eq!(project.user_agents, vec!["planner".to_string()], "{agents:?}");
+                assert!(project.custom_agents.unwrap_or_default().is_empty(), "{agents:?}");
+            });
+        }
+    }
+
     /// A project can list a custom and a library agent of one name, from an
     /// earlier rebuild or a hand edit. The project's own agent wins.
     #[test]

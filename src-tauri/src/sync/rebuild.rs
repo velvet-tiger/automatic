@@ -60,7 +60,7 @@ pub fn rebuild_project_with_refusals(project: &Project) -> Result<(Project, Vec<
     }
 
     let stored_agents = project.custom_agents.as_deref().unwrap_or(&[]);
-    let found = discover_sub_agents(&rebuilt, stored_agents)?;
+    let found = discover_sub_agents(&rebuilt, stored_agents, &project.user_agents)?;
     rebuilt.user_agents =
         with_refused_entries(found.user_agents, &project.user_agents, &found.refused_names);
     rebuilt.custom_agents = if found.custom_agents.is_empty() {
@@ -123,12 +123,21 @@ struct DiscoveredSubAgents {
 /// files the project no longer lists.  So a file rebuild cannot read must not
 /// simply drop out: its stored agent in `stored` is kept, and with none,
 /// [`agent_file_is_refused`] keeps the file out of sync's stale sweep.
+///
+/// `library_ids` are the library agents the project used before the rebuild.
+/// A file that holds part of one is read against it, so an edited Codex file
+/// cannot replace a limited library agent with one that has no limit.
 fn discover_sub_agents(
     project: &Project,
     stored: &[CustomAgent],
+    library_ids: &[String],
 ) -> Result<DiscoveredSubAgents, String> {
     let project_dir = Path::new(&project.directory);
     let global_user_agents = load_global_user_agents()?;
+    // What a file that holds part of an agent is read against: the project's
+    // own agents, then the library agents it uses.
+    let mut bases = stored.to_vec();
+    bases.extend(library_bases(&global_user_agents, library_ids));
 
     let mut user_agent_ids = HashSet::new();
     let mut custom_agents = Vec::new();
@@ -138,6 +147,9 @@ fn discover_sub_agents(
     // files of one kind, the first agent listed wins.
     let mut partial: Vec<CustomAgent> = Vec::new();
     let mut kept: Vec<CustomAgent> = Vec::new();
+    // Files that hold part of an agent the project does not have yet, with
+    // their paths.  Nothing says what such a file leaves out.
+    let mut unknown: Vec<(String, CustomAgent)> = Vec::new();
     // Whether an edit in one agent's file would change what another reads.
     let shared = project
         .agents
@@ -184,7 +196,7 @@ fn discover_sub_agents(
                         }
                         continue;
                     }
-                    merge_partial_agent_file(agent_instance, stored, &raw, fallback_id, shared)
+                    merge_partial_agent_file(agent_instance, &bases, &raw, fallback_id, shared)
                         .unwrap_or_else(|| import_agent_file(agent_instance, &raw, fallback_id))
                 }
                 Err(reason) => Err(reason),
@@ -192,7 +204,16 @@ fn discover_sub_agents(
 
             let keep = match imported {
                 Ok(Some(custom_agent)) if holds_part_of_an_agent(agent_instance) => {
-                    partial.push(custom_agent);
+                    if let Some(id) =
+                        unchanged_library_agent(&global_user_agents, &custom_agent, fallback_id)
+                    {
+                        user_agent_ids.insert(id.to_string());
+                    } else if stored_agent_with_machine_name(&bases, fallback_id).is_some() {
+                        partial.push(custom_agent);
+                    } else {
+                        let relative = path.strip_prefix(project_dir).unwrap_or(&path);
+                        unknown.push((relative.display().to_string(), custom_agent));
+                    }
                     continue;
                 }
                 Ok(Some(custom_agent)) => {
@@ -215,8 +236,7 @@ fn discover_sub_agents(
                         global_user_agents
                             .iter()
                             .filter(|global| {
-                                core::agent_machine_name("Sub-agent", &global.content, &global.id)
-                                    .is_ok_and(|name| name == fallback_id)
+                                library_machine_name(global).is_some_and(|name| name == fallback_id)
                             })
                             .map(|global| global.id.clone()),
                     );
@@ -224,6 +244,24 @@ fn discover_sub_agents(
                 }
             };
             kept.extend(keep.cloned());
+        }
+    }
+
+    // Another file shows which library agent an unknown one is.  Importing the
+    // partial file would replace that agent and drop its tool limit.
+    let library_names: Vec<String> = global_user_agents
+        .iter()
+        .filter(|global| user_agent_ids.contains(&global.id))
+        .filter_map(library_machine_name)
+        .collect();
+    for (relative, custom_agent) in unknown {
+        let custom_id = crate::core::custom_agent_machine_name(&custom_agent)?;
+        if super::helpers::custom_agent_takes_name(&library_names, &custom_id) {
+            refused.push(format!(
+                "{relative}: this project uses the library sub-agent `{custom_id}`, and this file holds only part of it"
+            ));
+        } else {
+            partial.push(custom_agent);
         }
     }
 
@@ -240,8 +278,8 @@ fn discover_sub_agents(
     let shares_own_name = |id: &String| {
         global_user_agents.iter().any(|global| {
             global.id == *id
-                && core::agent_machine_name("Sub-agent", &global.content, &global.id)
-                    .is_ok_and(|name| super::helpers::custom_agent_takes_name(&own_names, &name))
+                && library_machine_name(global)
+                    .is_some_and(|name| super::helpers::custom_agent_takes_name(&own_names, &name))
         })
     };
     refused_names.retain(|id| !shares_own_name(id));
@@ -256,6 +294,39 @@ fn discover_sub_agents(
         refused,
         refused_names,
     })
+}
+
+/// The library agents in `ids`, under the machine names their files have.
+fn library_bases(global_user_agents: &[GlobalUserAgent], ids: &[String]) -> Vec<CustomAgent> {
+    global_user_agents
+        .iter()
+        .filter(|global| ids.contains(&global.id))
+        .filter_map(|global| {
+            Some(CustomAgent {
+                name: library_machine_name(global)?,
+                content: global.content.clone(),
+            })
+        })
+        .collect()
+}
+
+fn library_machine_name(global: &GlobalUserAgent) -> Option<String> {
+    core::agent_machine_name("Sub-agent", &global.content, &global.id).ok()
+}
+
+/// The library id of the agent that `agent` is an unchanged copy of, if any.
+fn unchanged_library_agent<'a>(
+    global_user_agents: &'a [GlobalUserAgent],
+    agent: &CustomAgent,
+    machine_name: &str,
+) -> Option<&'a str> {
+    global_user_agents
+        .iter()
+        .find(|global| {
+            global.content == agent.content
+                && library_machine_name(global).is_some_and(|name| name == machine_name)
+        })
+        .map(|global| global.id.as_str())
 }
 
 fn stored_agent_with_machine_name<'a>(
@@ -806,7 +877,7 @@ mod tests {
         fs::write(agents_dir.join("good.md"), "---\nname: Good\n---\nFine.\n").unwrap();
 
         let project = make_project(project_dir.path());
-        let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+        let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
 
         let names: Vec<&str> = custom_agents.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, vec!["Good"]);
@@ -961,7 +1032,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["copilot".into()],
                 ..make_project(project_dir.path())
             };
-            let found = discover_sub_agents(&project, &[]).unwrap();
+            let found = discover_sub_agents(&project, &[], &[]).unwrap();
             assert!(found.user_agents.is_empty());
             let names: Vec<&str> = found.custom_agents.iter().map(|a| a.name.as_str()).collect();
             assert_eq!(names, vec!["helper", "planner"]);
@@ -990,7 +1061,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["copilot".into()],
                 ..make_project(project_dir.path())
             };
-            let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+            let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
             assert_eq!(custom_agents.len(), 1, "{custom_agents:?}");
             assert_eq!(custom_agents[0].name, "planner");
             assert_eq!(custom_agents[0].content, written);
@@ -1019,7 +1090,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["copilot".into()],
                 ..make_project(project_dir.path())
             };
-            let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+            let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
             assert_eq!(custom_agents.len(), 1, "{custom_agents:?}");
             assert_eq!(custom_agents[0].content, written);
         });
@@ -1074,7 +1145,7 @@ Inspect the repo carefully.\n\
 
         crate::core::with_test_home(home.path().to_path_buf(), || {
             let project = make_project(project_dir.path());
-            let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+            let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
             assert!(custom_agents.is_empty(), "{custom_agents:?}");
             let (_, custom_commands) = commands_on_disk(&project);
             assert!(custom_commands.is_empty(), "{custom_commands:?}");
@@ -1201,7 +1272,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["codex".into()],
                 ..make_project(project_dir.path())
             };
-            let found = discover_sub_agents(&project, std::slice::from_ref(&stored)).unwrap();
+            let found = discover_sub_agents(&project, std::slice::from_ref(&stored), &[]).unwrap();
 
             assert_eq!(found.custom_agents.len(), 1);
             assert_eq!(found.custom_agents[0].content, stored.content);
@@ -1229,7 +1300,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["kiro".into()],
                 ..make_project(project_dir.path())
             };
-            let found = discover_sub_agents(&project, std::slice::from_ref(&stored)).unwrap();
+            let found = discover_sub_agents(&project, std::slice::from_ref(&stored), &[]).unwrap();
 
             assert_eq!(found.custom_agents.len(), 1);
             assert!(found.refused.is_empty(), "{:?}", found.refused);
