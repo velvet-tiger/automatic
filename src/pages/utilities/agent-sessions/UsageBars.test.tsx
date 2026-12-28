@@ -140,9 +140,16 @@ describe("UsageBars even pace", () => {
     expect(firstBar(container)).toHaveClass("bg-warning");
   });
 
-  it("keeps the bar red at danger, even when under pace", () => {
-    const { container } = openLimits([weeklyAt(95, 0.99, { severity: "danger" })]);
-    expect(firstBar(container)).toHaveClass("bg-danger");
+  it("shows a green bar with red text at danger while under pace", () => {
+    const { container } = openLimits([weeklyAt(94, 0.97, { severity: "danger" })]);
+    expect(firstBar(container)).toHaveClass("bg-success");
+    expect(container.querySelector("button .text-danger")).toHaveTextContent("94%");
+  });
+
+  it("shows an orange bar with red text at danger while over pace", () => {
+    const { container } = openLimits([weeklyAt(95, 0.5, { severity: "danger" })]);
+    expect(firstBar(container)).toHaveClass("bg-warning");
+    expect(container.querySelector("button .text-danger")).toHaveTextContent("95%");
   });
 
   it("hides the pace when the reset time is unknown", () => {

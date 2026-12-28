@@ -732,16 +732,18 @@ describe("plan pace", () => {
     expect(paceLabel({ evenPercent: 11, usedPercent: 11, gap: 0 })).toBe("Even pace 11% · on pace");
   });
 
-  it("colours the bar green on or under pace, orange over it, and red at danger", () => {
+  it("colours the bar green on or under pace and orange over it, whatever the severity", () => {
     expect(limitBarClass(limit(6, 0.11), now)).toBe("bg-success");
     expect(limitBarClass(limit(11, 0.11), now)).toBe("bg-success");
     expect(limitBarClass(limit(40, 0.11), now)).toBe("bg-warning");
-    expect(limitBarClass(limit(95, 0.99, { severity: "danger" }), now)).toBe("bg-danger");
+    expect(limitBarClass(limit(94, 0.97, { severity: "danger" }), now)).toBe("bg-success");
+    expect(limitBarClass(limit(95, 0.5, { severity: "danger" }), now)).toBe("bg-warning");
   });
 
   it("keeps the severity colour when there is no pace", () => {
     expect(limitBarClass(limit(84, 0.11, { resetsAt: null, severity: "warning" }), now)).toBe("bg-warning");
     expect(limitBarClass(limit(6, 0.11, { resetsAt: null }), now)).toBe("bg-text-muted");
+    expect(limitBarClass(limit(95, 0.99, { resetsAt: null, severity: "danger" }), now)).toBe("bg-danger");
   });
 });
 

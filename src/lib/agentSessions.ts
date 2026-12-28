@@ -644,12 +644,11 @@ export function paceGapLabel(gap: number): string {
 }
 
 /**
- * The fill of a limit's bar: red at danger, otherwise green when used is on or
- * under even pace and orange when over it. A limit with no pace keeps the
- * colour of its severity.
+ * The fill of a limit's bar shows pace only: green when used is on or under
+ * even pace, orange when over it. The percent text shows the severity. A limit
+ * with no pace keeps the colour of its severity.
  */
 export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string {
-  if (limit.severity === "danger") return severityBarClass("danger");
   const pace = paceReading(limit, now);
   if (pace === null) return severityBarClass(limit.severity);
   return pace.gap >= 0 ? "bg-success" : "bg-warning";
