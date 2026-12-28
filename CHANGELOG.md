@@ -18,6 +18,7 @@ All notable changes to Automatic are documented here.
 - A project's Pull Requests tab lists every open pull request in its GitHub repositories, also ones that do not involve you. The Review requested, Mine, Assigned and Mentioned filters start off there.
 - The merge queue button also shows when a project has only one open session.
 - The merge queue button remembers your last choice in each project: Add to merge queue, or Add to queue and archive.
+- The Commit button in the Next Step bar remembers your last choice in each project, such as Commit and open PR.
 - While a session is in the merge queue or merging, the Next Step bar shows Archive when done. The chat is archived after its merge.
 
 ### Fixed

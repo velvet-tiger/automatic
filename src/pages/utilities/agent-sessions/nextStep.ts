@@ -737,6 +737,28 @@ function withManualCommit(action: NextStepSend): NextStepSend {
   return { ...action, choices: [ask, manual, ...rest] };
 }
 
+/** Whether `action` is the Commit button with its menu, whichever choice it runs itself. */
+export function isCommitMenu(action: NextStepAction): boolean {
+  return "choices" in action && (action.choices ?? []).some((c) => c.id === "commit");
+}
+
+/**
+ * `actions` with the Commit button running the menu entry with id
+ * `choiceId`, the last one picked in the project. The menu stays the same.
+ * Unchanged when nothing was picked, or when the menu does not offer it
+ * now, such as a merge while on the main branch.
+ */
+export function withCommitChoice(actions: NextStepActions, choiceId: string | null): NextStepActions {
+  return {
+    ...actions,
+    actions: actions.actions.map((action): NextStepAction => {
+      if (!isCommitMenu(action) || !("choices" in action)) return action;
+      const chosen = (action.choices as NextStepChoice[]).find((c) => c.id === choiceId);
+      return chosen ? ({ ...chosen, choices: action.choices } as NextStepAction) : action;
+    }),
+  };
+}
+
 /**
  * Whether `actions` still offers a button or menu entry of `kind`, so a
  * commit box or merge preview it opened can stay open.

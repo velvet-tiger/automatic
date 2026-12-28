@@ -2736,6 +2736,31 @@ export function saveQueueArchive(project: string, archiveAfter: boolean): void {
   }
 }
 
+const COMMIT_CHOICE_KEY = "automatic.agentSessions.commitChoice";
+
+/**
+ * The id of the entry last picked in the Commit button's menu in `project`,
+ * or null when none was. `project` is a local_key or name.
+ */
+export function savedCommitChoice(project: string): string | null {
+  try {
+    return localStorage.getItem(`${COMMIT_CHOICE_KEY}.${project}`);
+  } catch (e: unknown) {
+    // Storage can be unavailable. The button is then a plain Commit.
+    console.warn("[agent-sessions] could not read the saved commit choice", e);
+    return null;
+  }
+}
+
+/** Remember the entry the user picked in the Commit button's menu in `project`. */
+export function saveCommitChoice(project: string, choiceId: string): void {
+  try {
+    localStorage.setItem(`${COMMIT_CHOICE_KEY}.${project}`, choiceId);
+  } catch (e: unknown) {
+    console.warn("[agent-sessions] could not save the commit choice", e);
+  }
+}
+
 /**
  * How much of a session's conversation to show. A display preference only:
  * the agent and the saved transcript are the same in every setting.

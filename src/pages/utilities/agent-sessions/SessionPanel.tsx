@@ -782,6 +782,8 @@ export default function SessionPanel({
               {nextStep && nextActions && (
                 <div ref={nextStepRef}>
                   <NextStepBar
+                    key={session.project}
+                    project={session.project}
                     step={nextStep}
                     actions={nextActions}
                     sessionFolder={session.folder}

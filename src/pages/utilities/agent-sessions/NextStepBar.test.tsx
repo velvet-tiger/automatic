@@ -162,6 +162,37 @@ describe("Next Step bar", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
+  it("remembers the last commit choice in each project, and falls back when it is not offered", async () => {
+    const uncommitted = { ...unmerged, state: "uncommitted", uncommittedFiles: 2, aheadOfMain: 0 };
+    mockInvoke({ agent_session_models: [], agent_session_next_step: uncommitted });
+    const first = renderPanel(ended);
+    fireEvent.click(await screen.findByRole("button", { name: "Other ways to commit" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Commit and open PR" }));
+    expect(screen.getByRole("button", { name: "Commit and open PR" })).toBeInTheDocument();
+    first.unmount();
+
+    const onSend = vi.fn(() => Promise.resolve(true));
+    const second = renderPanel(ended, { onSend });
+    fireEvent.click(await screen.findByRole("button", { name: "Commit and open PR" }));
+    expect(onSend).toHaveBeenCalledWith(expect.stringContaining("open a pull request from fix/scroll into main"), []);
+    fireEvent.click(screen.getByRole("button", { name: "Other ways to commit and open pr" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Commit",
+      "Commit and merge to main",
+      "Commit and open PR",
+    ]);
+    second.unmount();
+
+    const other = renderPanel(ended, { session: { ...session, project: "other" } });
+    expect(await screen.findByRole("button", { name: "Commit" })).toBeInTheDocument();
+    other.unmount();
+
+    forgetNextStep("s1");
+    mockInvoke({ agent_session_models: [], agent_session_next_step: { ...uncommitted, branch: "main" } });
+    renderPanel(ended);
+    expect(await screen.findByRole("button", { name: "Commit" })).toBeInTheDocument();
+  });
+
   it("closes the Merge menu on Escape without sending", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(ended, { onSend });

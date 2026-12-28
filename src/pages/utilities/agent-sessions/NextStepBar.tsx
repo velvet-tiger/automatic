@@ -3,15 +3,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertCircle, ChevronDown, CircleCheck, FolderGit2, GitBranch, X } from "lucide-react";
 import { DropdownMenu } from "../../../components/DropdownMenu";
 import { mergedRefresh } from "../../../lib/mergedRefresh";
+import { saveCommitChoice, savedCommitChoice } from "../../../lib/agentSessions";
 import {
+  isCommitMenu,
   nextStepSummary,
   offersKind,
   parseNextStep,
   repositoryStepText,
   shortFolder,
+  withCommitChoice,
   type NextStep,
   type NextStepAction,
   type NextStepActions,
+  type NextStepChoice,
   type NextStepGit,
   type NextStepQueue,
   type NextStepSend,
@@ -98,9 +102,17 @@ const ACTION_BUTTON_CLASS = `${ACTION_BUTTON_BASE} px-2 rounded-md`;
 /**
  * A button with other ways to do its step: the button runs the default,
  * and the arrow beside it opens a menu of all the choices. Escape or a
- * press outside closes the menu.
+ * press outside closes the menu. `onChoose` runs a choice from the menu.
  */
-function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepGit | NextStepQueue; onRun: (action: NextStepAction) => void }) {
+function SplitActionButton({
+  action,
+  onRun,
+  onChoose,
+}: {
+  action: NextStepSend | NextStepGit | NextStepQueue;
+  onRun: (action: NextStepAction) => void;
+  onChoose: (choice: NextStepChoice) => void;
+}) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -162,7 +174,7 @@ function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepG
                 role="menuitem"
                 onClick={() => {
                   setOpen(false);
-                  onRun(choice);
+                  onChoose(choice);
                 }}
                 title={describe(choice)}
                 className="w-full px-3 py-1.5 text-[12px] text-left text-text-muted hover:bg-bg-sidebar hover:text-text-base focus:bg-bg-sidebar focus:text-text-base focus:outline-none transition-colors"
@@ -178,9 +190,17 @@ function SplitActionButton({ action, onRun }: { action: NextStepSend | NextStepG
 }
 
 /** One next-step button, split into a button and a menu when it has choices. */
-function ActionButton({ action, onRun }: { action: NextStepAction; onRun: (action: NextStepAction) => void }) {
+function ActionButton({
+  action,
+  onRun,
+  onChoose,
+}: {
+  action: NextStepAction;
+  onRun: (action: NextStepAction) => void;
+  onChoose: (choice: NextStepChoice) => void;
+}) {
   if ("choices" in action && action.choices && action.choices.length > 0) {
-    return <SplitActionButton action={action} onRun={onRun} />;
+    return <SplitActionButton action={action} onRun={onRun} onChoose={onChoose} />;
   }
   return (
     <button type="button" onClick={() => onRun(action)} title={describe(action)} className={ACTION_BUTTON_CLASS}>
@@ -323,12 +343,15 @@ function RepositoryLines({ steps }: { steps: readonly RepositoryStep[] }) {
  * A session that works on several repositories has a line for each.
  * The file count opens the Changes panel: pinned in the sidebar when the
  * session has a rail, else the sidebar, which then shows Changes itself.
+ * The Commit button runs what was last picked from its menu in `project`,
+ * the session's local_key or name.
  * `mergeQueue` is the session's place in the project's merge queue, and
  * `onFixQueue` sends the agent the request to clear what blocks it.
  */
 export default function NextStepBar({
+  project,
   step,
-  actions,
+  actions: offered,
   sessionFolder,
   mergeQueue,
   onFixQueue,
@@ -336,6 +359,7 @@ export default function NextStepBar({
   onOpenSidebar,
   onClose,
 }: {
+  project: string;
   step: NextStep;
   actions: NextStepActions;
   sessionFolder: string;
@@ -348,6 +372,8 @@ export default function NextStepBar({
   onClose: () => void;
 }) {
   const rail = useOptionalRail();
+  const [commitChoice, setCommitChoice] = useState(() => savedCommitChoice(project));
+  const actions = withCommitChoice(offered, commitChoice);
   const summary = nextStepSummary(step, sessionFolder);
   // Pinning opens the sidebar too.
   const openChanges = () => (rail ? rail.pin("changes") : onOpenSidebar());
@@ -365,6 +391,13 @@ export default function NextStepBar({
       return;
     }
     onRun(action);
+  };
+  const choose = (from: NextStepAction, choice: NextStepChoice) => {
+    if (isCommitMenu(from)) {
+      saveCommitChoice(project, choice.id);
+      setCommitChoice(choice.id);
+    }
+    run(choice);
   };
   const ask = (action: NextStepGit) => (note: string | null = null) => {
     setOpened(null);
@@ -403,7 +436,7 @@ export default function NextStepBar({
       {actions.actions.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-[21px]">
           {actions.actions.map((action) => (
-            <ActionButton key={action.id} action={action} onRun={run} />
+            <ActionButton key={action.id} action={action} onRun={run} onChoose={(choice) => choose(action, choice)} />
           ))}
         </div>
       )}
