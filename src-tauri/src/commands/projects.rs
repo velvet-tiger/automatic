@@ -51,8 +51,9 @@ struct RebuildPreview {
     categories: Vec<RebuildPreviewCategory>,
     changed: bool,
     /// Sub-agent and command files rebuild could not read, each with the
-    /// reason.  They stay on disk, and any stored version of them stays in
-    /// the project.
+    /// reason.  Rebuild leaves them on disk, and any stored version of them
+    /// stays in the project.  The next sync replaces a refused file of a
+    /// library sub-agent with the library's copy.
     refused_files: Vec<String>,
 }
 
@@ -8894,6 +8895,44 @@ mod adopt_custom_asset_tests {
                 assert!(project.custom_agents.unwrap_or_default().is_empty(), "{agents:?}");
             });
         }
+    }
+
+    /// Nothing converts an edited Kiro file back. The project keeps the
+    /// library agent it lists.
+    #[test]
+    fn rebuild_keeps_a_library_agent_whose_kiro_file_was_edited() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_library_project("kiro", &["kiro"]);
+            let path = dir.join(".kiro/agents/planner.json");
+            let content = std::fs::read_to_string(&path).expect("read");
+            assert!(content.contains("Plan."), "{content}");
+            write(&path, &content.replace("Plan.", "Plan well."));
+
+            rebuild_project("kiro").expect("rebuild");
+
+            let project: core::Project =
+                serde_json::from_str(&core::read_project("kiro").expect("read")).expect("json");
+            assert_eq!(project.user_agents, vec!["planner".to_string()]);
+            assert!(project.custom_agents.unwrap_or_default().is_empty());
+        });
+    }
+
+    /// Copilot names its files `planner.agent.md`. The project's own agent must
+    /// still be found when the file holds the library copy.
+    #[test]
+    fn rebuild_keeps_a_custom_agent_whose_copilot_file_holds_the_library_copy() {
+        use crate::agent::{Agent, GitHubCopilot};
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("copilot", &["copilot"]);
+            save_edited("copilot", |p| p.user_agents = vec!["planner".into()]);
+            let library = GitHubCopilot.convert_agent_content(LIBRARY_PLANNER, "planner");
+            let path = dir.join(".github/agents").join(GitHubCopilot.agent_file_name("planner"));
+            write(&path, &library);
+
+            rebuild_project("copilot").expect("rebuild");
+
+            assert_limited_planner_only("copilot");
+        });
     }
 
     /// A project can list a custom and a library agent of one name, from an

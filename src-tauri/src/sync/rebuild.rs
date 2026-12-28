@@ -223,7 +223,20 @@ fn discover_sub_agents(
                     }
                     continue;
                 }
-                Ok(None) => stored_agent_with_machine_name(stored, fallback_id),
+                // Nothing converts this format back, so the project keeps what
+                // it had: its own agent, or the library agent it lists.
+                Ok(None) => {
+                    let base = stored_agent_with_machine_name(&bases, fallback_id);
+                    match base.and_then(|agent| {
+                        unchanged_library_agent(&global_user_agents, agent, fallback_id)
+                    }) {
+                        Some(id) => {
+                            user_agent_ids.insert(id.to_string());
+                            None
+                        }
+                        None => base,
+                    }
+                }
                 Err(reason) => {
                     let relative = path.strip_prefix(project_dir).unwrap_or(&path);
                     eprintln!(
