@@ -122,7 +122,7 @@ function FailedLog({ status, name, onDone }: { status: DevServerStatus; name: st
     <li>
       <pre
         aria-label={`Last log lines of ${name}`}
-        className="mx-2 my-1 px-2.5 py-2 rounded-md bg-bg-base font-mono text-[10.5px] leading-relaxed text-text-base whitespace-pre overflow-x-auto custom-scrollbar"
+        className="select-text mx-2 my-1 px-2.5 py-2 rounded-md bg-bg-base font-mono text-[10.5px] leading-relaxed text-text-base whitespace-pre overflow-x-auto custom-scrollbar"
       >
         {lines.slice(-SHOWN_LOG_LINES).map((line, i) => (
           <span key={i} className={line.stream === "stderr" ? "block text-danger" : "block"}>

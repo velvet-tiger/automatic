@@ -145,7 +145,7 @@ export function CommitBox({
         </p>
       )}
       {failure !== null && (
-        <pre role="alert" aria-label="Commit failed" className="mt-2 max-h-48 overflow-auto custom-scrollbar whitespace-pre-wrap break-words rounded bg-danger/10 px-2 py-1.5 font-mono text-[11px] text-text-base">
+        <pre role="alert" aria-label="Commit failed" className="select-text mt-2 max-h-48 overflow-auto custom-scrollbar whitespace-pre-wrap break-words rounded bg-danger/10 px-2 py-1.5 font-mono text-[11px] text-text-base">
           {failure}
         </pre>
       )}
