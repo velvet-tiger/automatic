@@ -311,33 +311,35 @@ pub enum MessageOrigin {
     Engine,
 }
 
-/// Whether the orchestrator may send a message to `target`. Messages go
-/// only to sessions it started, whatever `act_on_user_sessions` says.
+/// Whether the orchestrator may send a message to `target`: a session it
+/// started, or any other with `act_on_user_sessions` on too.
 pub fn check_send(policy: &Policy, target: Target) -> Result<(), Refusal> {
     if !policy.send_message.allow {
         return Err(Refusal::new("send_message.allow", "This orchestrator may not send messages."));
     }
-    check_send_target(target)
+    check_send_target(policy, target)
 }
 
 /// [`check_send`] for a message from `origin`. A message the engine wrote
 /// skips only `send_message.allow`: that rule governs what the run says,
 /// and the engine's fixed text is not the run's. Every rule about the
-/// target still applies.
+/// target still applies, and a session the sender did not start needs
+/// `send_message.allow` whoever wrote the message.
 pub fn check_send_from(policy: &Policy, target: Target, origin: MessageOrigin) -> Result<(), Refusal> {
     match origin {
         MessageOrigin::Run => check_send(policy, target),
-        MessageOrigin::Engine => check_send_target(target),
+        MessageOrigin::Engine if target.started_by_me => check_send_target(policy, target),
+        MessageOrigin::Engine => check_send(policy, target),
     }
 }
 
-/// The send rules about the target: only a session the sender started,
-/// and never one in Allow all.
-fn check_send_target(target: Target) -> Result<(), Refusal> {
-    if !target.started_by_me {
+/// The send rules about the target: a session the sender did not start
+/// needs `act_on_user_sessions`, and one in Allow all never gets messages.
+fn check_send_target(policy: &Policy, target: Target) -> Result<(), Refusal> {
+    if !target.started_by_me && !policy.act_on_user_sessions.allow {
         return Err(Refusal::new(
-            "act_on_user_sessions",
-            "An orchestrator may send messages only to sessions it started.",
+            "act_on_user_sessions.allow",
+            "This orchestrator may send messages only to sessions it started.",
         ));
     }
     check_target_mode(target)
@@ -445,10 +447,22 @@ mod tests {
     }
 
     #[test]
-    fn user_sessions_never_get_messages_or_state_changes() {
+    fn user_sessions_get_messages_only_with_both_rules_and_never_state_changes() {
         let mut policy = preset(Preset::Custom);
+        let origins = [MessageOrigin::Run, MessageOrigin::Engine];
+        for origin in origins {
+            assert_eq!(check_send_from(&policy, USERS, origin).unwrap_err().rule, "act_on_user_sessions.allow");
+        }
         policy.act_on_user_sessions.allow = true;
-        assert_eq!(check_send(&policy, USERS).unwrap_err().rule, "act_on_user_sessions");
+        let bypass = Target { mode: PermissionMode::AllowAll, ..USERS };
+        for origin in origins {
+            assert!(check_send_from(&policy, USERS, origin).is_ok());
+            assert_eq!(check_send_from(&policy, bypass, origin).unwrap_err().rule, "session.permission_mode");
+        }
+        policy.send_message.allow = false;
+        for origin in origins {
+            assert_eq!(check_send_from(&policy, USERS, origin).unwrap_err().rule, "send_message.allow");
+        }
         assert_eq!(check_control(USERS).unwrap_err().rule, "act_on_user_sessions");
         assert!(check_control(MINE).is_ok());
     }
@@ -574,7 +588,7 @@ mod tests {
         assert_eq!(check_send_from(&policy, MINE, MessageOrigin::Run).unwrap_err().rule, "send_message.allow");
         assert!(check_send_from(&policy, MINE, MessageOrigin::Engine).is_ok());
         let users = check_send_from(&policy, USERS, MessageOrigin::Engine).unwrap_err();
-        assert_eq!(users.rule, "act_on_user_sessions");
+        assert_eq!(users.rule, "send_message.allow", "the engine skips the send rule only for its own workers");
         let bypass = Target { started_by_me: true, mode: PermissionMode::AllowAll };
         assert_eq!(check_send_from(&policy, bypass, MessageOrigin::Engine).unwrap_err().rule, "session.permission_mode");
     }

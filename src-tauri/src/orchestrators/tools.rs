@@ -202,13 +202,11 @@ const PAUSED_BY_USER: &str = "the user paused the session, so only they can rest
 
 /// Why a message from orchestrator `sender`, written by `origin`, may not
 /// go to `worker` now, or `None` when it may. The sender's send rules
-/// apply as [`policy::check_send_from`] reads them for `origin` (its own
-/// workers only, never one in Allow all, and `send_message.allow` unless
-/// the engine wrote the message), the sender must not be paused, the
-/// worker must be running, not paused by the user and not open in front of
-/// the user, and waking
-/// an idle worker needs a free slot for its unit of work. `workers` is
-/// every worker, read under the start lock. Reads nothing else.
+/// apply as [`policy::check_send_from`] reads them for `origin`, the
+/// sender must not be paused, the worker must be running, not paused by
+/// the user and not open in front of the user, and waking an idle worker
+/// of its own needs a free slot for its unit of work. `workers` is every
+/// worker, read under the start lock. Reads nothing else.
 fn why_not_send(
     control: &dyn SessionControl,
     sender: &Orchestrator,
@@ -237,8 +235,9 @@ fn why_not_send(
     }
     // A message wakes an idle worker, so it needs a free slot, as
     // `orch_send` does. A review's verdict usually finds one, freed by the
-    // review as it finished.
-    if !worker.holds_slot() {
+    // review as it finished. A session it did not start holds none of its
+    // slots.
+    if target.started_by_me && !worker.holds_slot() {
         let load = live_load(&sender.id, workers, Some(slot_unit(&sender.id, worker, workers)));
         if let Err(refusal) = policy::check_live_workers(&sender.policy, load) {
             return Some(refusal.message);
@@ -1700,7 +1699,8 @@ impl Toolbox {
         Ok(session_id)
     }
 
-    /// `orch_send`: message a worker this orchestrator started. A repeated
+    /// `orch_send`: message a worker this orchestrator started, or any
+    /// session in its scope with `act_on_user_sessions` on. A repeated
     /// client id sends nothing: the id is reserved before the message goes,
     /// and freed again only if it fails.
     pub async fn send(self: &Arc<Self>, grant: &Grant, params: SendParams) -> Result<String, String> {
@@ -1717,7 +1717,8 @@ impl Toolbox {
         if worker.reviews.is_some() {
             return Err("That session is a review. Automatic writes its brief; orchestrators do not message it.".into());
         }
-        if let Err(refusal) = policy::check_send(&scope.orchestrator.policy, target_of(&worker, id)) {
+        let aimed = target_of(&worker, id);
+        if let Err(refusal) = policy::check_send(&scope.orchestrator.policy, aimed) {
             return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), Some(&worker.id), &params.reason, refusal).await);
         }
         if !worker.running {
@@ -1730,7 +1731,7 @@ impl Toolbox {
         // Held to the end of the send, as a start holds it, so two calls
         // cannot both take the last slot. Waking an idle worker sets it
         // working, so it needs a free slot; one that holds a slot already
-        // adds nothing.
+        // adds nothing. A session it did not start holds none of its slots.
         let _held = self.start_lock.lock().await;
         let workers = self.workers_off_thread().await?;
         let current = workers.iter().find(|w| w.id == worker.id);
@@ -1739,7 +1740,7 @@ impl Toolbox {
             return Err(format!("The message was not sent: {}.", PAUSED_BY_USER));
         }
         let busy = current.is_some_and(WorkerInfo::holds_slot);
-        if !busy {
+        if aimed.started_by_me && !busy {
             let load = live_load(id, &workers, current.map(|w| slot_unit(id, w, &workers)));
             if let Err(refusal) = policy::check_live_workers(&scope.orchestrator.policy, load) {
                 return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), Some(&worker.id), &params.reason, refusal).await);
@@ -3057,7 +3058,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_restart_review", async move { toolbox.restart_review(&call, params.0).await }).await
     }
 
-    #[tool(name = "orch_send", description = "Send a message to a running worker, steering it if it is mid-turn. Give each message a unique client_id: a repeat with the same id sends nothing.")]
+    #[tool(name = "orch_send", description = "Send a message to a running session, steering it if it is mid-turn. A session you did not start takes one only if the user lets you act on such sessions. Give each message a unique client_id: a repeat with the same id sends nothing.")]
     async fn orch_send(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -4325,7 +4326,7 @@ pub(crate) mod tests {
         add_theirs(&f, true);
         assert!(f.toolbox.answer(&f.grant, answer_to("theirs")).unwrap_err().contains("call orch_escalate"));
         assert!(f.toolbox.send(&f.grant, send_params("theirs", "c1")).await.unwrap_err().contains("call orch_escalate"));
-        assert_eq!(item_keys(&f), ["policy: act_on_user_sessions.allow", "policy: act_on_user_sessions"]);
+        assert_eq!(item_keys(&f), ["policy: act_on_user_sessions.allow"], "both refusals share one item");
     }
 
     #[tokio::test]
@@ -4336,11 +4337,12 @@ pub(crate) mod tests {
             .update(ORCH, |o| {
                 o.policy.act_on_user_sessions.allow = true;
                 o.policy.answer_question.allow = false;
+                o.policy.send_message.allow = false;
             })
             .unwrap();
         assert!(f.toolbox.answer(&f.grant, answer_to("users")).unwrap_err().contains("call orch_escalate"));
         assert!(f.toolbox.send(&f.grant, send_params("users", "c1")).await.unwrap_err().contains("call orch_escalate"));
-        assert_eq!(item_keys(&f), ["policy: answer_question.allow", "policy: act_on_user_sessions"]);
+        assert_eq!(item_keys(&f), ["policy: answer_question.allow", "policy: send_message.allow"]);
         f.ledgers.update(ORCH, |l| Ok(l.approvals.clear())).unwrap();
         assert!(f.toolbox.set_state(&f.grant, state_params("users"), StateChange::Hold).await.unwrap_err().contains("call orch_escalate"));
         assert_eq!(item_keys(&f), ["policy: act_on_user_sessions"]);
@@ -4618,20 +4620,22 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn sends_need_the_rule_and_go_only_to_its_own_workers() {
+    async fn sends_need_the_rule_and_reach_other_sessions_only_with_the_setting() {
         let triage = fixture(Preset::Triage);
         triage.control.workers.lock().unwrap().push(my_worker("w1", "p"));
         let err = triage.toolbox.send(&triage.grant, send_params("w1", "c1")).await.unwrap_err();
         assert!(err.contains("send_message.allow"), "{}", err);
 
-        let custom = fixture(Preset::Custom);
-        let mut o = custom.records.load(ORCH).unwrap();
-        o.policy.act_on_user_sessions.allow = true;
-        custom.records.save(&o).unwrap();
+        // Every slot is taken, which does not matter to a session that is
+        // not its worker.
+        let custom = at_the_worker_limit();
         custom.control.workers.lock().unwrap().push(worker("users", "p"));
         let err = custom.toolbox.send(&custom.grant, send_params("users", "c2")).await.unwrap_err();
-        assert!(err.contains("act_on_user_sessions"), "{}", err);
+        assert!(err.contains("act_on_user_sessions.allow"), "{}", err);
         assert!(custom.control.sent.lock().unwrap().is_empty());
+        custom.records.update(ORCH, |o| o.policy.act_on_user_sessions.allow = true).unwrap();
+        assert_eq!(custom.toolbox.send(&custom.grant, send_params("users", "c2")).await.unwrap(), "Sent.");
+        assert_eq!(custom.control.sent.lock().unwrap().len(), 1);
     }
 
     /// Fixture [`Preset::Custom`] with its four slots taken by working
@@ -5401,7 +5405,7 @@ pub(crate) mod tests {
 
         f.control.workers.lock().unwrap()[0].orchestrator_id = Some("5a5a5a5a-1111-4222-8333-444455556666".into());
         let others = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
-        assert_eq!(others[0].result, held("An orchestrator may send messages only to sessions it started."));
+        assert_eq!(others[0].result, held("This orchestrator may not send messages."));
         f.control.workers.lock().unwrap()[0].orchestrator_id = Some(ORCH.into());
 
         f.records.update(ORCH, |o| o.paused = true).unwrap();
