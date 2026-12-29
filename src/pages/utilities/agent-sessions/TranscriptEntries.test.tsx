@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { TranscriptEntries } from "./SessionPanel";
-import type { SubagentEntry, TranscriptEntry } from "../../../lib/agentSessions";
+import { applyEvent, EMPTY_SESSION, type SubagentEntry, type TranscriptEntry } from "../../../lib/agentSessions";
 
 const report: SubagentEntry = {
   kind: "subagent",
@@ -109,5 +109,26 @@ describe("TranscriptEntries subagent rows", () => {
     const transcript = screen.getByLabelText("Transcript of Count files");
     expect(within(transcript).queryByText("Glob")).not.toBeInTheDocument();
     expect(within(transcript).getByText("Found two.")).toBeInTheDocument();
+  });
+});
+
+describe("Allow all approvals", () => {
+  it.each(["all", "hideTools"] as const)("groups approvals across tool rows in %s", (verbosity) => {
+    const start = applyEvent(EMPTY_SESSION, { type: "modeChanged", mode: "allowAll", nextTurn: false });
+    const first = applyEvent(start, { type: "permissionAutoAllowed", title: "automatic", detail: "list contexts" });
+    const tool: TranscriptEntry = { kind: "tool", toolCallId: "t", name: "Shell", title: "Count", status: "completed", output: "" };
+    const next = applyEvent({ ...first, entries: [...first.entries, tool] }, {
+      type: "permissionAutoAllowed", title: "wc", detail: "wc -l src/App.tsx",
+    });
+    const end = applyEvent(next, { type: "modeChanged", mode: "readOnly", nextTurn: false });
+    render(<TranscriptEntries sessionId="s-1" entries={end.entries} verbosity={verbosity} />);
+
+    expect(screen.getByText("Permission mode: Allow all.")).toBeVisible();
+    expect(screen.getByText("Permission mode: Read only.")).toBeVisible();
+    const summary = screen.getByText("2 actions allowed without asking");
+    expect(screen.getByText("list contexts")).not.toBeVisible();
+    fireEvent.click(summary);
+    expect(screen.getByText("list contexts")).toBeVisible();
+    expect(screen.getByText("wc -l src/App.tsx")).toBeVisible();
   });
 });

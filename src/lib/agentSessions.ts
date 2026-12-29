@@ -3468,7 +3468,8 @@ export interface GitNoticeDetail {
 
 /** A line Automatic adds to the chat. `text` is the whole line as plain text. */
 export type NoticeEntry =
-  | { kind: "notice"; topic: Exclude<NoticeTopic, "git" | "gitStopped" | "sessionStarted" | "sessionKept">; text: string }
+  | { kind: "notice"; topic: Exclude<NoticeTopic, "permission" | "git" | "gitStopped" | "sessionStarted" | "sessionKept">; text: string }
+  | { kind: "notice"; topic: "permission"; text: string; approval?: string }
   /** A session the agent asked for started, or was kept after it ended or failed. `sessionId` opens it. */
   | { kind: "notice"; topic: "sessionStarted" | "sessionKept"; text: string; sessionId: string }
   | { kind: "notice"; topic: "git"; text: string; git: GitNoticeDetail }
@@ -3915,7 +3916,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "retryCancelled":
       return { ...view, entries: [...view.entries, { kind: "notice", topic: "retry", text: "Retry cancelled." }] };
     case "permissionAutoAllowed":
-      return { ...view, entries: [...view.entries, autoAllowedNotice(event.title)] };
+      return { ...view, entries: [...view.entries, autoAllowedNotice(event.title, view.mode === "allowAll" ? event.detail || event.title : undefined)] };
     case "authRequired":
       return { ...view, entries: [...view.entries, { kind: "notice", topic: "problem", text: event.hint }] };
     case "error":
@@ -4356,8 +4357,9 @@ export function subagentTotalTokens(subagents: readonly SubagentEntry[]): number
   return reported.reduce((sum, s) => sum + (s.usage?.totalTokens ?? 0), 0);
 }
 
-/** One item in the transcript as shown: an entry, or a run of subagents. */
+/** One item in the transcript as shown: an entry, grouped approvals or grouped subagents. */
 export type TranscriptItem =
+  | { kind: "approvals"; actions: string[]; key: number }
   | { kind: "entry"; entry: TranscriptEntry; key: number }
   | { kind: "subagents"; subagents: SubagentEntry[]; key: number };
 
@@ -4368,7 +4370,18 @@ export type TranscriptItem =
  */
 export function groupSubagents(entries: { entry: TranscriptEntry; index: number }[]): TranscriptItem[] {
   const items: TranscriptItem[] = [];
+  let actions: string[] | undefined;
   for (const { entry, index } of entries) {
+    if (entry.kind === "notice" && entry.topic === "permission" && entry.approval !== undefined) {
+      if (!actions) {
+        actions = [];
+        items.push({ kind: "approvals", actions, key: index });
+      }
+      actions.push(entry.approval);
+      continue;
+    }
+    // Cursor emits the tool row before each approval. Keep the same group at both verbosity levels.
+    if (entry.kind !== "tool") actions = undefined;
     const last = items[items.length - 1];
     if (entry.kind !== "subagent") {
       items.push({ kind: "entry", entry, key: index });
@@ -4433,8 +4446,8 @@ function closeLastText(entries: TranscriptEntry[]): TranscriptEntry[] {
 }
 
 /** The transcript line for an action Automatic allowed itself: under Allow all, or a call to a tool of its own. */
-export function autoAllowedNotice(title: string): TranscriptEntry {
-  return { kind: "notice", topic: "permission", text: `Allowed without asking: ${title}` };
+export function autoAllowedNotice(title: string, approval?: string): NoticeEntry {
+  return { kind: "notice", topic: "permission", text: `Allowed without asking: ${title}`, approval };
 }
 
 function modeNotice(mode: PermissionMode, nextTurn: boolean): TranscriptEntry {

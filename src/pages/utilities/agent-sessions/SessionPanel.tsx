@@ -1189,7 +1189,17 @@ function EntryList({ entries, verbosity, engineLinks, onRunCommand, requests, li
           .map((entry, index) => ({ entry, index }))
           .filter(({ entry }) => isEntryVisible(entry, verbosity)),
       ).map((item) =>
-        item.kind === "subagents" ? (
+        item.kind === "approvals" ? (
+          <details key={item.key} className="group text-[12px] text-text-muted">
+            <summary className="flex items-center gap-1.5 cursor-pointer select-none hover:text-text-base">
+              <ChevronRight size={12} className="transition-transform group-open:rotate-90" />
+              {item.actions.length} {item.actions.length === 1 ? "action" : "actions"} allowed without asking
+            </summary>
+            <ol className="mt-1 ml-5 list-decimal list-inside font-mono whitespace-pre-wrap break-words max-h-64 overflow-y-auto custom-scrollbar">
+              {item.actions.map((action, index) => <li key={index}>{action}</li>)}
+            </ol>
+          </details>
+        ) : item.kind === "subagents" ? (
           <SubagentGroup key={item.key} subagents={item.subagents} renderDetail={renderDetail} waiting={waiting} />
         ) : (
           <Entry
