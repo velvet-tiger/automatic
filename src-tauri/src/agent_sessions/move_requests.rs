@@ -20,8 +20,10 @@ use super::events::{MoveRequest, SessionEvent};
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct MoveSessionParams {
-    /// The project this session belongs in, by name or key, as
-    /// automatic_list_projects gives them.
+    /// The project this session belongs in, by its exact name or its key.
+    /// Any open project on this machine works, also one that
+    /// automatic_list_projects does not list. Ask the user for the name if
+    /// you do not know it.
     pub project: String,
     /// Why the session belongs there, in one line, for the user.
     pub reason: String,
@@ -46,14 +48,16 @@ pub fn just_declined(events: &[SessionEvent], project: &str) -> bool {
         .any(|event| matches!(event, SessionEvent::MoveDeclined { project: declined, .. } if declined == project))
 }
 
-/// What the agent hears after it proposed `request`.
+/// What the agent hears after it proposed `request`. It leaves out the
+/// folder, since the agent may have no right to read about that project
+/// until the user moves the session there.
 pub fn asked_text(request: &MoveRequest) -> String {
     format!(
         "Asked the user to move this session to {}. It has NOT moved. Only the user can move it, from the card in the \
          chat, once your turn has ended, and they may decline. End your turn now, and do not work on the task here or \
-         say that the session moved. After a move you start again in {}, and the user's next message carries this \
+         say that the session moved. After a move you start again in that project's folder, and the user's next message carries this \
          conversation over.",
-        request.project_name, request.folder
+        request.project_name
     )
 }
 
@@ -87,6 +91,13 @@ mod tests {
         assert!(open_move(&[asked("m1"), declined()]).is_none());
         assert!(open_move(&[asked("m1"), moved()]).is_none(), "a move by hand closes it too");
         assert_eq!(open_move(&[asked("m1"), declined(), asked("m2")]).unwrap().request_id, "m2");
+    }
+
+    #[test]
+    fn the_agent_is_not_told_the_projects_folder() {
+        let events = [asked("m1")];
+        let text = asked_text(open_move(&events).unwrap());
+        assert!(text.contains("Site") && !text.contains("/work/site"), "{}", text);
     }
 
     #[test]

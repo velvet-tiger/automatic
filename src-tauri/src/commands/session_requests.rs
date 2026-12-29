@@ -461,24 +461,44 @@ fn prepare_request(asker: &str, params: &StartSessionParams) -> Result<SessionRe
     Ok(request)
 }
 
-/// The move of `record`'s session that `params` propose: to any registered
-/// project that is not read-only or archived. Blocks.
-fn proposed_move(record: &SessionRecord, params: &MoveSessionParams) -> Result<MoveRequest, String> {
+/// The one refusal an agent hears for a project it cannot propose. The
+/// project may be outside what the agent may read, so this does not say
+/// whether it exists, is shared by several, or is closed.
+const NO_SUCH_TARGET: &str = "No open project can be proposed by that name or key. Pass the exact name the user gave, or one from automatic_list_projects. The user can also move the session from its right-click menu.";
+
+/// A project a session can move to.
+struct MoveTo {
+    key: String,
+    name: String,
+    folder: String,
+}
+
+/// The registered project `ident` names, when it is neither read-only nor
+/// archived. The error says why not, so it is for the user only. Blocks.
+fn move_target(ident: &str) -> Result<MoveTo, String> {
     let index = crate::core::ProjectKeyIndex::load()?;
-    let named = params.project.trim();
-    let found = index.resolve(named).ok_or_else(|| {
-        format!("No single project is called \"{}\". Pass a key or name from automatic_list_projects.", named)
-    })?;
-    let project = crate::core::checkout_ident(found).to_string();
-    sessions_cmd::refuse_move(record, &project)?;
-    if let Some(reason) = closed_reason(&project)? {
+    let found = index.resolve(ident).ok_or_else(|| format!("No single project is called \"{}\"", ident))?;
+    let key = crate::core::checkout_ident(found).to_string();
+    if let Some(reason) = closed_reason(&key)? {
         return Err(reason);
     }
+    let folder = sessions_cmd::project_folder(&key)?.to_string_lossy().into_owned();
+    Ok(MoveTo { key, name: found.name.clone(), folder })
+}
+
+/// The move of `record`'s session that `params` propose: to any registered
+/// project that is open. Its errors go to the agent. Blocks.
+fn proposed_move(record: &SessionRecord, params: &MoveSessionParams) -> Result<MoveRequest, String> {
+    let target = move_target(params.project.trim()).map_err(|e| {
+        eprintln!("[automatic] agent session {} proposed a move that was refused: {}", record.id, e);
+        NO_SUCH_TARGET.to_string()
+    })?;
+    sessions_cmd::refuse_move(record, &target.key)?;
     let request = MoveRequest {
         request_id: uuid::Uuid::new_v4().to_string(),
-        folder: sessions_cmd::project_folder(&project)?.to_string_lossy().into_owned(),
-        project_name: found.name.clone(),
-        project,
+        project: target.key,
+        project_name: target.name,
+        folder: target.folder,
         reason: params.reason.trim().to_string(),
     };
     check_move_text(&request)?;
@@ -487,14 +507,15 @@ fn proposed_move(record: &SessionRecord, params: &MoveSessionParams) -> Result<M
 
 /// Refuse the approved move `request` of `record`'s session when it could
 /// not be proposed now, or when its project was renamed or moved since the
-/// card was drawn. Blocks.
+/// card was drawn. Its errors go to the user. Blocks.
 fn check_move(record: &SessionRecord, request: &MoveRequest) -> Result<(), String> {
-    let params = MoveSessionParams { project: request.project.clone(), reason: request.reason.clone() };
-    let now = proposed_move(record, &params)?;
-    if (&now.project, &now.project_name, &now.folder) != (&request.project, &request.project_name, &request.folder) {
+    let now = move_target(&request.project)?;
+    sessions_cmd::refuse_move(record, &now.key)?;
+    check_move_text(request)?;
+    if (&now.key, &now.name, &now.folder) != (&request.project, &request.project_name, &request.folder) {
         return Err(format!(
             "The project {} was moved or renamed since the agent asked. It is now {} in {}. Choose Not now, then move the session from its right-click menu.",
-            request.project_name, now.project_name, now.folder
+            request.project_name, now.name, now.folder
         ));
     }
     Ok(())
