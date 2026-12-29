@@ -1,11 +1,37 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Brain, MessageSquarePlus, Quote } from "lucide-react";
 
 /** Marks an assistant reply in the conversation. Only text selected inside one offers the menu. */
 export const ASSISTANT_REPLY_ATTR = "data-assistant-reply";
 
-/** Height of the menu plus a gap, so it sits above the selection. */
-const MENU_OFFSET = 40;
+/** The gap the menu keeps from the selection and from its container's edges, in pixels. */
+const MENU_GAP = 8;
+
+/** The selection's edges, in pixels from the container's top-left corner. */
+interface SelectionEdges {
+  left: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Where a menu of size `menu` goes inside `container`. It opens above the
+ * selection, or below it when there is no room above. When neither side has
+ * room, such as a selection taller than the container, it sits at the top.
+ * It moves left only as far as it must to stay inside. Pure.
+ */
+function placeSelectionMenu(
+  selection: SelectionEdges,
+  menu: { width: number; height: number },
+  container: { width: number; height: number },
+): { left: number; top: number } {
+  const left = Math.max(MENU_GAP, Math.min(selection.left, container.width - menu.width - MENU_GAP));
+  const above = selection.top - menu.height - MENU_GAP;
+  const below = selection.bottom + MENU_GAP;
+  if (above >= MENU_GAP) return { left, top: Math.min(above, container.height - menu.height - MENU_GAP) };
+  const fitsBelow = below + menu.height + MENU_GAP <= container.height;
+  return { left, top: fitsBelow ? Math.max(MENU_GAP, below) : MENU_GAP };
+}
 
 /**
  * The selected text when the whole selection sits inside one element marked
@@ -48,7 +74,8 @@ export function SelectionMenu({
   onNewSession?: ((text: string) => void) | null;
   blockAttr?: string;
 }) {
-  const [menu, setMenu] = useState<{ text: string; left: number; top: number } | null>(null);
+  const [menu, setMenu] = useState<{ text: string; selection: SelectionEdges } | null>(null);
+  const [position, setPosition] = useState({ left: MENU_GAP, top: MENU_GAP });
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -64,11 +91,23 @@ export function SelectionMenu({
       }
       const rect = selection.getRangeAt(0).getBoundingClientRect();
       const base = box.getBoundingClientRect();
-      setMenu({ text, left: Math.max(8, rect.left - base.left), top: Math.max(8, rect.top - base.top - MENU_OFFSET) });
+      setMenu({
+        text,
+        selection: { left: rect.left - base.left, top: rect.top - base.top, bottom: rect.bottom - base.top },
+      });
     };
     area.addEventListener("mouseup", onMouseUp);
     return () => area.removeEventListener("mouseup", onMouseUp);
   }, [container, conversation, blockAttr]);
+
+  // Placed before the browser paints, because the menu's size depends on
+  // which items it shows.
+  useLayoutEffect(() => {
+    const element = menuRef.current;
+    const box = container.current;
+    if (!menu || !element || !box) return;
+    setPosition(placeSelectionMenu(menu.selection, element.getBoundingClientRect(), box.getBoundingClientRect()));
+  }, [menu, container]);
 
   useEffect(() => {
     if (!menu) return;
@@ -88,14 +127,14 @@ export function SelectionMenu({
 
   if (!menu || (!onSave && !onQuote && !onNewSession)) return null;
   const itemClass =
-    "flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] text-[12px] text-text-base hover:bg-surface-hover transition-colors";
+    "flex items-center gap-1.5 whitespace-nowrap px-2.5 py-1 rounded-[5px] text-[12px] text-text-base hover:bg-surface-hover transition-colors";
   return (
     <div
       ref={menuRef}
       role="menu"
       aria-label="Selected text"
-      style={{ left: menu.left, top: menu.top }}
-      className="absolute z-40 flex gap-0.5 p-0.5 rounded-lg bg-bg-sidebar border border-border-strong/40 shadow-lg"
+      style={position}
+      className="absolute z-40 flex flex-wrap w-max max-w-[calc(100%-16px)] gap-0.5 p-0.5 rounded-lg bg-bg-sidebar border border-border-strong/40 shadow-lg"
     >
       {onSave && (
         <button
@@ -107,7 +146,7 @@ export function SelectionMenu({
             setMenu(null);
           }}
         >
-          <Brain size={12} aria-hidden="true" />
+          <Brain size={12} className="shrink-0" aria-hidden="true" />
           Save as memory
         </button>
       )}
@@ -121,7 +160,7 @@ export function SelectionMenu({
             setMenu(null);
           }}
         >
-          <Quote size={12} aria-hidden="true" />
+          <Quote size={12} className="shrink-0" aria-hidden="true" />
           Quote in message
         </button>
       )}
@@ -135,7 +174,7 @@ export function SelectionMenu({
             setMenu(null);
           }}
         >
-          <MessageSquarePlus size={12} aria-hidden="true" />
+          <MessageSquarePlus size={12} className="shrink-0" aria-hidden="true" />
           Open in new session
         </button>
       )}
