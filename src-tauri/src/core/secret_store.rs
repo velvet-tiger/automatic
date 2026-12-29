@@ -340,7 +340,9 @@ fn deleted_from_either(
 use memory as backend;
 
 #[cfg(test)]
-pub(crate) use memory::{set_fault as set_test_fault, Fault as TestFault};
+pub(crate) use memory::{
+    holds as test_store_holds, set_fault as set_test_fault, Fault as TestFault,
+};
 
 #[cfg(all(not(test), not(debug_assertions)))]
 use system as backend;
@@ -839,6 +841,12 @@ mod memory {
         DeleteRefused,
         /// A store fails and the old value stays. Reads still work.
         StoreRefused,
+    }
+
+    /// Whether any account holds `secret`. Tests share the map, so ask only
+    /// for a secret that one test uses.
+    pub(crate) fn holds(secret: &str) -> bool {
+        secrets().lock().expect("secrets").values().any(|stored| stored == secret)
     }
 
     fn faults() -> &'static Mutex<HashMap<String, Fault>> {

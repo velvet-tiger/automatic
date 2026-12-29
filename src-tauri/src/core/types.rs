@@ -591,6 +591,13 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_auto_commit: Option<bool>,
 
+    /// The tracker that holds this project's tasks, and the account that reads
+    /// it. Stored only in the registry pointer, so a repository can never
+    /// choose where tasks come from. Change it with
+    /// `tasks::save_task_tracker`; `save_project` keeps the stored value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_task_tracker: Option<super::tasks::StoredTaskTracker>,
+
     /// Set when an agent registered this project over MCP, until the user keeps
     /// it in the app. Until then agents cannot read its contexts or project
     /// details, and it is nobody's peer, or an agent could make any folder a

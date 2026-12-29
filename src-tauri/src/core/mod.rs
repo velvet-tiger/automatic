@@ -90,6 +90,7 @@ pub(crate) mod store_reads;
 mod skills;
 mod subagents;
 pub mod task_log;
+pub mod tasks;
 mod templates;
 mod third_party_licences;
 pub mod tools;
