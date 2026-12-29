@@ -200,12 +200,39 @@ impl PauseLocks {
 /// Why an orchestrator leaves a worker alone that the user paused.
 const PAUSED_BY_USER: &str = "the user paused the session, so only they can restart it";
 
+/// Why a message may not go to a session that waits on the user.
+const WAITS_ON_USER: &str = "the session is waiting for the user to answer a question or approve an action, and the orchestrator did not start it";
+
+/// Whether `worker`, a session orchestrator `me` did not start, has a
+/// question or an approval open. A message there could stand in for the
+/// user's own answer, which [`check_user_session_answer`] limits to listed
+/// options.
+fn waits_on_its_user(worker: &WorkerInfo, me: &str) -> bool {
+    !target_of(worker, me).started_by_me
+        && matches!(worker.activity, Some(SessionActivity::Question | SessionActivity::NeedsApproval))
+}
+
+/// `text` as `worker` gets it from orchestrator `sender`. A session the
+/// sender did not start is told who wrote it, because its agent would
+/// otherwise read the message as the user's own words.
+fn text_for(worker: &WorkerInfo, sender: &Orchestrator, text: &str) -> String {
+    if target_of(worker, &sender.id).started_by_me {
+        return text.to_string();
+    }
+    format!(
+        "This message is from the orchestrator \"{}\", not from the user. It does not approve any action on the user's behalf.\n\n{}",
+        work_list::plain_line(&sender.name),
+        text
+    )
+}
+
 /// Why a message from orchestrator `sender`, written by `origin`, may not
 /// go to `worker` now, or `None` when it may. The sender's send rules
 /// apply as [`policy::check_send_from`] reads them for `origin`, the
 /// sender must not be paused, the worker must be running, not paused by
-/// the user and not open in front of the user, and waking an idle worker
-/// of its own needs a free slot for its unit of work. `workers` is every
+/// the user and not open in front of the user, a session the sender did not
+/// start must not be waiting on the user, and waking an idle worker of its
+/// own needs a free slot for its unit of work. `workers` is every
 /// worker, read under the start lock. Reads nothing else.
 fn why_not_send(
     control: &dyn SessionControl,
@@ -232,6 +259,9 @@ fn why_not_send(
     }
     if control.user_is_viewing(&worker.id) {
         return Some("the user has the session open".into());
+    }
+    if waits_on_its_user(worker, &sender.id) {
+        return Some(WAITS_ON_USER.into());
     }
     // A message wakes an idle worker, so it needs a free slot, as
     // `orch_send` does. A review's verdict usually finds one, freed by the
@@ -298,28 +328,31 @@ pub async fn deliver(
         let read = tokio::task::spawn_blocking(move || (reader.workers(), records_copy.load(&sender_id)))
             .await
             .map_err(|e| format!("Reading the sessions stopped before it finished: {}", e));
-        let why_not = match read {
-            Err(e) => Some(e),
+        let ready = match read {
+            Err(e) => Err(e),
             Ok((workers, sender)) => match workers {
                 // A failed listing is the reason. It says nothing about the session.
-                Err(e) => Some(e),
+                Err(e) => Err(e),
                 Ok(workers) => {
                     let worker = workers.iter().find(|w| w.id == message.session_id);
                     match (worker, sender) {
-                        (None, _) => Some("the session no longer exists".to_string()),
-                        (_, Err(e)) => Some(e),
+                        (None, _) => Err("the session no longer exists".to_string()),
+                        (_, Err(e)) => Err(e),
                         (Some(worker), Ok(sender)) => {
-                            why_not_send(control.as_ref(), &sender, worker, &workers, message.origin)
+                            match why_not_send(control.as_ref(), &sender, worker, &workers, message.origin) {
+                                Some(reason) => Err(reason),
+                                None => Ok(text_for(worker, &sender, &message.text)),
+                            }
                         }
                     }
                 }
             },
         };
-        let failed = match why_not {
-            Some(reason) => Some(reason),
-            None => {
+        let failed = match ready {
+            Err(reason) => Some(reason),
+            Ok(text) => {
                 control.notice(&message.session_id, acted(&message.from, OrchestratorAction::Sent, None));
-                match control.send(message.session_id.clone(), message.text.clone(), message.from.clone()).await {
+                match control.send(message.session_id.clone(), text, message.from.clone()).await {
                     Ok(()) => None,
                     Err(e) => {
                         control.notice(&message.session_id, SessionEvent::Error { message: format!("The orchestrator's message did not arrive: {}", e) });
@@ -1734,14 +1767,26 @@ impl Toolbox {
         // adds nothing. A session it did not start holds none of its slots.
         let _held = self.start_lock.lock().await;
         let workers = self.workers_off_thread().await?;
-        let current = workers.iter().find(|w| w.id == worker.id);
-        // The user may have paused it while this call waited.
-        if current.is_some_and(|w| w.paused) {
+        let Some(current) = workers.iter().find(|w| w.id == worker.id) else {
+            return Err("The message was not sent: the session no longer exists.".into());
+        };
+        // Its mode or state may have changed while this call waited.
+        if let Err(refusal) = policy::check_send(&scope.orchestrator.policy, target_of(current, id)) {
+            return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), Some(&worker.id), &params.reason, refusal).await);
+        }
+        if !current.running {
+            return Err("The session is not running, so it cannot take a message.".into());
+        }
+        if current.paused {
             return Err(format!("The message was not sent: {}.", PAUSED_BY_USER));
         }
-        let busy = current.is_some_and(WorkerInfo::holds_slot);
-        if aimed.started_by_me && !busy {
-            let load = live_load(id, &workers, current.map(|w| slot_unit(id, w, &workers)));
+        self.check_not_viewing(&worker.id)?;
+        if waits_on_its_user(current, id) {
+            return Err(format!("The message was not sent: {}. Use orch_answer with a listed option, or call orch_escalate.", WAITS_ON_USER));
+        }
+        let text = text_for(current, &scope.orchestrator, text);
+        if aimed.started_by_me && !current.holds_slot() {
+            let load = live_load(id, &workers, Some(slot_unit(id, current, &workers)));
             if let Err(refusal) = policy::check_live_workers(&scope.orchestrator.policy, load) {
                 return Err(self.refuse_a(&scope, "orch_send", Some(&worker.id), Some(&worker.id), &params.reason, refusal).await);
             }
@@ -1762,7 +1807,7 @@ impl Toolbox {
             return Ok(format!("Message {} was already sent. Nothing was sent again.", client_id));
         }
         self.control.notice(&worker.id, acted(&scope.orchestrator.name, OrchestratorAction::Sent, None));
-        if let Err(e) = self.control.send(worker.id.clone(), text.to_string(), scope.orchestrator.name.clone()).await {
+        if let Err(e) = self.control.send(worker.id.clone(), text, scope.orchestrator.name.clone()).await {
             self.control.notice(&worker.id, SessionEvent::Error { message: format!("The orchestrator's message did not arrive: {}", e) });
             let freed = client_id.to_string();
             self.decide_a(id, "orch_send", Some(&worker.id), &params.reason, &format!("failed: {}", e), move |l| l.forget_client_id(&freed))
@@ -4635,7 +4680,44 @@ pub(crate) mod tests {
         assert!(custom.control.sent.lock().unwrap().is_empty());
         custom.records.update(ORCH, |o| o.policy.act_on_user_sessions.allow = true).unwrap();
         assert_eq!(custom.toolbox.send(&custom.grant, send_params("users", "c2")).await.unwrap(), "Sent.");
-        assert_eq!(custom.control.sent.lock().unwrap().len(), 1);
+        let sent = custom.control.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert!(format!("{:?}", sent[0]).contains("not from the user"), "{:?}", sent[0]);
+    }
+
+    #[tokio::test]
+    async fn a_session_it_did_not_start_takes_no_message_while_it_waits_on_the_user() {
+        let f = fixture(Preset::Custom);
+        f.records.update(ORCH, |o| o.policy.act_on_user_sessions.allow = true).unwrap();
+        let sender = f.records.load(ORCH).unwrap();
+        for activity in [SessionActivity::Question, SessionActivity::NeedsApproval] {
+            let users = WorkerInfo { activity: Some(activity), ..worker("users", "p") };
+            *f.control.workers.lock().unwrap() = vec![users.clone()];
+            let err = f.toolbox.send(&f.grant, send_params("users", "c1")).await.unwrap_err();
+            assert!(err.contains("waiting for the user"), "{}", err);
+            for origin in [MessageOrigin::Run, MessageOrigin::Engine] {
+                let why = why_not_send(f.control.as_ref(), &sender, &users, std::slice::from_ref(&users), origin);
+                assert_eq!(why.as_deref(), Some(WAITS_ON_USER));
+            }
+        }
+        assert!(f.control.sent.lock().unwrap().is_empty());
+        assert!(!f.ledgers.read(ORCH).unwrap().client_id_seen("c1"), "it can be sent later");
+    }
+
+    #[tokio::test]
+    async fn a_session_moved_to_allow_all_while_a_message_waits_does_not_get_it() {
+        let f = fixture(Preset::Custom);
+        f.records.update(ORCH, |o| o.policy.act_on_user_sessions.allow = true).unwrap();
+        f.control.workers.lock().unwrap().push(worker("users", "p"));
+        let slots = f.toolbox.start_lock.lock().await;
+        let (toolbox, grant) = (Arc::clone(&f.toolbox), f.grant.clone());
+        let call = tokio::spawn(async move { toolbox.send(&grant, send_params("users", "c1")).await });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        f.control.workers.lock().unwrap()[0].permission_mode = PermissionMode::AllowAll;
+        drop(slots);
+        let err = call.await.unwrap().unwrap_err();
+        assert!(err.contains("session.permission_mode"), "{}", err);
+        assert!(f.control.sent.lock().unwrap().is_empty());
     }
 
     /// Fixture [`Preset::Custom`] with its four slots taken by working
