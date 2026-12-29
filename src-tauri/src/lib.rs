@@ -745,6 +745,8 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_restart_turn,
             agent_session_check_attachments,
             agent_session_pick_files,
+            agent_session_attachment_preview,
+            agent_session_save_attachment,
             agent_session_offer_project_doc,
             agent_session_worktree_git_activity,
             agent_session_next_step,

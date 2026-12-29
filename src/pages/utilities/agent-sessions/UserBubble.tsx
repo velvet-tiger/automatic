@@ -1,7 +1,24 @@
-import { FileText } from "lucide-react";
+import { useState } from "react";
+import { Download } from "lucide-react";
+import { saveAttachment, type SentAttachment } from "../../../lib/agentSessions";
+import AttachmentImage from "./AttachmentImage";
 
-/** A message the user sent, on the right of the chat, with its attached files' names. */
-export default function UserBubble({ text, attachments = [] }: { text: string; attachments?: string[] }) {
+/**
+ * A message the user sent, on the right of the chat. Its attached files show
+ * below it, images with a preview, each with a button that saves a copy.
+ */
+export default function UserBubble({ text, attachments = [] }: { text: string; attachments?: SentAttachment[] }) {
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const save = async (file: SentAttachment) => {
+    setSaveError(null);
+    try {
+      await saveAttachment(file);
+    } catch (e: unknown) {
+      setSaveError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   return (
     <div className="flex flex-col items-end gap-1">
       {text.trim() !== "" && (
@@ -10,14 +27,39 @@ export default function UserBubble({ text, attachments = [] }: { text: string; a
         </div>
       )}
       {attachments.length > 0 && (
-        <ul aria-label="Attached files" className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
-          {attachments.map((name, i) => (
-            <li key={i} className="flex items-center gap-1 min-w-0 text-[12px] text-text-muted">
-              <FileText size={12} className="shrink-0" />
-              <span className="truncate">{name}</span>
+        <ul aria-label="Attached files" className="flex flex-wrap items-end justify-end gap-2 max-w-[80%]">
+          {attachments.map((file) => (
+            <li
+              key={file.path}
+              className="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-[240px] text-[12px] text-text-muted"
+            >
+              <AttachmentImage
+                name={file.name}
+                path={file.path}
+                className="max-w-full max-h-40 rounded-md border border-border-strong/40 object-contain"
+              />
+              <span className="flex items-center gap-1 min-w-0 max-w-full">
+                <span className="truncate" title={file.name}>
+                  {file.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void save(file)}
+                  title={`Download ${file.name}`}
+                  aria-label={`Download ${file.name}`}
+                  className="flex items-center justify-center w-5 h-5 shrink-0 rounded hover:bg-surface-hover hover:text-text-base"
+                >
+                  <Download size={12} />
+                </button>
+              </span>
             </li>
           ))}
         </ul>
+      )}
+      {saveError && (
+        <p role="alert" className="max-w-[80%] text-[12px] text-danger break-words">
+          {saveError}
+        </p>
       )}
     </div>
   );

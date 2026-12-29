@@ -760,7 +760,7 @@ export type SessionEvent =
   /** `attachments`: the files attached to the message, with the path of
    * the copy the agent read. Missing when there are none. `origin`: who
    * sent it, when it was not the user. Missing for the user's own. */
-  | { type: "userPrompt"; text: string; attachments?: { name: string; path: string }[]; origin?: PromptOrigin }
+  | { type: "userPrompt"; text: string; attachments?: SentAttachment[]; origin?: PromptOrigin }
   /** `subagentId` on this and the next three events: the subagent whose own
    * transcript it belongs to. Missing for the main conversation, and in
    * transcripts saved before subagents had transcripts. */
@@ -3067,6 +3067,19 @@ export function pickAttachmentFiles(): Promise<string[]> {
   return invoke<string[]>("agent_session_pick_files");
 }
 
+/**
+ * The image at `path` as a `data:` URL, or null when it is not an image.
+ * `path` is a file attached to the next message, or the copy of a sent one.
+ */
+export function attachmentPreview(path: string): Promise<string | null> {
+  return invoke<string | null>("agent_session_attachment_preview", { path });
+}
+
+/** Ask where to save a sent file's copy, then save it. False when the user cancels. */
+export function saveAttachment(file: SentAttachment): Promise<boolean> {
+  return invoke<boolean>("agent_session_save_attachment", { path: file.path, name: file.name });
+}
+
 export function cancelTurn(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_cancel", { sessionId });
 }
@@ -3407,8 +3420,14 @@ export function deleteSession(sessionId: string): Promise<void> {
 /** A tool call's status in the transcript: running until its update arrives. */
 export type ToolEntryStatus = ToolStatus | "running";
 
+/** A file sent with a message: its original name, and the path of Automatic's copy. */
+export interface SentAttachment {
+  name: string;
+  path: string;
+}
+
 export type TranscriptEntry =
-  | { kind: "user"; text: string; attachments: string[] }
+  | { kind: "user"; text: string; attachments: SentAttachment[] }
   /** A message Automatic's orchestrator engine sent to a run: its
    * instructions, or the events that woke it. `message` is what the engine
    * recorded about it; null for a message it recorded nothing for. The
@@ -4741,7 +4760,7 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
         name: event.origin.title ? `the session "${event.origin.title}"` : "another session",
       };
     case undefined:
-      return { kind: "user", text: event.text, attachments: (event.attachments ?? []).map((a) => a.name) };
+      return { kind: "user", text: event.text, attachments: event.attachments ?? [] };
   }
 }
 
