@@ -137,7 +137,7 @@ export default function TaskLog() {
         {/* Log entries — 10-line scrollable area */}
         <div
           ref={scrollRef}
-          className="max-h-[160px] overflow-y-auto px-4 py-2 flex flex-col gap-1.5"
+          className="select-text max-h-[160px] overflow-y-auto px-4 py-2 flex flex-col gap-1.5"
         >
           {entries.length === 0 ? (
             <span className="text-[12px] text-text-muted italic py-1">No recent activity.</span>

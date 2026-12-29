@@ -46,6 +46,13 @@ import {
 const STATUS_POLL_MS = 2000;
 const LOG_POLL_MS = 1500;
 
+/** True while the user has text selected in an open server log. */
+function isLogTextSelected(): boolean {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  return selection.anchorNode?.parentElement?.closest("[data-server-log]") != null;
+}
+
 const RUNNER_OPTIONS = PACKAGE_MANAGERS.map((pm) => ({ value: pm, label: packageManagerLabel(pm) }));
 
 interface ServersPanelProps {
@@ -213,7 +220,9 @@ export default function ServersPanel({
     const load = async () => {
       try {
         const lines = await invoke<LogLine[]>("get_dev_server_log", { id: expandedId });
-        if (!cancelled) setLogLines(lines);
+        // New lines would scroll the log, or shift the text under the
+        // selection once old lines drop off, so wait until it is cleared.
+        if (!cancelled && !isLogTextSelected()) setLogLines(lines);
       } catch (err) {
         console.error("Failed to load dev server log:", err);
       }
@@ -807,7 +816,9 @@ function ServerRow({
           <div
             ref={logScrollRef}
             onScroll={handleScroll}
-            className="max-h-64 overflow-y-auto custom-scrollbar px-4 py-3 font-mono text-[11px] leading-relaxed"
+            data-server-log
+            // The app body is select-none, so the log opts back in.
+            className="select-text max-h-64 overflow-y-auto custom-scrollbar px-4 py-3 font-mono text-[11px] leading-relaxed"
           >
             {logLines.length === 0 ? (
               <p className="text-text-muted">No output captured yet.</p>

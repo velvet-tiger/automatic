@@ -55,6 +55,35 @@ describe("ServersPanel Send to agent", () => {
   });
 });
 
+describe("ServersPanel log selection", () => {
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+    vi.useRealTimers();
+    resetInvokeMock();
+  });
+
+  it("holds new output while log text is selected, then shows it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const log: LogLine[] = [{ stream: "stdout", text: "starting" }];
+    await renderOpenLog(log);
+    const line = await screen.findByText("starting");
+    expect(line.closest(".select-text")).not.toBeNull();
+
+    window.getSelection()?.selectAllChildren(line);
+    mockInvoke({
+      list_dev_server_configs: [CONFIG],
+      list_dev_server_statuses: [],
+      get_dev_server_log: [...log, { stream: "stdout", text: "ready" }],
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.queryByText("ready")).toBeNull();
+
+    window.getSelection()?.removeAllRanges();
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByText("ready")).toBeInTheDocument();
+  });
+});
+
 /** The suggestions each runner would find, named after the runner. */
 const suggestionsByRunner: InvokeRoute = (args: InvokeArgs) => [{ name: `${args?.packageManager}-one`, command: "x" }];
 
