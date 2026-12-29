@@ -153,17 +153,20 @@ fn a_move_can_name_any_open_project_and_is_checked_again() {
     assert_eq!((request.project.as_str(), Path::new(&request.folder)), (other.as_str(), other_folder.as_path()));
     assert!(check_move(&asker, &request).is_ok());
     assert!(propose("shop").unwrap_err().contains("already in this project"));
-    assert!(propose("nowhere").unwrap_err().contains("automatic_list_projects"));
+    assert_eq!(propose("nowhere").unwrap_err(), NO_SUCH_TARGET);
     let worker = SessionRecord { orchestrator_id: Some("o1".into()), ..asker.clone() };
     assert!(check_move(&worker, &request).is_err());
     let forged = MoveRequest { project_name: "shop".into(), ..request.clone() };
     assert!(check_move(&asker, &forged).unwrap_err().contains("moved or renamed"));
 
+    // The user hears why. The agent hears the same as for no such project.
     crate::core::set_project_read_only(&other, true).unwrap();
+    assert_eq!(propose("site").unwrap_err(), NO_SUCH_TARGET);
     assert!(check_move(&asker, &request).unwrap_err().contains("read-only"));
     crate::core::set_project_read_only(&other, false).unwrap();
     crate::core::set_project_archived(&other, true).unwrap();
-    assert!(propose("site").unwrap_err().contains("archived"));
+    assert_eq!(propose("site").unwrap_err(), NO_SUCH_TARGET);
+    assert!(check_move(&asker, &request).unwrap_err().contains("archived"));
 }
 
 // ── Starting in a real repository ────────────────────────────────────────
