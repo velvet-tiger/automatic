@@ -13,6 +13,7 @@ All notable changes to Automatic are documented here.
 
 ### Changed
 
+- You can attach larger files to a chat message: 100 MB for each file and 250 MB in all, up from 20 MB and 50 MB. An image over 3.75 MB is no longer refused. The agent opens it from its path.
 - Terminal in the right panel opens there, not in the bottom panel. It is a plain shell in your home folder, whatever project or session is open.
 - The warning about MCP keys in agent files has a Remove values button. It cleans every listed file in the project and its worktrees, also for agents the project no longer uses. It tells you which files need a commit, and leaves servers that are not in your library.
 - A project's Pull Requests tab lists every open pull request in its GitHub repositories, also ones that do not involve you. The Review requested, Mine, Assigned and Mentioned filters start off there.

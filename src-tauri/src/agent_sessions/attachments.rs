@@ -29,14 +29,19 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
 /// The largest file that can be attached.
-pub const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
-/// The largest image Claude's API takes, measured as base64. Codex gets the
-/// same limit, to keep one rule.
+pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// The largest image sent as image input, measured as base64. It is the
+/// lowest limit among the services Claude runs on. A larger image is still
+/// attached, but the agent gets only its path and opens the copy itself.
+/// Every agent gets the same limit, to keep one rule.
 pub const MAX_IMAGE_BASE64_BYTES: u64 = 5 * 1024 * 1024;
 /// The most files one message can carry.
 pub const MAX_FILES: usize = 20;
 /// The most bytes all of one message's files can add up to.
-pub const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: u64 = 250 * 1024 * 1024;
+/// The most file bytes one message sends as image input, which keeps the
+/// request to the agent small enough. Images past it go by path only.
+const MAX_INLINE_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 /// The longest copy name kept from the original file name, in characters.
 const NAME_CHARS: usize = 120;
 /// How many random prefixes to try before giving up on a free copy name.
@@ -70,7 +75,8 @@ pub struct Attachment {
     pub name: String,
     /// The absolute path of the copy, given to the agent.
     pub path: PathBuf,
-    /// Set when the file is a PNG, JPEG, GIF or WebP image.
+    /// Set when the file is a PNG, JPEG, GIF or WebP image small enough to
+    /// send as image input.
     pub image: Option<Image>,
 }
 
@@ -227,8 +233,8 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-const IMAGE_TOO_LARGE: &str = "Images must be 3.75 MB or smaller.";
-const FILE_TOO_LARGE: &str = "Files must be 20 MB or smaller.";
+const FILE_TOO_LARGE: &str = "Files must be 100 MB or smaller.";
+const TOTAL_TOO_LARGE: &str = "The attached files add up to more than 250 MB. Attach fewer files.";
 
 /// The checks that need only the file's metadata: an absolute path to an
 /// ordinary file, not a link or a folder, within [`MAX_FILE_BYTES`].
@@ -270,8 +276,8 @@ fn open_checked(source: &str, meta: &fs::Metadata, name: &str) -> Result<File, S
 /// Check that `sources` can be attached, without copying them. Refuses
 /// more than [`MAX_FILES`] files and more than [`MAX_TOTAL_BYTES`] in all
 /// before opening any file. Then refuses a path that is not absolute, a
-/// missing file, a folder, a link, a file over [`MAX_FILE_BYTES`] and an
-/// image too large for Claude. Reads only each file's first bytes.
+/// missing file, a folder, a link, a file over [`MAX_FILE_BYTES`] and a
+/// file that cannot be opened.
 pub fn check_sources(sources: &[String]) -> Result<(), String> {
     if sources.len() > MAX_FILES {
         return Err(format!("Attach at most {} files to one message.", MAX_FILES));
@@ -281,17 +287,10 @@ pub fn check_sources(sources: &[String]) -> Result<(), String> {
         .map(|s| check_metadata(s))
         .collect::<Result<Vec<_>, _>>()?;
     if checked.iter().map(|(meta, _)| meta.len()).sum::<u64>() > MAX_TOTAL_BYTES {
-        return Err("The attached files add up to more than 50 MB. Attach fewer files.".into());
+        return Err(TOTAL_TOO_LARGE.into());
     }
     for (source, (meta, name)) in sources.iter().zip(&checked) {
-        let mut head = Vec::with_capacity(SNIFF_BYTES);
-        open_checked(source, meta, name)?
-            .take(SNIFF_BYTES as u64)
-            .read_to_end(&mut head)
-            .map_err(|e| format!("Could not read {}: {}", name, e))?;
-        if sniff_image(&head).is_some() && !image_fits(meta.len()) {
-            return Err(format!("Could not attach {}. {}", name, IMAGE_TOO_LARGE));
-        }
+        open_checked(source, meta, name)?;
     }
     Ok(())
 }
@@ -317,9 +316,6 @@ fn load(source: &str) -> Result<Loaded, String> {
         return Err(format!("Could not attach {}. {}", name, FILE_TOO_LARGE));
     }
     let media_type = sniff_image(&bytes);
-    if media_type.is_some() && !image_fits(bytes.len() as u64) {
-        return Err(format!("Could not attach {}. {}", name, IMAGE_TOO_LARGE));
-    }
     Ok(Loaded { name, bytes, media_type })
 }
 
@@ -416,10 +412,11 @@ pub fn copy_into_session(root: &Path, session_id: &str, sources: &[String]) -> R
     check_sources(sources)?;
     let loaded = sources.iter().map(|s| load(s)).collect::<Result<Vec<_>, _>>()?;
     if loaded.iter().map(|f| f.bytes.len() as u64).sum::<u64>() > MAX_TOTAL_BYTES {
-        return Err("The attached files add up to more than 50 MB. Attach fewer files.".into());
+        return Err(TOTAL_TOO_LARGE.into());
     }
     create_private_dir(root, &dir)?;
     let mut copies = Vec::with_capacity(loaded.len());
+    let mut inline_bytes = 0;
     for file in loaded {
         let path = match write_copy(&dir, &file.name, &file.bytes) {
             Ok(path) => path,
@@ -428,10 +425,15 @@ pub fn copy_into_session(root: &Path, session_id: &str, sources: &[String]) -> R
                 return Err(e);
             }
         };
-        let image = file.media_type.map(|media_type| Image {
+        let len = file.bytes.len() as u64;
+        let inline = image_fits(len) && inline_bytes + len <= MAX_INLINE_IMAGE_BYTES;
+        let image = file.media_type.filter(|_| inline).map(|media_type| Image {
             media_type,
             data: STANDARD.encode(&file.bytes),
         });
+        if image.is_some() {
+            inline_bytes += len;
+        }
         copies.push(Attachment { name: file.name, path, image });
     }
     Ok(copies)
@@ -620,12 +622,12 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_file_over_20_mb() {
+    fn refuses_a_file_over_100_mb() {
         let root = tempfile::tempdir().unwrap();
         let sources = tempfile::tempdir().unwrap();
         let path = sources.path().join("big.bin");
         File::create(&path).unwrap().set_len(MAX_FILE_BYTES + 1).unwrap();
-        assert!(refusal(root.path(), path.to_string_lossy().into_owned()).contains("20 MB"));
+        assert!(refusal(root.path(), path.to_string_lossy().into_owned()).contains("100 MB"));
     }
 
     #[test]
@@ -636,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_an_image_too_large_for_claude_but_not_a_plain_file() {
+    fn sends_an_image_over_the_inline_limit_by_path_only() {
         let root = tempfile::tempdir().unwrap();
         let sources = tempfile::tempdir().unwrap();
         let mut big = PNG.to_vec();
@@ -648,11 +650,23 @@ mod tests {
 
         big.push(0);
         let image = write(sources.path(), "big.png", &big);
-        assert!(refusal(root.path(), image).contains("3.75 MB"));
+        let copies = copy_into_session(root.path(), SESSION, &[image]).unwrap();
+        assert_eq!(copies[0].image, None);
+        assert_eq!(fs::read(&copies[0].path).unwrap(), big);
+        assert!(text_with_paths("look", &copies).contains(copies[0].path.to_str().unwrap()));
+    }
 
-        big[0] = b'x';
-        let plain = write(sources.path(), "big.dat", &big);
-        assert!(copy_into_session(root.path(), SESSION, &[plain]).is_ok());
+    #[test]
+    fn images_past_the_inline_total_go_by_path_only() {
+        let root = tempfile::tempdir().unwrap();
+        let sources = tempfile::tempdir().unwrap();
+        let mut big = PNG.to_vec();
+        big.resize(3_932_160, 0);
+        let files: Vec<String> = (0..14).map(|i| write(sources.path(), &format!("{}.png", i), &big)).collect();
+        let copies = copy_into_session(root.path(), SESSION, &files).unwrap();
+        // 13 images of 3.75 MB come to 48.75 MB. The next one passes 50 MB.
+        assert!(copies[..13].iter().all(|c| c.image.is_some()));
+        assert_eq!(copies[13].image, None);
     }
 
     #[cfg(unix)]
@@ -705,18 +719,18 @@ mod tests {
     }
 
     #[test]
-    fn refuses_more_than_50_mb_in_all() {
+    fn refuses_more_than_250_mb_in_all() {
         let root = tempfile::tempdir().unwrap();
         let sources = tempfile::tempdir().unwrap();
         let files: Vec<String> = (0..3)
             .map(|i| {
                 let path = sources.path().join(format!("{}.bin", i));
-                File::create(&path).unwrap().set_len(18 * 1024 * 1024).unwrap();
+                File::create(&path).unwrap().set_len(90 * 1024 * 1024).unwrap();
                 path.to_string_lossy().into_owned()
             })
             .collect();
         let err = copy_into_session(root.path(), SESSION, &files).unwrap_err();
-        assert!(err.contains("50 MB"), "{}", err);
+        assert!(err.contains("250 MB"), "{}", err);
         assert!(!root.path().join(SESSION).exists());
     }
 

@@ -1440,7 +1440,7 @@ describe("AgentSessions attachments", () => {
         agent_session_list: [running],
         agent_session_transcript: [],
         agent_session_pick_files: ["/Users/me/big.png"],
-        agent_session_prompt: () => (fail ? Promise.reject("Could not attach big.png. Images must be 3.75 MB or smaller.") : "sent"),
+        agent_session_prompt: () => (fail ? Promise.reject("Could not attach big.png. Files must be 100 MB or smaller.") : "sent"),
       }),
     );
     render(page());
@@ -1449,7 +1449,7 @@ describe("AgentSessions attachments", () => {
     await screen.findByText("big.png");
 
     typeAndSend("Look");
-    expect(await screen.findByText(/3.75 MB/)).toBeTruthy();
+    expect(await screen.findByText(/100 MB/)).toBeTruthy();
     const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
     await waitFor(() => expect(box.value).toBe("Look"));
     expect(screen.getByText("big.png")).toBeTruthy();
