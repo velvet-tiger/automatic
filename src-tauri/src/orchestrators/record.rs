@@ -165,13 +165,15 @@ pub struct Policy {
     /// Answer questions, in its own workers and, with
     /// `act_on_user_sessions`, in the user's sessions.
     pub answer_question: Rule,
-    /// Send messages to the workers it started.
+    /// Send messages, to its own workers and, with `act_on_user_sessions`,
+    /// to sessions it did not start.
     #[serde(default)]
     pub send_message: Rule,
     /// Concern itself with sessions it did not start and was not handed:
-    /// hear their events, raise them with the user and answer their open
-    /// question. Even then it never messages or holds them. Off, it can
-    /// still list and read them.
+    /// hear their events, raise them with the user, answer their open
+    /// question and, with `send_message`, message them. Even then it never
+    /// holds, archives or merges them. Off, it can still list and read
+    /// them.
     #[serde(default)]
     pub act_on_user_sessions: Rule,
     /// The permission mode its workers start in. Never Allow all.

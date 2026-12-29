@@ -416,7 +416,7 @@ export default function NewOrchestrator({
                 onChange={(allow) => setPolicy({ ...policy, startSession: { ...policy.startSession, allow } })}
               />
               <Toggle
-                label="Send messages to the sessions it started"
+                label="Send messages to sessions"
                 checked={policy.sendMessage.allow}
                 onChange={(allow) => setPolicy({ ...policy, sendMessage: { allow } })}
               />
