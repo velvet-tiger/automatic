@@ -165,6 +165,27 @@ describe("AgentSessions", () => {
     expect(screen.queryByText("Archive")).toBeNull();
   });
 
+  it("starts a new session in the project of the session last viewed, else in the first favourite", async () => {
+    localStorage.setItem("automatic.favouriteProjects", JSON.stringify(["key-site", "key-docs"]));
+    mockInvoke(
+      routes({
+        agent_session_list: [summary({ project: "key-tools" })],
+        get_project_summaries: [
+          { name: "App", local_key: "key-app", directory: "/work/app" },
+          { name: "Site", local_key: "key-site", directory: "/work/site" },
+          { name: "Docs", local_key: "key-docs", directory: "/work/docs" },
+          { name: "Tools", local_key: "key-tools", directory: "/work/tools" },
+        ],
+      }),
+    );
+    render(page());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Project" })).toHaveTextContent("Docs"));
+    fireEvent.click(await screen.findByRole("button", { name: /Fix the build/ }));
+    await screen.findByText("Done, the build passes.");
+    fireEvent.click(screen.getByRole("button", { name: /^New session/i }));
+    expect(await screen.findByRole("button", { name: "Project" })).toHaveTextContent("Tools");
+  });
+
   it("drops an agent from New Session once Settings > Coding agents turns it off", async () => {
     mockInvoke(routes());
     render(page());

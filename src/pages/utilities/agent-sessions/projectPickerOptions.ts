@@ -124,6 +124,28 @@ export function shortList(
   };
 }
 
+/**
+ * The project a new chat starts in when the user has not picked one: the
+ * project of the session last viewed, else the first favourite by name (the
+ * order the sidebar lists them in), else the first project. Archived
+ * projects are chosen only when there is nothing else.
+ *
+ * @param projects the projects the form offers
+ * @param lastViewed the project of the session last viewed, or null when not known
+ * @param favourites the starred projects' keys
+ * @returns the project's key, or "" when there are no projects
+ */
+export function startingProject(
+  projects: readonly (PickerProject & { archived?: boolean })[],
+  lastViewed: string | null,
+  favourites: readonly string[],
+): string {
+  const active = projects.filter((p) => p.archived !== true);
+  const viewed = active.find((p) => p.key === lastViewed);
+  const [favourite] = active.filter((p) => favourites.includes(p.key)).sort(byName);
+  return (viewed ?? favourite ?? active[0] ?? projects[0])?.key ?? "";
+}
+
 /** Each project's group names, sorted, keyed by project key. */
 export function groupNamesByProject(groups: readonly SidebarGroup[]): Map<string, string[]> {
   const result = new Map<string, string[]>();

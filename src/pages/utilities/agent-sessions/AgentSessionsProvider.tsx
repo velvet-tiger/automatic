@@ -192,6 +192,8 @@ export interface AgentSessionsState {
   agentLabel: (id: string) => string;
   /** The key of the project whose sessions show, or null for every project. */
   projectFilter: string | null;
+  /** The key of the project whose session was last open, or null before one opens. */
+  lastViewedProject: string | null;
   /**
    * With no `projectFilter`: the keys of the projects whose sessions show,
    * such as a group's members, or null for every project.
@@ -565,6 +567,17 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     };
   }, [active, orchestratorsOn, viewedSessionId]);
 
+  // Remember the open session's project for the next new session. A session
+  // names its project by key, or by name for older sessions. One with no
+  // known project, such as an orchestrator's run, leaves the last one.
+  const [lastViewedProject, setLastViewedProject] = useState<string | null>(null);
+  useEffect(() => {
+    if (viewedSessionId === null) return;
+    const viewed = sessions.find((s) => s.id === viewedSessionId)?.project;
+    const known = projects.find((p) => p.key === viewed) ?? projects.find((p) => p.name === viewed);
+    if (known) setLastViewedProject(known.key);
+  }, [viewedSessionId, sessions, projects]);
+
   // An open orchestrator shows its live run's conversation. When a run
   // starts or ends, the feed follows. A deleted orchestrator closes.
   const openRunId = orchestrators.find((o) => o.id === orchestratorId)?.run?.id ?? null;
@@ -796,6 +809,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     projectDirectory: (key) => projects.find((p) => p.key === key)?.directory ?? null,
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,
     projectFilter: project,
+    lastViewedProject,
     scopeFilter: project === null ? scope : null,
     orchestrators,
     orchestratorsLoaded,
