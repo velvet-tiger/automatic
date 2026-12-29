@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::project_registry::RegistryEntry;
 use super::remote_sources::fold_name;
+use super::tasks::{StoredTaskTracker, TaskTracker};
 use super::*;
 
 // ── Profile confirmation ─────────────────────────────────────────────────────
@@ -36,6 +37,7 @@ const AWAITING_FIELD: &str = "local_awaiting_confirmation";
 const WRITABLE_FOLDERS_FIELD: &str = "local_writable_folders";
 const WRITABLE_NOTICE_FIELD: &str = "local_writable_folders_notice_hidden";
 const AUTO_COMMIT_FIELD: &str = "local_auto_commit";
+const TASK_TRACKER_FIELD: &str = "local_task_tracker";
 /// Whether this checkout is archived. Changed only by
 /// `core::set_project_archived`; kept here so every pointer write keeps it.
 const ARCHIVED_FIELD: &str = "local_archived";
@@ -62,6 +64,7 @@ pub(crate) struct ProfileDecisions {
     writable_folders: Vec<String>,
     writable_notice_hidden: bool,
     auto_commit: Option<bool>,
+    task_tracker: Option<StoredTaskTracker>,
     project_servers_id: Option<String>,
     ignored_project_servers_id: Option<String>,
     archived: bool,
@@ -90,6 +93,7 @@ impl ProfileDecisions {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             auto_commit: pointer.get(AUTO_COMMIT_FIELD).and_then(|v| v.as_bool()),
+            task_tracker: StoredTaskTracker::of_value(pointer.get(TASK_TRACKER_FIELD)),
             project_servers_id: pointer_id(pointer, PROJECT_SERVERS_FIELD),
             ignored_project_servers_id: pointer_id(pointer, IGNORED_PROJECT_SERVERS_FIELD),
             archived: pointer_is_archived(pointer),
@@ -125,6 +129,7 @@ impl ProfileDecisions {
             writable_folders: project.local_writable_folders.clone(),
             writable_notice_hidden: project.local_writable_folders_notice_hidden,
             auto_commit: project.local_auto_commit,
+            task_tracker: project.local_task_tracker.clone(),
             project_servers_id: project.local_confirmed_project_servers_id.clone(),
             ignored_project_servers_id: project.local_ignored_project_servers_id.clone(),
             archived: project.local_archived,
@@ -146,6 +151,7 @@ impl ProfileDecisions {
         project.local_writable_folders = self.writable_folders;
         project.local_writable_folders_notice_hidden = self.writable_notice_hidden;
         project.local_auto_commit = self.auto_commit;
+        project.local_task_tracker = self.task_tracker;
         project.local_confirmed_project_servers_id = self.project_servers_id;
         project.local_ignored_project_servers_id = self.ignored_project_servers_id;
         project.local_archived = self.archived;
@@ -195,6 +201,14 @@ impl ProfileDecisions {
             }
             None => {
                 map.remove(AUTO_COMMIT_FIELD);
+            }
+        }
+        match &self.task_tracker {
+            Some(tracker) => {
+                map.insert(TASK_TRACKER_FIELD.into(), tracker.to_value());
+            }
+            None => {
+                map.remove(TASK_TRACKER_FIELD);
             }
         }
         for (field, id) in [
@@ -838,6 +852,41 @@ pub(crate) fn stored_auto_commit(project: &Project) -> Result<Option<bool>, Stri
         Some(entry) => Ok(ProfileDecisions::of_entry(&entry).auto_commit),
         None => Ok(project.local_auto_commit),
     }
+}
+
+/// Choose the task tracker of the project with identifier `ident`. A new
+/// choice keeps the stored fields this version does not know, and `None`
+/// removes them all. Writes only the registry pointer.
+/// `core::tasks::save_task_tracker` checks the choice first.
+pub(crate) fn store_task_tracker(ident: &str, tracker: Option<&TaskTracker>) -> Result<(), String> {
+    let mut merged = Ok(());
+    edit_decisions(ident, |decisions| {
+        let stored = decisions.task_tracker.as_ref();
+        match tracker.map(|tracker| StoredTaskTracker::replacing(stored, tracker)).transpose() {
+            Ok(tracker) => decisions.task_tracker = tracker,
+            Err(e) => merged = Err(e.to_string()),
+        }
+    })?;
+    merged
+}
+
+/// The task tracker the registry pointer of `ident` holds. The project's
+/// folder is not read.
+pub(crate) fn stored_task_tracker(ident: &str) -> Result<Option<StoredTaskTracker>, String> {
+    let entry =
+        resolve_registry_entry(ident)?.ok_or_else(|| format!("Project '{}' not found", ident))?;
+    Ok(ProfileDecisions::of_entry(&entry).task_tracker)
+}
+
+/// Every project that has a task tracker, by name.
+pub(crate) fn projects_with_task_tracker() -> Result<Vec<(String, StoredTaskTracker)>, String> {
+    Ok(scan_registry()?
+        .into_iter()
+        .filter_map(|entry| {
+            let tracker = ProfileDecisions::of_entry(&entry).task_tracker?;
+            Some((entry.name, tracker))
+        })
+        .collect())
 }
 
 /// Whether the registry entry's checkout joined `group` on this machine. An

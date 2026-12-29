@@ -636,19 +636,24 @@ pub fn disconnect_integration(id: &str) -> Result<IntegrationConnection, String>
 
 /// Delete the sign-in of every account, for an erase of the app's data, and
 /// return what could not be deleted. Covers an account whose entry is gone or
-/// not valid JSON.
+/// not valid JSON, and the accounts with an API key.
 pub(crate) fn forget_every_sign_in() -> Vec<String> {
+    let mut kept = super::api_keys::forget_every_key();
     let connections = match list_connections() {
         Ok(connections) => connections,
-        Err(e) => return vec![e],
+        Err(e) => {
+            kept.push(e);
+            return kept;
+        }
     };
-    connections
+    let tokens = connections
         .iter()
         .filter_map(|connection| Some((connection, comparable_mcp_url(&connection.address)?)))
         .flat_map(|(connection, address)| {
             crate::proxy::forget_oauth_secrets_reporting(&connection.server, &address)
-        })
-        .collect()
+        });
+    kept.extend(tokens);
+    kept
 }
 
 /// Bring the entries Automatic created for `definition` in step with it,

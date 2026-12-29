@@ -104,6 +104,7 @@ const TRANSIENT_FIELDS: &[&str] = &[
     "local_ignored_project_servers_id",
     "local_integration_accounts",
     "local_read_only",
+    "local_task_tracker",
     "local_writable_folders",
     "local_writable_folders_notice_hidden",
     "pending_contexts",

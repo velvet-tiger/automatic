@@ -970,17 +970,21 @@ fn remove_entry(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Delete the OAuth secrets of every server in the library, and return what
-/// could not be deleted.
+/// Delete the sign-in of every account, API keys included, and the OAuth
+/// secrets of every server in the library. Returns what could not be deleted.
 ///
 /// A secret is filed under its server's name and address, which only the
 /// library knows, so this runs before the library goes.
-fn forget_every_oauth_secret() -> Vec<String> {
+fn forget_every_sign_in() -> Vec<String> {
+    // The accounts first: they do not need the list of servers.
+    let mut kept = super::integrations::forget_every_sign_in();
     let servers = match super::list_mcp_server_configs() {
         Ok(servers) => servers,
-        Err(e) => return vec![e],
+        Err(e) => {
+            kept.push(e);
+            return kept;
+        }
     };
-    let mut kept = super::integrations::forget_every_sign_in();
     for server in servers {
         // An entry that is not valid JSON has no known address. Its account,
         // if it has one, went above.
@@ -1004,7 +1008,7 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
         return Err(error);
     }
     delete_all_gateway_tokens()?;
-    let kept_secrets = forget_every_oauth_secret();
+    let kept_secrets = forget_every_sign_in();
 
     let automatic_dir = get_automatic_dir()?;
     if automatic_dir.exists() {
@@ -1036,7 +1040,7 @@ pub fn erase_app_data() -> Result<ClearedCustomGateway, String> {
 
     if !kept_secrets.is_empty() {
         return Err(format!(
-            "App data was erased, but some MCP server sign-ins could not be removed from the \
+            "App data was erased, but some sign-ins could not be removed from the \
              keychain: {}",
             kept_secrets.join("; ")
         ));

@@ -7,12 +7,14 @@
 //!   access waits for the user before it becomes active.
 //! - `items` puts the skills and open servers of one in the library.
 //! - `connections` records the accounts, one signed-in library server each.
+//! - `api_keys` records the accounts that sign in with a pasted API key.
 //! - `attempts` lets the user cancel a sign-in.
 //! - `attachment` works out what one gives a project.
 //! - `view` is what the interface shows.
 //!
 //! A library release holds the definitions, so there may be none at all.
 
+mod api_keys;
 mod attachment;
 mod attempts;
 mod connections;
@@ -21,6 +23,13 @@ mod items;
 mod store;
 mod view;
 
+pub(crate) use api_keys::load_account_key;
+#[cfg(test)]
+pub(crate) use api_keys::forget_known_key;
+pub use api_keys::{
+    add_key_account, list_key_accounts, read_key_account, remove_key_account, replace_account_key,
+    ApiKey, ApiKeyError, DamagedKeyAccount, KeyAccount, KeyAccounts, KeyOwner, NamedId,
+};
 pub use attachment::{
     attach_integration, ensure_account_of, integrations_providing_mcp_server, project_account,
     release_integration,

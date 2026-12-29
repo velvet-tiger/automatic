@@ -1153,6 +1153,7 @@ const CHECKOUT_DECISION_FIELDS: &[&str] = &[
     "local_confirmed_integrations",
     "local_ignored_integrations",
     "local_integration_accounts",
+    "local_task_tracker",
     "local_ignored_contexts",
     "local_ignored_profiles",
     "pending_project_mcp_servers",
@@ -5121,6 +5122,10 @@ mod tests {
             crate::core::ignore_project_mcp_servers(SITE_KEY, &project.id).expect("ignore");
             crate::core::ignore_project_integration(SITE_KEY, "mcp-read").expect("ignore");
             crate::core::confirm_project_integration(SITE_KEY, "other", Some("account")).expect("confirm");
+            use crate::core::tasks::{LinearProject, TaskTracker};
+            let source = LinearProject { id: "id".into(), name: "Tasks".into() };
+            let tracker = TaskTracker::Linear { account: "account".into(), project: source };
+            crate::core::store_task_tracker(SITE_KEY, Some(&tracker)).expect("tracker");
             let stored = crate::core::read_project(SITE_KEY).unwrap();
             // This setup accepts no context and no project servers, and the
             // shared read never lists pending project servers.
