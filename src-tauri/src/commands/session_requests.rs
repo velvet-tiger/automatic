@@ -12,16 +12,18 @@ use tauri::{AppHandle, Manager, State};
 
 use super::agent_sessions::{self as sessions_cmd, blocking};
 use super::orchestrators::{check_project_trusted, undo_worktree, worker_worktree, worktree_branch, WorkerWorktree};
-use crate::agent_sessions::events::{PromptOrigin, SessionEvent, SessionRequest};
+use crate::agent_sessions::events::{MoveRequest, PromptOrigin, SessionEvent, SessionRequest};
+use crate::agent_sessions::move_requests::MoveSessionParams;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::session_requests::{
-    agent_and_plan, check_choice, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
+    agent_and_plan, check_choice, check_move_text, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
     Pending, Place, Progress, RequestBook, RequestHost, SessionToolAccess, SessionTools, StartSessionParams,
 };
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
 use crate::agent_sessions::{attachments, setup, AgentKind};
+use crate::orchestrators::Hub;
 use crate::sync::{UntrackedFiles, WorktreeRemoval};
 
 /// How long a running session gets to record a session request event.
@@ -94,6 +96,31 @@ pub async fn agent_session_answer_request(
     answer: Answer,
 ) -> Result<Option<String>, String> {
     requests.book(&app).answer(&session_id, &shown, answer).await
+}
+
+/// Answer the move `shown` that session `session_id`'s agent proposed, as
+/// the card showed it. `approve` moves the session as
+/// [`sessions_cmd::agent_session_move_project`] does, which closes the
+/// proposal. When that is refused the proposal stays open. Only the card in
+/// the chat calls this.
+#[tauri::command]
+pub async fn agent_session_answer_move(
+    app: AppHandle,
+    requests: State<'_, SessionRequests>,
+    sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
+    session_id: String,
+    shown: MoveRequest,
+    approve: bool,
+) -> Result<(), String> {
+    let book = requests.book(&app);
+    let _claim = book.claim_move(&session_id, &shown).await?;
+    if !approve {
+        return book.decline_move(&session_id, &shown).await;
+    }
+    let (asker, request) = (session_id.clone(), shown.clone());
+    blocking(move || check_move(&TranscriptStore::default_location()?.load_record(&asker)?, &request)).await?;
+    sessions_cmd::move_to_project(&app, &sessions, &hub, session_id, shown.project).await
 }
 
 /// The running sessions, as [`SessionHost`] uses them. Apart from it, so
@@ -184,6 +211,10 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
             let request = blocking(move || prepare_request(&asker, &asked)).await?;
             checked_choice(&params, request).await
         })
+    }
+
+    fn prepare_move(&self, asker: String, params: MoveSessionParams) -> Pending<'_, MoveRequest> {
+        Box::pin(blocking(move || proposed_move(&TranscriptStore::default_location()?.load_record(&asker)?, &params)))
     }
 
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>> {
@@ -428,6 +459,45 @@ fn prepare_request(asker: &str, params: &StartSessionParams) -> Result<SessionRe
     let request = settle(params, agent, plan, defaults, place, uuid::Uuid::new_v4().to_string())?;
     check_startable(&record, &request, &TrustStore::default_location()?)?;
     Ok(request)
+}
+
+/// The move of `record`'s session that `params` propose: to any registered
+/// project that is not read-only or archived. Blocks.
+fn proposed_move(record: &SessionRecord, params: &MoveSessionParams) -> Result<MoveRequest, String> {
+    let index = crate::core::ProjectKeyIndex::load()?;
+    let named = params.project.trim();
+    let found = index.resolve(named).ok_or_else(|| {
+        format!("No single project is called \"{}\". Pass a key or name from automatic_list_projects.", named)
+    })?;
+    let project = crate::core::checkout_ident(found).to_string();
+    sessions_cmd::refuse_move(record, &project)?;
+    if let Some(reason) = closed_reason(&project)? {
+        return Err(reason);
+    }
+    let request = MoveRequest {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        folder: sessions_cmd::project_folder(&project)?.to_string_lossy().into_owned(),
+        project_name: found.name.clone(),
+        project,
+        reason: params.reason.trim().to_string(),
+    };
+    check_move_text(&request)?;
+    Ok(request)
+}
+
+/// Refuse the approved move `request` of `record`'s session when it could
+/// not be proposed now, or when its project was renamed or moved since the
+/// card was drawn. Blocks.
+fn check_move(record: &SessionRecord, request: &MoveRequest) -> Result<(), String> {
+    let params = MoveSessionParams { project: request.project.clone(), reason: request.reason.clone() };
+    let now = proposed_move(record, &params)?;
+    if (&now.project, &now.project_name, &now.folder) != (&request.project, &request.project_name, &request.folder) {
+        return Err(format!(
+            "The project {} was moved or renamed since the agent asked. It is now {} in {}. Choose Not now, then move the session from its right-click menu.",
+            request.project_name, now.project_name, now.folder
+        ));
+    }
+    Ok(())
 }
 
 fn check_may_request(record: &SessionRecord) -> Result<(), String> {

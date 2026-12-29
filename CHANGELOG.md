@@ -6,6 +6,7 @@ All notable changes to Automatic are documented here.
 
 ### Added
 
+- An agent can propose moving a session you opened in the wrong project. A card in the chat shows the project, its folder and the agent's reason, and the session moves with its conversation only when you press Move session. You can still move a session yourself from its right-click menu.
 - A project folder that holds several git repositories can use all of them. The Git area and Summary have a repository picker for one or more. A new worktree session can work on several at once, and you can add another later. It has one trust review, changes grouped by repository, and one commit message for a commit in each. A merge checks every repository first and starts only when all of them can merge.
 - Tools > Usage shows how much of each Claude Code and Codex plan you have used, with its pace and reset times. It covers every plan you added, and it starts no session.
 - Scripts keeps each project's commands in one list and runs them in the terminal. It finds npm scripts, make targets and similar on its own, and you can add your own or hide any. Sessions have a Scripts chip, and agents can read the list. It is off by default. Turn it on in Settings > Plugins.

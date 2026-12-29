@@ -83,6 +83,7 @@ import SessionDot from "./SessionDot";
 import EngineMessageCard, { OrchestratorMessageCard, SubagentMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
 import NoticeLine from "./NoticeLine";
+import MoveRequestCard from "./MoveRequestCard";
 import SessionRequestCard from "./SessionRequestCard";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
@@ -568,7 +569,7 @@ export default function SessionPanel({
   // settles after the turn's end has scrolled, so it would land out of view.
   useEffect(() => {
     follow();
-  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.turnActive, nextStep]);
+  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.turnActive, nextStep]);
   // An error answers something the user did, and shows below the last
   // message. Out of view, their click would seem to do nothing, so it is
   // shown even when they were reading earlier text.
@@ -766,6 +767,15 @@ export default function SessionPanel({
                   onAnswer={(answer) => onAnswerSessionRequest(pending.request, answer)}
                 />
               ))}
+              {view.moveRequest && (
+                <MoveRequestCard
+                  key={view.moveRequest.requestId}
+                  sessionId={session.id}
+                  request={view.moveRequest}
+                  mode={mode}
+                  working={view.turnActive}
+                />
+              )}
               {compacting && (
                 <p className="flex items-center gap-2 text-[13px] text-text-muted">
                   <Loader2 size={13} className="animate-spin" />

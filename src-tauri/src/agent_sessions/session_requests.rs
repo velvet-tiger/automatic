@@ -32,6 +32,9 @@
 //! Orchestrator runs have tools of their own and their workers are bound by
 //! their orchestrator's limits, so neither gets these tools.
 //!
+//! The same endpoint serves `move_session`, which proposes to move the asking
+//! session itself. See [`super::move_requests`].
+//!
 //! [`RequestBook`] holds the rules and reaches the app through
 //! [`RequestHost`], so tests drive it without one.
 
@@ -53,9 +56,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::choice::{ModelChoice, ModelOption};
-use super::events::{is_format_or_separator, PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome};
+use super::events::{is_format_or_separator, MoveRequest, PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome};
 use super::extra_mcp::{ExtraServer, SecretHeader};
 use super::mode::PermissionMode;
+use super::move_requests::{self, MoveSessionParams};
 use super::transcript::{is_session_id, TITLE_CHARS};
 use super::AgentKind;
 use crate::core::{SessionChoice, SessionDefaults};
@@ -140,9 +144,11 @@ pub fn requests_in(events: &[SessionEvent]) -> Vec<RequestState> {
     requests
 }
 
-/// The ids of the requests in `events` that still wait for the user.
+/// The ids of the requests in `events` that still wait for the user, with
+/// the proposed move.
 pub fn open_request_ids(events: &[SessionEvent]) -> Vec<String> {
-    requests_in(events).into_iter().filter(|r| r.outcome.is_none()).map(|r| r.request.request_id).collect()
+    let sessions = requests_in(events).into_iter().filter(|r| r.outcome.is_none()).map(|r| r.request.request_id);
+    sessions.chain(move_requests::open_move(events).map(|r| r.request_id.clone())).collect()
 }
 
 /// How far the session of an approved request has come.
@@ -378,6 +384,15 @@ pub fn check_settled(request: &SessionRequest) -> Result<(), String> {
     request.permission_mode.check(request.agent)
 }
 
+/// Refuse a proposed move with text that could hide what it says. Checked
+/// when the agent asks. Pure.
+pub fn check_move_text(request: &MoveRequest) -> Result<(), String> {
+    for (what, text) in [("reason", &request.reason), ("project name", &request.project_name)] {
+        one_line(what, text).and_then(|text| check_visible(what, text))?;
+    }
+    Ok(())
+}
+
 /// A private-use or unassigned character. The regex tables are Unicode 16,
 /// so the currency sign and emoji that Unicode 17 added are let through. The
 /// card draws a box for one that no installed font has.
@@ -554,6 +569,9 @@ pub trait RequestHost: Send + Sync {
     /// The request session `asker` makes with `params`, checked and with
     /// every value settled. Changes nothing.
     fn prepare(&self, asker: String, params: StartSessionParams) -> Pending<'_, SessionRequest>;
+    /// The move session `asker` proposes with `params`, checked. Changes
+    /// nothing.
+    fn prepare_move(&self, asker: String, params: MoveSessionParams) -> Pending<'_, MoveRequest>;
     /// Session `id`'s saved events, in order.
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>>;
     /// Save `event` in session `id`'s transcript, running or not.
@@ -627,7 +645,7 @@ pub struct RequestBook {
 }
 
 /// Marks a request as being worked on until dropped.
-struct Claim<'a> {
+pub(crate) struct Claim<'a> {
     book: &'a RequestBook,
     request_id: String,
 }
@@ -675,6 +693,51 @@ impl RequestBook {
         }
         self.host.record(asker.to_string(), SessionEvent::SessionRequested { request: request.clone() }).await?;
         Ok(request)
+    }
+
+    /// Record the move session `asker` proposes, for the user to answer.
+    /// Moves nothing. A session has one proposal open at a time: proposing
+    /// the same project again returns it.
+    pub async fn ask_move(&self, asker: &str, params: MoveSessionParams) -> Result<MoveRequest, String> {
+        let request = self.host.prepare_move(asker.to_string(), params).await?;
+        let _asking = self.asking.lock().await;
+        let events = self.host.events(asker.to_string()).await?;
+        match move_requests::open_move(&events) {
+            Some(open) if open.project == request.project => return Ok(open.clone()),
+            Some(open) => {
+                return Err(format!("A move to {} already waits for the user. Wait for their answer.", open.project_name));
+            }
+            None => {}
+        }
+        if move_requests::just_declined(&events, &request.project) {
+            return Err(format!("The user declined to move this session to {}. Do not ask again. Carry on here.", request.project_name));
+        }
+        self.host.record(asker.to_string(), SessionEvent::MoveRequested { request: request.clone() }).await?;
+        Ok(request)
+    }
+
+    /// Claim the proposal `shown` for the user's click, until the returned
+    /// claim is dropped. Refused unless the transcript of session `asker`
+    /// still holds exactly that as its open proposal, since an agent that can
+    /// write files can edit it. Only the user's click may reach this.
+    pub(crate) async fn claim_move(&self, asker: &str, shown: &MoveRequest) -> Result<Claim<'_>, String> {
+        let claim = self.claim_for_user(&shown.request_id).await?;
+        let events = self.host.events(asker.to_string()).await?;
+        match move_requests::open_move(&events) {
+            Some(open) if open == shown => Ok(claim),
+            Some(_) => Err("The proposed move changed after the card was shown, so nothing was done".into()),
+            None => Err("This proposed move is closed already".into()),
+        }
+    }
+
+    /// Record that the user declined `request`.
+    pub(crate) async fn decline_move(&self, asker: &str, request: &MoveRequest) -> Result<(), String> {
+        let declined = SessionEvent::MoveDeclined {
+            request_id: request.request_id.clone(),
+            project: request.project.clone(),
+            project_name: request.project_name.clone(),
+        };
+        self.host.record(asker.to_string(), declined).await
     }
 
     /// Every request session `asker` made, in the order asked.
@@ -1023,6 +1086,19 @@ impl SessionRequestsMcp {
     }
 
     #[tool(
+        name = "move_session",
+        description = "Propose to move THIS session, with its conversation, to another project. Use it when the user's task belongs in another project, because they opened the session in the wrong one. Call it before you change anything: files and worktrees stay behind. It does NOT move the session: Automatic shows the user a card, and only the user can move it or decline. It returns at once. End your turn then, because the session can move only between turns. Do not ask again after the user declined. For separate work, use start_session."
+    )]
+    async fn move_session(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<MoveSessionParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.book.ask_move(&grant.session_id, params.0).await.map(|request| move_requests::asked_text(&request)))
+    }
+
+    #[tool(
         name = "list_session_requests",
         description = "List the sessions this session asked the user to start with start_session, and whether each one waits for the user, started or was declined. Read only."
     )]
@@ -1042,7 +1118,8 @@ impl ServerHandler for SessionRequestsMcp {
             .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "Ask the user to start a new agent session for separate work with start_session. \
-                 Nothing starts until the user approves it in Automatic.",
+                 Propose to move this session to another project with move_session. \
+                 Nothing starts or moves until the user approves it in Automatic.",
             )
     }
 }

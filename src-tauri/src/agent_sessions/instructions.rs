@@ -128,7 +128,11 @@ first with your question tool.
 the files, what you found, the limits, and how to check the result.
 - The tool returns at once. Do not wait for the answer, and never say the session started because \
 you asked. `list_session_requests` says whether the user started or declined it.
-- If the user declines, do not ask for the same work again.";
+- If the user declines, do not ask for the same work again.
+
+If the user's task belongs in another project, because they opened this session in the wrong one, \
+propose a move with `move_session` before you change anything. It only asks. End your turn then: \
+the user moves the session, with this conversation, from a card.";
 
 /// The most uncommitted files listed by name. The rest are counted.
 pub const MAX_LISTED_FILES: usize = 20;
@@ -639,7 +643,7 @@ mod tests {
         assert!(!without.contains("start_session"));
         assert!(!without.contains("Starting other sessions"));
         let with = session_instructions(&SessionFacts { can_request_sessions: true, ..SessionFacts::default() });
-        for essential in ["## Starting other sessions", "`start_session`", "only when the user presses Start session", "list_session_requests", "stands on its own"] {
+        for essential in ["## Starting other sessions", "`start_session`", "only when the user presses Start session", "list_session_requests", "stands on its own", "`move_session`"] {
             assert!(with.contains(essential), "{}", essential);
         }
     }
@@ -649,10 +653,10 @@ mod tests {
         // The text rides in the system prompt on every turn. The budget
         // allows the fixed text, all facts, 20 short paths, the terminal
         // lines, the Git and Scripts plugin lines and the section on starting other
-        // sessions; growing it should be a choice,
+        // sessions and moving this one; growing it should be a choice,
         // not a side effect.
         let text = session_instructions(&all_facts(MAX_LISTED_FILES));
-        assert!(text.chars().count() < 5_650, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 5_950, "{} characters", text.chars().count());
     }
 
     #[test]
@@ -679,7 +683,7 @@ mod tests {
         let text = session_instructions(&facts);
         // Well under Windows' 32,767-character command line, should the
         // text ever go back on one.
-        assert!(text.chars().count() < 12_000, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 12_300, "{} characters", text.chars().count());
     }
 
     fn repository(name: &str, branch: Option<&str>) -> RepositoryFacts {

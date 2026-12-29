@@ -50,6 +50,17 @@ impl RequestHost for FakeHost {
         Box::pin(async move { result })
     }
 
+    fn prepare_move(&self, _asker: String, params: MoveSessionParams) -> Pending<'_, MoveRequest> {
+        let request = MoveRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            project: format!("{}-key", params.project),
+            folder: format!("/work/{}", params.project),
+            project_name: params.project,
+            reason: params.reason,
+        };
+        Box::pin(async move { check_move_text(&request).map(|()| request) })
+    }
+
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>> {
         Box::pin(async move {
             // Lets calls that run at once interleave.
@@ -722,7 +733,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_two_tools_and_neither_can_approve() {
+async fn the_endpoint_serves_three_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -731,8 +742,8 @@ async fn the_endpoint_serves_two_tools_and_neither_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 2, "{}", listed);
-    assert!(listed.contains("start_session") && listed.contains("list_session_requests"));
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 3, "{}", listed);
+    assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
 
     let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_session","arguments":{
         "title":"Fix the cart","prompt":"Fix it","reason":"Unrelated"}}});
@@ -740,6 +751,11 @@ async fn the_endpoint_serves_two_tools_and_neither_can_approve() {
     assert!(asked.contains("NOT started"), "{}", asked);
     assert_eq!(book.list(ASKER).await.unwrap().len(), 1, "it asked as the token's session");
     assert!(host.started.lock().unwrap().is_empty());
+
+    let call = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"move_session","arguments":{
+        "project":"site","reason":"It is about the site"}}});
+    let (_, _, asked) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(asked.contains("NOT moved"), "{}", asked);
 
     let (status, _, _) = post(&access.url, "wrong", session.as_deref(), json!({})).await;
     assert_eq!(status, 401);
@@ -794,5 +810,47 @@ async fn the_token_is_in_no_argument_or_log_for_any_agent() {
         let approved = rendered.auto_allow_servers.contains(&SERVER_NAME.to_string())
             || rendered.args.iter().any(|a| a == "mcp__automatic-sessions" || a.contains("default_tools_approval_mode"));
         assert!(approved, "{:?}", agent);
+    }
+}
+
+// ── Proposed moves ───────────────────────────────────────────────────────
+
+fn to(project: &str) -> MoveSessionParams {
+    MoveSessionParams { project: project.into(), reason: "The task is about it".into() }
+}
+
+#[tokio::test]
+async fn a_session_has_one_proposed_move_open_and_a_declined_one_is_not_repeated() {
+    let (host, book) = book();
+    let asked = book.ask_move(ASKER, to("site")).await.unwrap();
+    assert_eq!(book.ask_move(ASKER, to("site")).await.unwrap(), asked, "a retried call");
+    assert!(book.ask_move(ASKER, to("docs")).await.unwrap_err().contains("already waits"));
+    assert_eq!(open_request_ids(&host.events.lock().unwrap()[ASKER]), vec![asked.request_id.clone()]);
+
+    let claim = book.claim_move(ASKER, &asked).await.unwrap();
+    assert!(book.claim_move(ASKER, &asked).await.is_err(), "a second click");
+    book.decline_move(ASKER, &asked).await.unwrap();
+    drop(claim);
+    assert!(book.claim_move(ASKER, &asked).await.is_err(), "it is closed");
+    assert!(book.ask_move(ASKER, to("site")).await.unwrap_err().contains("declined"));
+    assert!(book.ask_move(ASKER, to("docs")).await.is_ok());
+}
+
+#[tokio::test]
+async fn only_the_move_the_card_showed_can_be_answered() {
+    let (_, book) = book();
+    let asked = book.ask_move(ASKER, to("site")).await.unwrap();
+    let shown = MoveRequest { folder: "/work/other".into(), ..asked.clone() };
+    assert!(book.claim_move(ASKER, &shown).await.err().unwrap().contains("changed"));
+    assert!(book.claim_move("another-session", &asked).await.is_err());
+    assert!(book.claim_move(ASKER, &asked).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_move_reason_that_hides_text_is_refused() {
+    let (_, book) = book();
+    for reason in ["two\nlines", "a\u{202E}b", "a\u{3164}b", ""] {
+        let params = MoveSessionParams { reason: reason.into(), ..to("site") };
+        assert!(book.ask_move(ASKER, params).await.is_err(), "{:?}", reason);
     }
 }

@@ -1411,6 +1411,18 @@ pub async fn agent_session_move_project(
     session_id: String,
     project: String,
 ) -> Result<(), String> {
+    move_to_project(&app, &sessions, &hub, session_id, project).await
+}
+
+/// [`agent_session_move_project`], also for a move the agent proposed and
+/// the user approved.
+pub(super) async fn move_to_project(
+    app: &AppHandle,
+    sessions: &SessionRegistry,
+    hub: &Hub,
+    session_id: String,
+    project: String,
+) -> Result<(), String> {
     let old = load_saved_record(&session_id).await?;
     refuse_move(&old, &project)?;
     let running = match sessions.agent_activity(&session_id) {
@@ -1436,7 +1448,7 @@ pub async fn agent_session_move_project(
     let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone() };
     if running {
         sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
-        launch(&app, &sessions, moved, None, vec![event]).await?;
+        launch(app, sessions, moved, None, vec![event]).await?;
     } else {
         // Applied to the record as saved now, so a change made since it was
         // read is kept.
@@ -1444,14 +1456,14 @@ pub async fn agent_session_move_project(
         if changed.is_none() {
             return Err("The session could not be moved".into());
         }
-        record_in_session(&app, &session_id, event).await;
+        record_in_session(app, &session_id, event).await;
     }
     hub.refresh_work(&session_id);
     Ok(())
 }
 
 /// Why `record` cannot move to `project`, if it cannot. Pure.
-fn refuse_move(record: &SessionRecord, project: &str) -> Result<(), String> {
+pub(super) fn refuse_move(record: &SessionRecord, project: &str) -> Result<(), String> {
     refuse_orchestrator_run(record)?;
     if record.orchestrator_id.is_some() || record.reviews.is_some() {
         return Err("An orchestrator directs this session, so it cannot move to another project".into());
@@ -1688,6 +1700,7 @@ async fn launch_with(
     // Checks the folder's trust and the CLI, then saves the record, so a
     // refused start leaves nothing behind.
     let saved_store = store.clone();
+    let announced = notices.clone();
     // One read of the transcript serves both the requests the agent made
     // before, which still wait for the user, and the naming. The record
     // comes back as saved, so a name saved while this was prepared is kept.
@@ -1697,7 +1710,8 @@ async fn launch_with(
         let last_seq = store.last_seq(&record.id)?;
         let events = store.read_events(&record.id)?.into_iter().map(|s| s.event).collect::<Vec<_>>();
         let launch_notice = launch_notice.and_then(|message| new_launch_notice(&events, message));
-        let open_requests = open_request_ids(&events);
+        // With the notices, because a move among them closes a proposed one.
+        let open_requests = open_request_ids(&[events.as_slice(), announced.as_slice()].concat());
         let saved = store.save_launched(&record)?;
         let watch = naming::NamingWatch::for_launch(&saved, &events);
         let recorder = Recorder::new(store, saved.clone(), last_seq);
