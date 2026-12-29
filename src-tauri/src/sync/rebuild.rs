@@ -60,7 +60,7 @@ pub fn rebuild_project_with_refusals(project: &Project) -> Result<(Project, Vec<
     }
 
     let stored_agents = project.custom_agents.as_deref().unwrap_or(&[]);
-    let found = discover_sub_agents(&rebuilt, stored_agents)?;
+    let found = discover_sub_agents(&rebuilt, stored_agents, &project.user_agents)?;
     rebuilt.user_agents =
         with_refused_entries(found.user_agents, &project.user_agents, &found.refused_names);
     rebuilt.custom_agents = if found.custom_agents.is_empty() {
@@ -123,16 +123,41 @@ struct DiscoveredSubAgents {
 /// files the project no longer lists.  So a file rebuild cannot read must not
 /// simply drop out: its stored agent in `stored` is kept, and with none,
 /// [`agent_file_is_refused`] keeps the file out of sync's stale sweep.
+///
+/// `library_ids` are the library agents the project used before the rebuild.
+/// A file that holds part of one is read against it, so an edited Codex file
+/// cannot replace a limited library agent with one that has no limit.
 fn discover_sub_agents(
     project: &Project,
     stored: &[CustomAgent],
+    library_ids: &[String],
 ) -> Result<DiscoveredSubAgents, String> {
     let project_dir = Path::new(&project.directory);
     let global_user_agents = load_global_user_agents()?;
+    // What a file that holds part of an agent is read against: the project's
+    // own agents, then the library agents it uses.
+    let mut bases = stored.to_vec();
+    bases.extend(library_bases(&global_user_agents, library_ids));
 
     let mut user_agent_ids = HashSet::new();
     let mut custom_agents = Vec::new();
     let mut seen_custom_agent_ids = HashSet::new();
+    // Added after every directory is read: a file that holds the whole agent
+    // wins, then one that holds part of it, then the stored copy.  Between two
+    // files of one kind, the first agent listed wins.
+    let mut partial: Vec<CustomAgent> = Vec::new();
+    let mut kept: Vec<CustomAgent> = Vec::new();
+    // Files that hold part of an agent the project does not have yet, with
+    // their paths.  Nothing says what such a file leaves out.
+    let mut unknown: Vec<(String, CustomAgent)> = Vec::new();
+    // Whether an edit in one agent's file would change what another reads.
+    let shared = project
+        .agents
+        .iter()
+        .filter_map(|id| agent::from_id(id))
+        .filter(|agent| agent.agents_dir(project_dir).is_some())
+        .count()
+        > 1;
     let mut refused = Vec::new();
     let mut refused_names = Vec::new();
 
@@ -157,19 +182,40 @@ fn discover_sub_agents(
             let imported = match read_project_text(project_dir, &path) {
                 Ok(None) => continue,
                 Ok(Some(raw)) => {
-                    if let Some(global_id) =
+                    if let Some(global) =
                         match_global_user_agent(agent_instance, &raw, &global_user_agents)
                     {
-                        user_agent_ids.insert(global_id);
+                        // Different agents can render to one Codex file, and
+                        // an older sync wrote library copies over custom
+                        // files.  So a match does not replace a stored agent.
+                        match stored_agent_with_machine_name(stored, fallback_id) {
+                            Some(own) if own.content != global.content => kept.push(own.clone()),
+                            _ => {
+                                user_agent_ids.insert(global.id.clone());
+                            }
+                        }
                         continue;
                     }
-                    merge_lossy_agent_file(agent_instance, stored, &raw, fallback_id)
+                    merge_partial_agent_file(agent_instance, &bases, &raw, fallback_id, shared)
                         .unwrap_or_else(|| import_agent_file(agent_instance, &raw, fallback_id))
                 }
                 Err(reason) => Err(reason),
             };
 
             let keep = match imported {
+                Ok(Some(custom_agent)) if holds_part_of_an_agent(agent_instance) => {
+                    if let Some(id) =
+                        unchanged_library_agent(&global_user_agents, &custom_agent, fallback_id)
+                    {
+                        user_agent_ids.insert(id.to_string());
+                    } else if stored_agent_with_machine_name(&bases, fallback_id).is_some() {
+                        partial.push(custom_agent);
+                    } else {
+                        let relative = path.strip_prefix(project_dir).unwrap_or(&path);
+                        unknown.push((relative.display().to_string(), custom_agent));
+                    }
+                    continue;
+                }
                 Ok(Some(custom_agent)) => {
                     let custom_id = crate::core::custom_agent_machine_name(&custom_agent)?;
                     if seen_custom_agent_ids.insert(custom_id) {
@@ -177,7 +223,20 @@ fn discover_sub_agents(
                     }
                     continue;
                 }
-                Ok(None) => stored_agent_with_machine_name(stored, fallback_id),
+                // Nothing converts this format back, so the project keeps what
+                // it had: its own agent, or the library agent it lists.
+                Ok(None) => {
+                    let base = stored_agent_with_machine_name(&bases, fallback_id);
+                    match base.and_then(|agent| {
+                        unchanged_library_agent(&global_user_agents, agent, fallback_id)
+                    }) {
+                        Some(id) => {
+                            user_agent_ids.insert(id.to_string());
+                            None
+                        }
+                        None => base,
+                    }
+                }
                 Err(reason) => {
                     let relative = path.strip_prefix(project_dir).unwrap_or(&path);
                     eprintln!(
@@ -190,23 +249,55 @@ fn discover_sub_agents(
                         global_user_agents
                             .iter()
                             .filter(|global| {
-                                core::agent_machine_name("Sub-agent", &global.content, &global.id)
-                                    .is_ok_and(|name| name == fallback_id)
+                                library_machine_name(global).is_some_and(|name| name == fallback_id)
                             })
                             .map(|global| global.id.clone()),
                     );
                     stored_agent_with_machine_name(stored, fallback_id)
                 }
             };
-            if let Some(agent) = keep {
-                if seen_custom_agent_ids.insert(fallback_id.to_string()) {
-                    custom_agents.push(agent.clone());
-                }
-            }
+            kept.extend(keep.cloned());
         }
     }
 
-    let mut user_agents: Vec<String> = user_agent_ids.into_iter().collect();
+    // Another file shows which library agent an unknown one is.  Importing the
+    // partial file would replace that agent and drop its tool limit.
+    let library_names: Vec<String> = global_user_agents
+        .iter()
+        .filter(|global| user_agent_ids.contains(&global.id))
+        .filter_map(library_machine_name)
+        .collect();
+    for (relative, custom_agent) in unknown {
+        let custom_id = crate::core::custom_agent_machine_name(&custom_agent)?;
+        if super::helpers::custom_agent_takes_name(&library_names, &custom_id) {
+            refused.push(format!(
+                "{relative}: this project uses the library sub-agent `{custom_id}`, and this file holds only part of it"
+            ));
+        } else {
+            partial.push(custom_agent);
+        }
+    }
+
+    for custom_agent in partial.into_iter().chain(kept) {
+        let custom_id = crate::core::custom_agent_machine_name(&custom_agent)?;
+        if seen_custom_agent_ids.insert(custom_id) {
+            custom_agents.push(custom_agent);
+        }
+    }
+
+    // One agent's file may be the project's own while another's only matches
+    // the library.  The project's own agent wins, as it does in sync.
+    let own_names: Vec<String> = seen_custom_agent_ids.into_iter().collect();
+    let shares_own_name = |id: &String| {
+        global_user_agents.iter().any(|global| {
+            global.id == *id
+                && library_machine_name(global)
+                    .is_some_and(|name| super::helpers::custom_agent_takes_name(&own_names, &name))
+        })
+    };
+    refused_names.retain(|id| !shares_own_name(id));
+    let mut user_agents: Vec<String> =
+        user_agent_ids.into_iter().filter(|id| !shares_own_name(id)).collect();
     user_agents.sort();
     custom_agents.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
@@ -216,6 +307,39 @@ fn discover_sub_agents(
         refused,
         refused_names,
     })
+}
+
+/// The library agents in `ids`, under the machine names their files have.
+fn library_bases(global_user_agents: &[GlobalUserAgent], ids: &[String]) -> Vec<CustomAgent> {
+    global_user_agents
+        .iter()
+        .filter(|global| ids.contains(&global.id))
+        .filter_map(|global| {
+            Some(CustomAgent {
+                name: library_machine_name(global)?,
+                content: global.content.clone(),
+            })
+        })
+        .collect()
+}
+
+fn library_machine_name(global: &GlobalUserAgent) -> Option<String> {
+    core::agent_machine_name("Sub-agent", &global.content, &global.id).ok()
+}
+
+/// The library id of the agent that `agent` is an unchanged copy of, if any.
+fn unchanged_library_agent<'a>(
+    global_user_agents: &'a [GlobalUserAgent],
+    agent: &CustomAgent,
+    machine_name: &str,
+) -> Option<&'a str> {
+    global_user_agents
+        .iter()
+        .find(|global| {
+            global.content == agent.content
+                && library_machine_name(global).is_some_and(|name| name == machine_name)
+        })
+        .map(|global| global.id.as_str())
 }
 
 fn stored_agent_with_machine_name<'a>(
@@ -469,11 +593,11 @@ fn load_global_user_agents() -> Result<Vec<GlobalUserAgent>, String> {
     Ok(result)
 }
 
-fn match_global_user_agent(
+fn match_global_user_agent<'a>(
     agent_instance: &dyn agent::Agent,
     raw_disk_content: &str,
-    global_user_agents: &[GlobalUserAgent],
-) -> Option<String> {
+    global_user_agents: &'a [GlobalUserAgent],
+) -> Option<&'a GlobalUserAgent> {
     for global_agent in global_user_agents {
         let expected =
             agent_instance.convert_agent_content(&global_agent.content, &global_agent.id);
@@ -485,7 +609,7 @@ fn match_global_user_agent(
                 &expected,
             )
         {
-            return Some(global_agent.id.clone());
+            return Some(global_agent);
         }
     }
     None
@@ -529,27 +653,46 @@ fn agent_file_to_markdown(
     }
 }
 
-/// Read a file in a lossy format against the stored definition it renders.
-/// `None` when the agent's format is not lossy or nothing is stored, so the
-/// file itself is all there is.  Otherwise the stored copy keeps everything
-/// the file cannot hold, and a frontmatter edit is `Err`, which keeps it.
-fn merge_lossy_agent_file(
+/// `true` when `agent_instance`'s sub-agent files leave out part of the
+/// definition.  Codex TOML, for one, has no `tools`, so reading such a file
+/// as the whole agent would remove its tool limit.
+fn holds_part_of_an_agent(agent_instance: &dyn agent::Agent) -> bool {
+    agent_instance.agent_markdown_is_lossy() || agent_instance.agents_file_ext() != "md"
+}
+
+/// Read a file that holds part of an agent against the stored definition it
+/// renders.  `None` when the format holds the whole agent or nothing is
+/// stored, so the file itself is all there is.  Otherwise the stored copy
+/// keeps everything the file cannot hold, and an edit that cannot be mapped
+/// back is `Err`, which keeps it.  `shared` says another configured agent
+/// reads the same stored copy.
+fn merge_partial_agent_file(
     agent_instance: &dyn agent::Agent,
     stored: &[CustomAgent],
     raw_disk_content: &str,
     fallback_id: &str,
+    shared: bool,
 ) -> Option<Result<Option<CustomAgent>, String>> {
-    if !agent_instance.agent_markdown_is_lossy() {
+    if !holds_part_of_an_agent(agent_instance) {
         return None;
     }
     let stored = stored_agent_with_machine_name(stored, fallback_id)?;
-    Some(
+    let merged = if agent_instance.agent_markdown_is_lossy() {
         super::agent_adopt::merge_body_into_stored(
             agent_instance,
             stored,
             raw_disk_content,
             fallback_id,
         )
+    } else if agent_instance.agents_file_ext() == "toml" {
+        super::agent_adopt::adopted_agent_markdown(agent_instance, stored, raw_disk_content, shared)
+    } else {
+        // Nothing converts Kiro's JSON back.  The caller keeps the stored
+        // agent, and that is no refusal.
+        return None;
+    };
+    Some(
+        merged
         .map(|content| {
             Some(CustomAgent {
                 name: stored.name.clone(),
@@ -747,7 +890,7 @@ mod tests {
         fs::write(agents_dir.join("good.md"), "---\nname: Good\n---\nFine.\n").unwrap();
 
         let project = make_project(project_dir.path());
-        let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+        let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
 
         let names: Vec<&str> = custom_agents.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, vec!["Good"]);
@@ -902,7 +1045,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["copilot".into()],
                 ..make_project(project_dir.path())
             };
-            let found = discover_sub_agents(&project, &[]).unwrap();
+            let found = discover_sub_agents(&project, &[], &[]).unwrap();
             assert!(found.user_agents.is_empty());
             let names: Vec<&str> = found.custom_agents.iter().map(|a| a.name.as_str()).collect();
             assert_eq!(names, vec!["helper", "planner"]);
@@ -931,7 +1074,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["copilot".into()],
                 ..make_project(project_dir.path())
             };
-            let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+            let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
             assert_eq!(custom_agents.len(), 1, "{custom_agents:?}");
             assert_eq!(custom_agents[0].name, "planner");
             assert_eq!(custom_agents[0].content, written);
@@ -960,7 +1103,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["copilot".into()],
                 ..make_project(project_dir.path())
             };
-            let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+            let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
             assert_eq!(custom_agents.len(), 1, "{custom_agents:?}");
             assert_eq!(custom_agents[0].content, written);
         });
@@ -1015,7 +1158,7 @@ Inspect the repo carefully.\n\
 
         crate::core::with_test_home(home.path().to_path_buf(), || {
             let project = make_project(project_dir.path());
-            let custom_agents = discover_sub_agents(&project, &[]).unwrap().custom_agents;
+            let custom_agents = discover_sub_agents(&project, &[], &[]).unwrap().custom_agents;
             assert!(custom_agents.is_empty(), "{custom_agents:?}");
             let (_, custom_commands) = commands_on_disk(&project);
             assert!(custom_commands.is_empty(), "{custom_commands:?}");
@@ -1056,7 +1199,9 @@ Inspect the repo carefully.\n\
         let older = agent::CodexCli
             .convert_agent_content(content, "planner")
             .replace("model_reasoning_effort = \"high\"\n", "");
-        let matched = |disk: &str| match_global_user_agent(&agent::CodexCli, disk, &library);
+        let matched = |disk: &str| {
+            match_global_user_agent(&agent::CodexCli, disk, &library).map(|global| global.id.clone())
+        };
 
         assert_eq!(matched(&older).as_deref(), Some("planner"));
         assert_eq!(matched(&older.replace("Plan.", "Edited.")), None);
@@ -1140,7 +1285,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["codex".into()],
                 ..make_project(project_dir.path())
             };
-            let found = discover_sub_agents(&project, std::slice::from_ref(&stored)).unwrap();
+            let found = discover_sub_agents(&project, std::slice::from_ref(&stored), &[]).unwrap();
 
             assert_eq!(found.custom_agents.len(), 1);
             assert_eq!(found.custom_agents[0].content, stored.content);
@@ -1168,7 +1313,7 @@ Inspect the repo carefully.\n\
                 agents: vec!["kiro".into()],
                 ..make_project(project_dir.path())
             };
-            let found = discover_sub_agents(&project, std::slice::from_ref(&stored)).unwrap();
+            let found = discover_sub_agents(&project, std::slice::from_ref(&stored), &[]).unwrap();
 
             assert_eq!(found.custom_agents.len(), 1);
             assert!(found.refused.is_empty(), "{:?}", found.refused);
@@ -1224,7 +1369,7 @@ mod lossy_tests {
     #[test]
     fn rebuild_keeps_the_stored_definition_for_a_pi_file() {
         let disk = agent::Pi.convert_agent_content(STORED, "planner");
-        let merged = merge_lossy_agent_file(&agent::Pi, &stored(), &disk, "planner")
+        let merged = merge_partial_agent_file(&agent::Pi, &stored(), &disk, "planner", false)
             .expect("lossy")
             .expect("merged")
             .expect("agent");
@@ -1236,18 +1381,18 @@ mod lossy_tests {
         let disk = agent::Pi
             .convert_agent_content(STORED, "planner")
             .replace("tools: read", "tools: read, bash");
-        assert!(merge_lossy_agent_file(&agent::Pi, &stored(), &disk, "planner")
+        assert!(merge_partial_agent_file(&agent::Pi, &stored(), &disk, "planner", false)
             .expect("lossy")
             .is_err());
     }
 
     #[test]
     fn rebuild_imports_a_pi_file_with_nothing_stored() {
-        assert!(merge_lossy_agent_file(&agent::Pi, &[], "---\nname: a\n---\nB\n", "a").is_none());
+        assert!(merge_partial_agent_file(&agent::Pi, &[], "---\nname: a\n---\nB\n", "a", false).is_none());
     }
 
     #[test]
     fn other_markdown_agents_are_read_whole() {
-        assert!(merge_lossy_agent_file(&agent::ClaudeCode, &stored(), STORED, "planner").is_none());
+        assert!(merge_partial_agent_file(&agent::ClaudeCode, &stored(), STORED, "planner", false).is_none());
     }
 }

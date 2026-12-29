@@ -51,8 +51,9 @@ struct RebuildPreview {
     categories: Vec<RebuildPreviewCategory>,
     changed: bool,
     /// Sub-agent and command files rebuild could not read, each with the
-    /// reason.  They stay on disk, and any stored version of them stays in
-    /// the project.
+    /// reason.  Rebuild leaves them on disk, and any stored version of them
+    /// stays in the project.  The next sync replaces a refused file of a
+    /// library sub-agent with the library's copy.
     refused_files: Vec<String>,
 }
 
@@ -8612,6 +8613,342 @@ mod adopt_custom_asset_tests {
             let raw = core::read_project("big-library").expect("read project");
             let project: core::Project = serde_json::from_str(&raw).expect("project json");
             assert_eq!(project.user_agents, vec!["library-id".to_string()]);
+        });
+    }
+
+    /// The library copy of [`LIMITED_PLANNER`], without its tool limit. Codex
+    /// files hold no `tools`, so both write the same `.codex/agents` file.
+    const LIBRARY_PLANNER: &str = "---\nname: planner\ndescription: Plans\n---\nPlan.\n";
+    const LIMITED_PLANNER: &str =
+        "---\nname: planner\ndescription: Plans\ntools: Read\n---\nPlan.\n";
+
+    fn limited_planner_project(name: &str, agents: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+        core::save_subagent("planner", "Planner", LIBRARY_PLANNER).expect("save library agent");
+        make_project(name, |p| {
+            p.agents = agents.iter().map(|agent| agent.to_string()).collect();
+            p.custom_agents = Some(vec![core::CustomAgent {
+                name: "planner".into(),
+                content: LIMITED_PLANNER.into(),
+            }]);
+        })
+    }
+
+    fn stored_agent(name: &str) -> String {
+        let project: core::Project =
+            serde_json::from_str(&core::read_project(name).expect("read project")).expect("json");
+        project.custom_agents.expect("custom agents")[0].content.clone()
+    }
+
+    fn assert_limited_planner_only(name: &str) {
+        let project: core::Project =
+            serde_json::from_str(&core::read_project(name).expect("read project")).expect("json");
+        assert_eq!(project.user_agents, Vec::<String>::new());
+        let custom = project.custom_agents.expect("custom agents");
+        assert_eq!(custom.len(), 1);
+        assert!(custom[0].content.contains("tools: Read"), "{}", custom[0].content);
+    }
+
+    /// The Codex file of a custom agent can equal the library agent's. Taking
+    /// it for the library one would make sync replace the custom agent and
+    /// drop its tool limit.
+    #[test]
+    fn rebuild_keeps_a_custom_agent_whose_codex_file_equals_a_library_agents() {
+        for agents in [&["claude", "codex"][..], &["codex", "claude"], &["codex"]] {
+            with_temp_home(|_| {
+                let (_keep, dir) = limited_planner_project("limited", agents);
+                sync_project("limited").expect("sync");
+
+                rebuild_project("limited").expect("rebuild");
+                assert_limited_planner_only("limited");
+
+                sync_project("limited").expect("sync again");
+                if agents.contains(&"claude") {
+                    let written = std::fs::read_to_string(dir.join(".claude/agents/planner.md"))
+                        .expect("read agent");
+                    assert!(written.contains("tools: Read"), "{written}");
+                }
+                assert_eq!(drift_reasons("limited"), Vec::new());
+            });
+        }
+    }
+
+    /// With no stored agent, the Claude file still shows the project has its
+    /// own, whichever file rebuild reads first.
+    #[test]
+    fn rebuild_imports_a_limited_agent_beside_a_codex_file_that_equals_the_library() {
+        use crate::agent::{Agent, ClaudeCode, CodexCli};
+        for agents in [["claude", "codex"], ["codex", "claude"]] {
+            with_temp_home(|_| {
+                core::save_subagent("planner", "Planner", LIBRARY_PLANNER).expect("save");
+                let (_keep, dir) = make_project("unstored", |p| {
+                    p.agents = agents.iter().map(|agent| agent.to_string()).collect();
+                });
+                write(
+                    &dir.join(".claude/agents/planner.md"),
+                    &ClaudeCode.convert_agent_content(LIMITED_PLANNER, "planner"),
+                );
+                write(
+                    &dir.join(".codex/agents/planner.toml"),
+                    &CodexCli.convert_agent_content(LIMITED_PLANNER, "planner"),
+                );
+
+                rebuild_project("unstored").expect("rebuild");
+
+                assert_limited_planner_only("unstored");
+            });
+        }
+    }
+
+    /// Codex files hold no `tools`. Reading one as the whole agent would drop
+    /// the limit even when the library has no agent of that name.
+    #[test]
+    fn rebuild_keeps_what_a_codex_file_cannot_hold() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("codex-only", &["codex"]);
+            core::delete_subagent("planner").expect("delete library agent");
+            sync_project("codex-only").expect("sync");
+            rebuild_project("codex-only").expect("rebuild");
+            assert_eq!(stored_agent("codex-only"), LIMITED_PLANNER);
+
+            // An edit in the file is taken, and the limit still stays.
+            let path = dir.join(".codex/agents/planner.toml");
+            let edited = std::fs::read_to_string(&path).expect("read").replace("Plan.", "Plan well.");
+            write(&path, &edited);
+            rebuild_project("codex-only").expect("rebuild");
+            assert_eq!(stored_agent("codex-only"), LIMITED_PLANNER.replace("Plan.", "Plan well."));
+        });
+    }
+
+    /// The file that holds the whole agent wins, in any agent order.
+    #[test]
+    fn rebuild_takes_an_edited_claude_file_over_a_codex_one() {
+        for agents in [["claude", "codex"], ["codex", "claude"]] {
+            with_temp_home(|_| {
+                let (_keep, dir) = limited_planner_project("edited", &agents);
+                sync_project("edited").expect("sync");
+                let path = dir.join(".claude/agents/planner.md");
+                let edited =
+                    std::fs::read_to_string(&path).expect("read").replace("tools: Read", "tools: Grep");
+                write(&path, &edited);
+
+                rebuild_project("edited").expect("rebuild");
+
+                assert!(stored_agent("edited").contains("tools: Grep"), "{agents:?}");
+            });
+        }
+    }
+
+    /// An older sync may already have written the library copy over the
+    /// custom agent's file. Rebuild must not make that permanent.
+    #[test]
+    fn rebuild_keeps_a_custom_agent_whose_file_holds_the_library_copy() {
+        use crate::agent::{Agent, ClaudeCode};
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("overwritten", &["claude"]);
+            save_edited("overwritten", |p| p.user_agents = vec!["planner".into()]);
+            let library = ClaudeCode.convert_agent_content(LIBRARY_PLANNER, "planner");
+            write(&dir.join(".claude/agents/planner.md"), &library);
+
+            rebuild_project("overwritten").expect("rebuild");
+
+            assert_limited_planner_only("overwritten");
+        });
+    }
+
+    /// The library copy must not fill in for a custom agent that sync leaves
+    /// alone because its file was edited.
+    #[test]
+    fn sync_does_not_write_the_library_agent_over_a_conflicting_custom_file() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("conflict", &["claude"]);
+            sync_project("conflict").expect("sync");
+            let path = dir.join(".claude/agents/planner.md");
+            let edited = std::fs::read_to_string(&path).expect("read").replace("Plan.", "My edit.");
+            write(&path, &edited);
+            save_edited("conflict", |p| p.user_agents = vec!["planner".into()]);
+
+            sync_project("conflict").expect("sync");
+
+            assert_eq!(std::fs::read_to_string(&path).expect("read"), edited);
+        });
+    }
+
+    /// Pi refuses a deny list. The library agent of the same name must not be
+    /// written in its place, and the problems list must not blame it.
+    #[test]
+    fn a_refused_custom_agent_is_not_replaced_by_the_library_one() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("refused", &["pi"]);
+            save_edited("refused", |p| {
+                p.user_agents = vec!["planner".into()];
+                p.custom_agents = Some(vec![core::CustomAgent {
+                    name: "planner".into(),
+                    content: LIMITED_PLANNER.replace("tools: Read", "disallowedTools: Bash"),
+                }]);
+            });
+
+            sync_project("refused").expect("sync");
+
+            assert!(!dir.join(".pi/agents/planner.md").exists());
+        });
+    }
+
+    #[test]
+    fn a_library_agent_hidden_by_a_custom_one_gets_a_note_and_no_false_problem() {
+        with_temp_home(|_| {
+            let (_keep, _dir) = limited_planner_project("noted", &["pi"]);
+            let refused = LIBRARY_PLANNER.replace("description", "disallowedTools: Bash\ndescription");
+            core::save_subagent("planner", "Planner", &refused).expect("save library agent");
+            save_edited("noted", |p| p.user_agents = vec!["planner".into()]);
+            sync_project("noted").expect("sync");
+
+            let project: core::Project =
+                serde_json::from_str(&core::read_project("noted").expect("read")).expect("json");
+            let warnings = sync::project_sync_warnings(&project).expect("warnings");
+
+            assert_eq!(warnings.problems, Vec::<String>::new());
+            assert!(
+                warnings.notes.iter().any(|note| note.contains("library sub-agent `planner`")),
+                "{:?}",
+                warnings.notes
+            );
+        });
+    }
+
+    /// A project that uses the library agent with a tool limit, synced.
+    fn limited_library_project(name: &str, agents: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+        core::save_subagent("planner", "Planner", LIMITED_PLANNER).expect("save library agent");
+        let made = make_project(name, |p| {
+            p.agents = agents.iter().map(|agent| agent.to_string()).collect();
+            p.user_agents = vec!["planner".into()];
+        });
+        sync_project(name).expect("sync");
+        made
+    }
+
+    fn edit_codex_planner(dir: &std::path::Path, from: &str, to: &str) {
+        let path = dir.join(".codex/agents/planner.toml");
+        let content = std::fs::read_to_string(&path).expect("read");
+        assert!(content.contains(from), "{content}");
+        write(&path, &content.replace(from, to));
+    }
+
+    /// An edited Codex file of a library agent becomes the project's own
+    /// agent. It must keep the limit that the file cannot show.
+    #[test]
+    fn rebuild_keeps_a_library_agents_limit_when_its_codex_file_was_edited() {
+        for agents in [&["codex"][..], &["claude", "codex"], &["codex", "claude"]] {
+            with_temp_home(|_| {
+                let (_keep, dir) = limited_library_project("library", agents);
+                edit_codex_planner(&dir, "Plan.", "Plan well.");
+
+                rebuild_project("library").expect("rebuild");
+
+                assert_eq!(
+                    stored_agent("library"),
+                    LIMITED_PLANNER.replace("Plan.", "Plan well."),
+                    "{agents:?}"
+                );
+            });
+        }
+    }
+
+    /// An edit that cannot be read back leaves the project on the library
+    /// agent.
+    #[test]
+    fn rebuild_keeps_the_library_agent_when_a_codex_edit_cannot_be_read_back() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_library_project("kept", &["codex"]);
+            edit_codex_planner(&dir, "description = ", "sandbox_mode = \"read-only\"\ndescription = ");
+
+            rebuild_project("kept").expect("rebuild");
+
+            let project: core::Project =
+                serde_json::from_str(&core::read_project("kept").expect("read")).expect("json");
+            assert_eq!(project.user_agents, vec!["planner".to_string()]);
+            assert!(project.custom_agents.unwrap_or_default().is_empty());
+        });
+    }
+
+    /// The project does not list the agent yet, but its Claude file is the
+    /// library's. The Codex file must not replace it.
+    #[test]
+    fn rebuild_keeps_a_library_agent_a_claude_file_shows_over_an_edited_codex_file() {
+        for agents in [["claude", "codex"], ["codex", "claude"]] {
+            with_temp_home(|_| {
+                let (_keep, dir) = limited_library_project("unlisted", &agents);
+                edit_codex_planner(&dir, "Plan.", "Plan well.");
+                // Saved without a sync, which would remove both files.
+                let mut listed: core::Project =
+                    serde_json::from_str(&core::read_project("unlisted").expect("read"))
+                        .expect("json");
+                listed.user_agents.clear();
+                core::save_project("unlisted", &serde_json::to_string(&listed).expect("json"))
+                    .expect("save");
+
+                rebuild_project("unlisted").expect("rebuild");
+
+                let project: core::Project =
+                    serde_json::from_str(&core::read_project("unlisted").expect("read"))
+                        .expect("json");
+                assert_eq!(project.user_agents, vec!["planner".to_string()], "{agents:?}");
+                assert!(project.custom_agents.unwrap_or_default().is_empty(), "{agents:?}");
+            });
+        }
+    }
+
+    /// Nothing converts an edited Kiro file back. The project keeps the
+    /// library agent it lists.
+    #[test]
+    fn rebuild_keeps_a_library_agent_whose_kiro_file_was_edited() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_library_project("kiro", &["kiro"]);
+            let path = dir.join(".kiro/agents/planner.json");
+            let content = std::fs::read_to_string(&path).expect("read");
+            assert!(content.contains("Plan."), "{content}");
+            write(&path, &content.replace("Plan.", "Plan well."));
+
+            rebuild_project("kiro").expect("rebuild");
+
+            let project: core::Project =
+                serde_json::from_str(&core::read_project("kiro").expect("read")).expect("json");
+            assert_eq!(project.user_agents, vec!["planner".to_string()]);
+            assert!(project.custom_agents.unwrap_or_default().is_empty());
+        });
+    }
+
+    /// Copilot names its files `planner.agent.md`. The project's own agent must
+    /// still be found when the file holds the library copy.
+    #[test]
+    fn rebuild_keeps_a_custom_agent_whose_copilot_file_holds_the_library_copy() {
+        use crate::agent::{Agent, GitHubCopilot};
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("copilot", &["copilot"]);
+            save_edited("copilot", |p| p.user_agents = vec!["planner".into()]);
+            let library = GitHubCopilot.convert_agent_content(LIBRARY_PLANNER, "planner");
+            let path = dir.join(".github/agents").join(GitHubCopilot.agent_file_name("planner"));
+            write(&path, &library);
+
+            rebuild_project("copilot").expect("rebuild");
+
+            assert_limited_planner_only("copilot");
+        });
+    }
+
+    /// A project can list a custom and a library agent of one name, from an
+    /// earlier rebuild or a hand edit. The project's own agent wins.
+    #[test]
+    fn sync_keeps_a_custom_agent_over_a_library_agent_of_the_same_name() {
+        with_temp_home(|_| {
+            let (_keep, dir) = limited_planner_project("both", &["claude", "codex"]);
+            save_edited("both", |p| p.user_agents = vec!["planner".into()]);
+
+            sync_project("both").expect("sync");
+
+            let written =
+                std::fs::read_to_string(dir.join(".claude/agents/planner.md")).expect("read agent");
+            assert!(written.contains("tools: Read"), "{written}");
+            assert_eq!(drift_reasons("both"), Vec::new());
         });
     }
 

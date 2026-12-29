@@ -492,16 +492,29 @@ pub fn project_sync_warnings(project: &Project) -> Result<ProjectSyncWarnings, S
             sub_agents.push((machine_name, agent.content.clone()));
         }
     }
+    let mut warnings = ProjectSyncWarnings::default();
+    let own_names: Vec<String> = sub_agents.iter().map(|(name, _)| name.clone()).collect();
     for name in &project.user_agents {
         let stored = crate::core::read_subagent(name)
             .ok()
             .and_then(|raw| serde_json::from_str::<crate::core::Subagent>(&raw).ok());
-        if let Some(subagent) = stored {
-            sub_agents.push((name.clone(), subagent.content));
+        let Some(subagent) = stored else {
+            continue;
+        };
+        let Ok(machine_name) =
+            crate::core::agent_machine_name("Sub-agent", &subagent.content, name)
+        else {
+            continue;
+        };
+        if super::helpers::custom_agent_takes_name(&own_names, &machine_name) {
+            warnings.notes.push(format!(
+                "The library sub-agent `{machine_name}` is not written, because this project has its own sub-agent with that name. Remove one of them to clear this note."
+            ));
+            continue;
         }
+        sub_agents.push((machine_name, subagent.content));
     }
 
-    let mut warnings = ProjectSyncWarnings::default();
     for agent_id in &project.agents {
         let Some(agent_instance) = agent::from_id(agent_id) else {
             continue;
@@ -2270,6 +2283,12 @@ fn collect_agents_drift(
         expected_file_names.insert(agent_instance.agent_file_name(&machine_name));
     }
 
+    // Sync does not write a library agent that shares a custom one's name.
+    let custom_machine_names: Vec<String> = custom_agents
+        .iter()
+        .filter_map(|agent| crate::core::custom_agent_machine_name(agent).ok())
+        .collect();
+
     // Add user agent filenames (from workspace registry)
     for name in user_agent_names {
         if let Ok(content) = crate::core::read_subagent(name) {
@@ -2279,6 +2298,9 @@ fn collect_agents_drift(
                 else {
                     continue;
                 };
+                if super::helpers::custom_agent_takes_name(&custom_machine_names, &machine_name) {
+                    continue;
+                }
                 if agent_instance.agent_content_refusal(&agent.content).is_some() {
                     continue;
                 }
@@ -2324,6 +2346,9 @@ fn collect_agents_drift(
                 else {
                     continue;
                 };
+                if super::helpers::custom_agent_takes_name(&custom_machine_names, &machine_name) {
+                    continue;
+                }
                 if agent_instance.agent_content_refusal(&agent.content).is_some() {
                     continue;
                 }
