@@ -405,7 +405,7 @@ describe("Next Step bar with the Git plugin on", () => {
     const ask = within(panel).getByRole("button", { name: "Ask the agent instead" });
     expect(ask.className).toContain("underline");
     fireEvent.click(ask);
-    expect(onSend).toHaveBeenCalledWith(`Merge session/s1 into main and run the project's checks on main. Then delete the worktree ${WORKTREE} and the branch session/s1.`, []);
+    expect(onSend).toHaveBeenCalledWith(`Merge session/s1 into main. Then delete the worktree ${WORKTREE} and the branch session/s1.`, []);
   });
 
   it("keeps sending messages for a worktree the agent made itself", async () => {
@@ -731,7 +731,7 @@ describe("git cards in the chat", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Ask the agent instead" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     const message = (onSend.mock.calls[0] as unknown as [string])[0];
-    expect(message).toContain("Merge session/s1 into main and run the project's checks on main.");
+    expect(message).toContain("Merge session/s1 into main.");
     expect(message).toContain(`Automatic could not merge it: ${reason}`);
     expect(message).toContain("Git predicts conflicts in src/a.ts, src/b.ts.");
     expect(within(card).queryByRole("region", { name: "Merge to main" })).toBeNull();

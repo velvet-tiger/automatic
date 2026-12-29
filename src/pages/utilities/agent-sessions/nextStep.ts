@@ -360,8 +360,7 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
     label: "Squash and merge",
     kind: "send",
     message:
-      `Squash-merge ${branch} into ${main} as one commit, with a message that sums up the branch's commits. ` +
-      `Run the project's checks on ${main}.` +
+      `Squash-merge ${branch} into ${main} as one commit, with a message that sums up the branch's commits.` +
       (step.inWorktree
         ? `${cleanUp} Git will not see a squashed branch as merged, so confirm that ${main} has its changes before you force-delete it.`
         : ""),
@@ -382,7 +381,7 @@ export function mergeRequest(step: NextStep): NextStepSend {
     id: "merge",
     label: "Merge",
     kind: "send",
-    message: `Merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}`,
+    message: `Merge ${branch} into ${main}.${cleanUp}`,
   };
 }
 
@@ -429,7 +428,7 @@ function commitEachText(steps: readonly RepositoryStep[]): string {
 /** What every merge over several repositories asks for. */
 const MERGE_EACH =
   "Before you merge anything, check that every one of them can merge without conflicts. If one cannot, merge none and tell me why. " +
-  "Then run each project's checks on its main branch. Keep the worktrees and the branches: archiving this chat removes them.";
+  "Keep the worktrees and the branches: archiving this chat removes them.";
 
 function mergeEachRequest(steps: readonly RepositoryStep[]): NextStepSend {
   return {
@@ -553,7 +552,7 @@ function commitAction(step: NextStep, branch: string, main: string): NextStepSen
     id: "commitMerge",
     label: `Commit and merge to ${main}`,
     kind: "send",
-    message: `${commitFirst} Then merge ${branch} into ${main} and run the project's checks on ${main}.${cleanUp}${leave}`,
+    message: `${commitFirst} Then merge ${branch} into ${main}.${cleanUp}${leave}`,
   };
   const commitAndPr: NextStepSend = {
     id: "commitPr",

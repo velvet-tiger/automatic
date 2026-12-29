@@ -183,7 +183,7 @@ describe("nextStepActions", () => {
     expect(choices?.[0]?.message).toBe(message(commit));
     const merge = choices?.[1]?.message;
     expect(merge).toContain(`Commit this session's changes in the worktree ${WORKTREE} on fix/scroll.`);
-    expect(merge).toContain("Then merge fix/scroll into main and run the project's checks on main.");
+    expect(merge).toContain("Then merge fix/scroll into main.");
     expect(merge).toContain(`delete the worktree ${WORKTREE} and the branch fix/scroll`);
     expect(merge).toContain("If it has any, keep the worktree and the branch");
     const pr = choices?.[2]?.message;
