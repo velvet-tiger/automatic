@@ -47,10 +47,10 @@ pub enum Attention {
 /// one is open, or a session that resumes in Waiting, stays quiet. A turn
 /// the user cancelled stays quiet too: the user is already there. Both
 /// states are the agent's own ([`Activity::agent_state`]), so an open
-/// session request hides none of this. Each session request calls for the
-/// user by itself, whatever the agent is doing.
+/// session request hides none of this. Each session request and proposed
+/// move calls for the user by itself, whatever the agent is doing.
 pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &SessionEvent) -> Option<Attention> {
-    if matches!(event, SessionEvent::SessionRequested { .. }) {
+    if matches!(event, SessionEvent::SessionRequested { .. } | SessionEvent::MoveRequested { .. }) {
         return Some(Attention::NeedsApproval);
     }
     if before == after {
@@ -114,8 +114,8 @@ pub struct Activity {
     /// that asked. `None`: the main agent asked.
     approvals: HashMap<String, Option<String>>,
     questions: HashMap<String, Option<String>>,
-    /// New sessions the agent asked the user to start, by request id. They
-    /// wait for the user past the end of the turn.
+    /// New sessions the agent asked the user to start, and the move it
+    /// proposed, by request id. They wait for the user past the end of the turn.
     session_requests: HashSet<String>,
     /// A failed turn waits to be retried, so the agent carries on by itself.
     retry_pending: bool,
@@ -283,7 +283,12 @@ impl Activity {
             SessionEvent::SessionRequested { request } => {
                 self.session_requests.insert(request.request_id.clone());
             }
-            SessionEvent::SessionRequestClosed { request_id, .. } => {
+            SessionEvent::MoveRequested { request } => {
+                self.session_requests.insert(request.request_id.clone());
+            }
+            // A move by hand restarts the session, whose launch leaves the
+            // proposal out.
+            SessionEvent::SessionRequestClosed { request_id, .. } | SessionEvent::MoveDeclined { request_id, .. } => {
                 self.session_requests.remove(request_id);
             }
             SessionEvent::PermissionResolved { request_id } => {
@@ -399,6 +404,21 @@ mod tests {
         activity.apply(&SessionEvent::SessionRequestFailed { request_id: "r1".into(), error: "e".into() }, "t4");
         assert_eq!(activity.state(), SessionActivity::NeedsApproval, "a failed start is still open");
         activity.apply(&session_request_closed("r1"), "t5");
+        assert_eq!(activity.state(), SessionActivity::Waiting);
+    }
+
+    #[test]
+    fn a_proposed_move_waits_for_the_user_and_leaves_the_agent_idle() {
+        let request = serde_json::json!({
+            "requestId": "m1", "project": "site", "projectName": "Site", "folder": "/work/site", "reason": "R",
+        });
+        let asked = SessionEvent::MoveRequested { request: serde_json::from_value(request).unwrap() };
+        let mut activity = Activity::new("t0");
+        assert_eq!(activity.apply(&asked, "t1"), Some(Attention::NeedsApproval));
+        assert_eq!(activity.state(), SessionActivity::NeedsApproval);
+        assert_eq!(activity.agent_state(), SessionActivity::Waiting, "so the session can be moved");
+        let declined = SessionEvent::MoveDeclined { request_id: "m1".into(), project: "site".into(), project_name: "Site".into() };
+        activity.apply(&declined, "t2");
         assert_eq!(activity.state(), SessionActivity::Waiting);
     }
 

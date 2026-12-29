@@ -75,6 +75,7 @@ pub mod jsonl;
 pub mod launch;
 pub mod mode;
 pub mod model_list;
+pub mod move_requests;
 pub mod naming;
 pub mod next_step;
 pub mod rail;

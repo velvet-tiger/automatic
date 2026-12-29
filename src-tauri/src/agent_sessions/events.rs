@@ -107,6 +107,21 @@ pub struct SessionRequest {
     pub reason: String,
 }
 
+/// A move to another project that a session's agent proposed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveRequest {
+    pub request_id: String,
+    /// The project's key.
+    pub project: String,
+    pub project_name: String,
+    /// The project folder when the agent asked. The move is refused when the
+    /// project has moved since.
+    pub folder: String,
+    /// Why, in the agent's words. Shown as theirs.
+    pub reason: String,
+}
+
 /// How the user answered a [`SessionRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -556,6 +571,14 @@ pub enum SessionEvent {
     /// The user answered a session request.
     #[serde(rename_all = "camelCase")]
     SessionRequestClosed { request_id: String, title: String, outcome: SessionRequestOutcome },
+    /// The agent proposed to move this session to another project. Nothing
+    /// moves until the user presses Move session. It stays open past the
+    /// turn's end and a restart, until a [`SessionEvent::MoveDeclined`] or
+    /// any [`SessionEvent::ProjectMoved`].
+    MoveRequested { request: MoveRequest },
+    /// The user declined a proposed move.
+    #[serde(rename_all = "camelCase")]
+    MoveDeclined { request_id: String, project: String, project_name: String },
     /// The user ran a git action on the session's work from Automatic's
     /// own git panels, not through the agent. Automatic records it so the
     /// chat shows that it happened; the CLI never sees it.
@@ -1086,7 +1109,24 @@ mod tests {
             reason: "R".into(),
         };
         let closed = |outcome| SessionEvent::SessionRequestClosed { request_id: "r1".into(), title: "T".into(), outcome };
+        let move_request = MoveRequest {
+            request_id: "m1".into(),
+            project: "shop-key".into(),
+            project_name: "Shop".into(),
+            folder: "/work/shop".into(),
+            reason: "R".into(),
+        };
         let cases = [
+            (
+                SessionEvent::MoveRequested { request: move_request },
+                json!({ "type": "moveRequested", "request": {
+                    "requestId": "m1", "project": "shop-key", "projectName": "Shop", "folder": "/work/shop", "reason": "R",
+                } }),
+            ),
+            (
+                SessionEvent::MoveDeclined { request_id: "m1".into(), project: "shop-key".into(), project_name: "Shop".into() },
+                json!({ "type": "moveDeclined", "requestId": "m1", "project": "shop-key", "projectName": "Shop" }),
+            ),
             (
                 SessionEvent::SessionRequested { request },
                 json!({ "type": "sessionRequested", "request": {

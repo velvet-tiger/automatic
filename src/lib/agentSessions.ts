@@ -48,6 +48,10 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "permissionResolved",
   "sessionRequested",
   "sessionRequestClosed",
+  "moveRequested",
+  "moveDeclined",
+  // The list groups by project.
+  "projectMoved",
   // A Waiting session with open background tasks says so in the list.
   "backgroundTasksChanged",
   // A retry that waits is work, so Pause shows for it.
@@ -700,6 +704,19 @@ export interface SessionRequest {
   reason: string;
 }
 
+/**
+ * A move to another project that a session's agent proposed. Mirrors
+ * `MoveRequest` in `agent_sessions/events.rs`. The reason is the agent's
+ * words; the rest is Automatic's.
+ */
+export interface MoveRequest {
+  requestId: string;
+  project: string;
+  projectName: string;
+  folder: string;
+  reason: string;
+}
+
 /** How the user answered a session request. Mirrors `SessionRequestOutcome`. */
 export type SessionRequestOutcome =
   | { kind: "started"; sessionId: string }
@@ -827,6 +844,11 @@ export type SessionEvent =
   | { type: "sessionRequestStarting"; requestId: string }
   /** The user answered a session request. */
   | { type: "sessionRequestClosed"; requestId: string; title: string; outcome: SessionRequestOutcome }
+  /** The agent proposed to move this session to another project. It waits
+   * for the user until a `moveDeclined` or any `projectMoved`. */
+  | { type: "moveRequested"; request: MoveRequest }
+  /** The user declined a proposed move. */
+  | { type: "moveDeclined"; requestId: string; project: string; projectName: string }
   /** Automatic allowed an action itself, because the session runs in Allow
    * all and the agent still asked. Shown in the transcript. */
   | { type: "permissionAutoAllowed"; title: string; detail: string }
@@ -3127,6 +3149,16 @@ export function setPermissionMode(sessionId: string, mode: PermissionMode): Prom
 }
 
 /**
+ * Answer a move the agent proposed. `shown` is the proposal as the card
+ * showed it: the backend refuses when its own copy differs. `approve` moves
+ * the session as {@link moveSessionToProject} does. Rejects when it could
+ * not move, and the proposal then stays open.
+ */
+export function answerMoveRequest(sessionId: string, shown: MoveRequest, approve: boolean): Promise<void> {
+  return invoke<void>("agent_session_answer_move", { sessionId, shown, approve });
+}
+
+/**
  * Move a saved session to `project` (a project key). It then runs in that
  * project's folder, and the next message carries the conversation so far.
  * A running session restarts there; a stopped one stays stopped. Refused
@@ -3697,6 +3729,9 @@ export interface SessionView {
   /** Sessions the agent asked the user to start. They stay open when the
    * turn or the session ends. */
   sessionRequests: PendingSessionRequest[];
+  /** The move to another project the agent proposed. It stays open like
+   * `sessionRequests`. Null: none waits. */
+  moveRequest: MoveRequest | null;
   /** Automatic quit while a turn ran, and the user has not restarted it or
    * sent anything since. Offers to restart the turn. */
   interruptedTurn: boolean;
@@ -3722,6 +3757,7 @@ export const EMPTY_SESSION: SessionView = {
   permissions: [],
   questions: [],
   sessionRequests: [],
+  moveRequest: null,
   interruptedTurn: false,
   paused: false,
   unplacedSubagentEntries: {},
@@ -3846,6 +3882,14 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         sessionRequests: view.sessionRequests.filter((r) => r.request.requestId !== event.requestId),
         entries: [...view.entries, sessionRequestNotice(event.title, event.outcome)],
       };
+    case "moveRequested":
+      return { ...view, moveRequest: event.request };
+    case "moveDeclined":
+      return {
+        ...view,
+        moveRequest: null,
+        entries: [...view.entries, { kind: "notice", topic: "project", text: `You declined to move this session to ${event.projectName}.` }],
+      };
     case "modeChanged":
       return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
     case "choiceChanged": {
@@ -3877,6 +3921,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "projectMoved":
       return {
         ...view,
+        moveRequest: null,
         entries: [
           ...view.entries,
           {

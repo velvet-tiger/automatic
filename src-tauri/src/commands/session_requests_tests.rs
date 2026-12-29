@@ -140,6 +140,32 @@ fn read_only_and_archived_projects_are_refused() {
     assert!(requested_place(&key, Some("site")).unwrap_err().contains("There is none now"));
 }
 
+#[test]
+fn a_move_can_name_any_open_project_and_is_checked_again() {
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (key, folder) = registered(dir.path(), "shop", &[]);
+    let (other, other_folder) = registered(dir.path(), "site", &[]);
+    let asker = asker_in(&key, &folder);
+    let propose = |project: &str| proposed_move(&asker, &MoveSessionParams { project: project.into(), reason: "R".into() });
+
+    let request = propose("site").unwrap();
+    assert_eq!((request.project.as_str(), Path::new(&request.folder)), (other.as_str(), other_folder.as_path()));
+    assert!(check_move(&asker, &request).is_ok());
+    assert!(propose("shop").unwrap_err().contains("already in this project"));
+    assert!(propose("nowhere").unwrap_err().contains("automatic_list_projects"));
+    let worker = SessionRecord { orchestrator_id: Some("o1".into()), ..asker.clone() };
+    assert!(check_move(&worker, &request).is_err());
+    let forged = MoveRequest { project_name: "shop".into(), ..request.clone() };
+    assert!(check_move(&asker, &forged).unwrap_err().contains("moved or renamed"));
+
+    crate::core::set_project_read_only(&other, true).unwrap();
+    assert!(check_move(&asker, &request).unwrap_err().contains("read-only"));
+    crate::core::set_project_read_only(&other, false).unwrap();
+    crate::core::set_project_archived(&other, true).unwrap();
+    assert!(propose("site").unwrap_err().contains("archived"));
+}
+
 // ── Starting in a real repository ────────────────────────────────────────
 
 #[cfg(unix)]
