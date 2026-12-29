@@ -58,8 +58,9 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
     let mut blocks = Vec::new();
     // Index of each tool call's block, so its result fills in its line.
     let mut tools: HashMap<&str, usize> = HashMap::new();
-    // A turn can start with no user message before it. Its reply is a block
-    // of its own, or it would run into the last line of the one before.
+    // Text can follow a turn with no user message before it, and sometimes no
+    // `TurnStarted` either. It is a block of its own, or it would run into the
+    // last line of the reply before.
     let mut new_turn = false;
     for saved in events {
         // A subagent's own transcript is its working, not the conversation
@@ -69,7 +70,7 @@ fn blocks(events: &[SavedEvent]) -> Vec<Block> {
             continue;
         }
         match &saved.event {
-            SessionEvent::TurnStarted => new_turn = true,
+            SessionEvent::TurnStarted | SessionEvent::TurnEnded { .. } => new_turn = true,
             SessionEvent::UserPrompt { text, attachments, .. } => blocks.push(Block::User(
                 text.clone(),
                 attachments.iter().map(|a| a.path.clone()).collect(),
@@ -136,7 +137,7 @@ fn render(block: &Block) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_sessions::events::AttachedFile;
+    use crate::agent_sessions::events::{AttachedFile, TurnStop};
 
     fn saved(events: Vec<SessionEvent>) -> Vec<SavedEvent> {
         events.into_iter().enumerate().map(|(i, event)| SavedEvent { seq: i as u64 + 1, event }).collect()
@@ -182,6 +183,20 @@ mod tests {
         ]);
         let text = handover_text(&events, HANDOVER_LIMIT, None).unwrap();
         assert!(text.contains("Assistant: ```\nmerge\n```\n\nAssistant: Nothing left."), "{}", text);
+    }
+
+    #[test]
+    fn text_after_a_turn_ended_stays_apart_without_a_turn_start() {
+        let chunk = |text: &str| SessionEvent::MessageChunk { text: text.into(), subagent_id: None };
+        let events = saved(vec![
+            SessionEvent::TurnStarted,
+            chunk("```\nmerge\n```"),
+            SessionEvent::TurnEnded { stop: TurnStop::Completed, message: None },
+            chunk("Review "),
+            chunk("ran."),
+        ]);
+        let text = handover_text(&events, HANDOVER_LIMIT, None).unwrap();
+        assert!(text.contains("Assistant: ```\nmerge\n```\n\nAssistant: Review ran."), "{}", text);
     }
 
     #[test]
