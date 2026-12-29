@@ -147,12 +147,12 @@ describe("FileRef actions", () => {
   it("shows why an action failed", async () => {
     mockInvoke({
       check_installed_editors: EDITORS,
-      agent_session_reveal_file: () => Promise.reject("../x.ts is outside the session's folder, so Automatic will not open it."),
+      agent_session_reveal_file: () => Promise.reject("../x.ts does not exist."),
     });
     renderInSession("See `../x.ts`.");
 
     fireEvent.click(screen.getByRole("button", { name: /x\.ts/ }));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("outside the session's folder");
+    expect((await screen.findByRole("alert")).textContent).toContain("does not exist");
   });
 });

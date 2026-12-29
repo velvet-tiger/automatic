@@ -412,7 +412,7 @@ fn cli_args(style: LineStyle, file: &Path, line: Option<u32>) -> Option<Vec<OsSt
 }
 
 /// Work out how `editor_id` opens `file`, an absolute path the caller has
-/// already checked lies inside `session_folder`. `line` is used when the
+/// already resolved. It can be outside `session_folder`. `line` is used when the
 /// editor's CLI is found and takes one. `find_cli` looks a CLI up on
 /// `PATH`. Pure apart from `find_cli`.
 ///
