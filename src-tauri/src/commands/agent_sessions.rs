@@ -3263,9 +3263,9 @@ pub async fn agent_session_changes(
     .map_err(|e| format!("could not read the session's changes: {}", e))?
 }
 
-/// The file a chat file chip names, inside the session's folder. The folder
-/// comes from the saved record, never from the page. Refuses a path outside
-/// the folder, a missing file and an empty path.
+/// The file a chat file chip names, anywhere on this computer. Relative paths
+/// start at the session's folder, which comes from the saved record. Refuses a
+/// network share outside the folder, a missing file and an empty path.
 async fn resolve_chip_file(
     session_id: String,
     path: String,

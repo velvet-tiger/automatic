@@ -2,8 +2,9 @@
 //!
 //! A reply names files as the agent wrote them, relative to the session's
 //! folder or absolute. The chat can show a named file in the file manager or
-//! open it in an editor. Both act only on files inside the session's folder,
-//! so a reply cannot point the app at anything else on disk.
+//! open it in an editor. The user makes that click, so the file may be
+//! anywhere on this computer. The limits on where an agent may work do not
+//! apply here. Only network share paths are refused (see [`names_network_share`]).
 //!
 //! The folder comes from the session's saved record, never from the page.
 
@@ -12,52 +13,70 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::agent_sessions::transcript::TranscriptStore;
 
-/// A file a reply named, found inside its session's folder.
+/// A file a reply named, and the folder of its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionFile {
     /// The session's folder, canonicalised.
     pub folder: PathBuf,
-    /// The file, canonicalised. Always inside `folder`.
+    /// The file, canonicalised. It can be outside `folder`.
     pub file: PathBuf,
 }
 
-/// The refusal for a path that leads outside the session's folder.
-fn outside(written: &str) -> String {
-    format!("{} is outside the session's folder, so Automatic will not open it.", written)
-}
-
-/// Refuse a path that leads outside the folder by its text alone, before any
-/// file system call. Touching such a path could mount a network share
-/// (`/net/<host>` on macOS) or send credentials to a host (`\\host\share` on
-/// Windows). Refuses any `..`, a root or drive on a relative path, and an
-/// absolute path that does not start with the folder as given or as
-/// canonicalised.
-fn check_lexically(folder: &Path, root: &Path, named: &Path, written: &str) -> Result<(), String> {
-    if named.components().any(|c| c == Component::ParentDir) {
-        return Err(outside(written));
-    }
-    if named.is_absolute() {
-        if named.starts_with(folder) || named.starts_with(root) {
-            return Ok(());
+/// `path` with `.` and `..` parts worked out from its text alone, without
+/// touching the file system.
+fn normalised(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            // At the root, `pop` does nothing, as `/..` is `/`.
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
         }
-        return Err(outside(written));
     }
-    if named.components().any(|c| matches!(c, Component::Prefix(_) | Component::RootDir)) {
-        return Err(outside(written));
-    }
-    Ok(())
+    out
 }
 
-/// The file `written` names, as an absolute path inside `folder`.
+/// Whether the text of `path`, absolute and normalised, names a network
+/// share. Only looking at such a path can contact the host it names:
+/// `/net/<host>` mounts a share on macOS and Linux, and `\\host\share` sends
+/// the user's credentials on Windows. A chip shows only the file name, so a
+/// click does not show that the user meant to contact that host. Symlinks are
+/// not checked: planting one already needs write access to this computer.
+fn names_network_share(path: &Path) -> bool {
+    use std::path::Prefix;
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        return !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_));
+    }
+    // macOS also reaches `/net` through its data volume. Its default file
+    // system ignores case. On Linux, links such as `/proc/self/root` lead back
+    // to `/`, and so to `/net`.
+    let text = path.to_string_lossy().to_lowercase();
+    let text = text.strip_prefix("/system/volumes/data").unwrap_or(&text);
+    cfg!(unix) && ["/net/", "/network/servers/", "/proc/"].iter().any(|share| text.starts_with(share))
+}
+
+/// `written` as a path, with a leading `~/` replaced by the home folder.
+fn expand_home(written: &str) -> Result<PathBuf, String> {
+    match written.strip_prefix("~/") {
+        Some(rest) => Ok(crate::core::home_dir()?.join(rest)),
+        None => Ok(PathBuf::from(written)),
+    }
+}
+
+/// The file `written` names, as an absolute path.
 ///
-/// The path is first checked by its text (see [`check_lexically`]). Then a
-/// relative path is joined onto `folder`, and both are canonicalised, so
-/// symlinks resolve before the final containment check. A relative path
+/// Accepts an absolute path, a path from the home folder (`~/`), and a path
+/// relative to `folder`. The file may be outside `folder`. A relative path
 /// that is not at the root, such as a bare `App.tsx`, is found by its end
 /// when exactly one file in `folder` matches (see [`find_by_suffix`]).
 /// Refuses an empty path, a path that matches no file or several, and a
-/// path that leads outside `folder`. The errors are user-facing sentences.
-/// Reads the file system and may run git, but changes nothing.
+/// network share outside `folder`. The share check reads only the text, so
+/// it runs before any file system call on the path. The errors are
+/// user-facing sentences. Reads the file system and may run git, but changes
+/// nothing.
 pub fn resolve_session_file(folder: &Path, written: &str) -> Result<SessionFile, String> {
     let written = written.trim();
     if written.is_empty() {
@@ -66,23 +85,24 @@ pub fn resolve_session_file(folder: &Path, written: &str) -> Result<SessionFile,
     let root = folder.canonicalize().map_err(|e| {
         format!("The session's folder {} cannot be read: {}", folder.display(), e)
     })?;
-    let named = Path::new(written);
-    check_lexically(folder, &root, named, written)?;
-    let joined = if named.is_absolute() { named.to_path_buf() } else { root.join(named) };
-    let resolved = match joined.canonicalize() {
-        Ok(path) => path,
+    let named = expand_home(written)?;
+    // Joining an absolute path replaces `root`.
+    let joined = root.join(&named);
+    let target = normalised(&joined);
+    let in_folder = target.starts_with(folder) || target.starts_with(&root);
+    if !in_folder && names_network_share(&target) {
+        return Err(format!("{} can lead to a network share, so Automatic will not open it.", written));
+    }
+    match joined.canonicalize() {
+        Ok(file) => Ok(SessionFile { folder: root, file }),
         // Agents often write a bare name or a shortened path, so a relative
         // path that is not at the folder's root is looked for by its end.
-        Err(e) if e.kind() == ErrorKind::NotFound && !named.is_absolute() => {
-            return find_by_suffix(&root, named, written);
+        Err(e) if e.kind() == ErrorKind::NotFound && in_folder && !named.is_absolute() => {
+            find_by_suffix(&root, &named, written)
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(missing(written)),
-        Err(e) => return Err(format!("{} cannot be read: {}", written, e)),
-    };
-    if !resolved.starts_with(&root) {
-        return Err(outside(written));
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(format!("{} does not exist.", written)),
+        Err(e) => Err(format!("{} cannot be read: {}", written, e)),
     }
-    Ok(SessionFile { folder: root, file: resolved })
 }
 
 /// The refusal for a path that matches no file.
@@ -104,34 +124,27 @@ const SKIPPED_FOLDERS: &[&str] = &["node_modules", "target"];
 const GIT_PURPOSE: &str = "find the files a session's chat names";
 
 /// The one file in `root` whose path ends with `named`, for a relative path
-/// that is not at the root. Refuses no match, several matches (listing some),
-/// and a match that leads outside `root` through a symlink. Reads the file
-/// system and runs git, but changes nothing.
+/// that is not at the root. Refuses no match and several matches (listing
+/// some). Reads the file system and runs git, but changes nothing.
 fn find_by_suffix(root: &Path, named: &Path, written: &str) -> Result<SessionFile, String> {
-    let Some(wanted) = slash_path(named) else {
+    let Some(wanted) = slash_path(&normalised(named)) else {
         return Err(missing(written));
     };
     let files = folder_files(root);
-    let mut inside = Vec::new();
-    let mut leads_outside = false;
+    let mut found = Vec::new();
     for relative in suffix_matches(&files, &wanted) {
-        // A listed file can be gone (deleted but still tracked), and a
-        // symlink can lead anywhere, so each match is checked again.
-        let Ok(resolved) = root.join(relative).canonicalize() else { continue };
-        if resolved.starts_with(root) {
-            inside.push((relative, resolved));
-        } else {
-            leads_outside = true;
+        // A listed file can be gone: deleted but still tracked.
+        if let Ok(resolved) = root.join(relative).canonicalize() {
+            found.push((relative, resolved));
         }
     }
-    match inside.len() {
+    match found.len() {
         1 => {
-            let (_, file) = inside.remove(0);
+            let (_, file) = found.remove(0);
             Ok(SessionFile { folder: root.to_path_buf(), file })
         }
-        0 if leads_outside => Err(outside(written)),
         0 => Err(missing(written)),
-        count => Err(ambiguous(written, count, inside.iter().map(|(relative, _)| *relative))),
+        count => Err(ambiguous(written, count, found.iter().map(|(relative, _)| *relative))),
     }
 }
 
@@ -151,8 +164,8 @@ fn ambiguous<'a>(written: &str, count: usize, matches: impl Iterator<Item = &'a 
 }
 
 /// `path` with `/` between its parts and any `.` parts dropped, as git lists
-/// paths. None for a path with no named parts. Callers have already refused
-/// `..`, roots and drives.
+/// paths. None for a path with no named parts. Callers pass a relative path
+/// that stays inside the session's folder.
 fn slash_path(path: &Path) -> Option<String> {
     let parts: Vec<String> = path
         .components()
@@ -262,7 +275,7 @@ mod tests {
         let folder = tmp.path().join("project");
         fs::create_dir_all(folder.join("src")).unwrap();
         fs::write(folder.join("src/App.tsx"), "x").unwrap();
-        fs::write(tmp.path().join("secret.txt"), "x").unwrap();
+        fs::write(tmp.path().join("outside.txt"), "x").unwrap();
         (tmp, folder)
     }
 
@@ -291,18 +304,53 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_dot_dot_even_when_it_stays_inside() {
+    fn resolves_a_dot_dot_that_stays_inside() {
         let (_tmp, folder) = fixture();
-        let err = resolve_session_file(&folder, "src/../src/App.tsx").unwrap_err();
-        assert!(err.contains("outside the session's folder"), "{err}");
+        let found = resolve_session_file(&folder, "src/../src/App.tsx").unwrap();
+        assert_eq!(found.file, folder.canonicalize().unwrap().join("src/App.tsx"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_network_share_before_reading_it() {
+        let (_tmp, folder) = fixture();
+        // A missing path would say "does not exist" if it were read first.
+        for share in [
+            "/net/some-host/share/x.txt",
+            "/NET/some-host/share/x.txt",
+            "/tmp/../net/some-host/share/x.txt",
+            "/System/Volumes/Data/net/some-host/x.txt",
+            "/Network/Servers/some-host/x.txt",
+            "/proc/self/root/net/some-host/x.txt",
+        ] {
+            let err = resolve_session_file(&folder, share).unwrap_err();
+            assert!(err.contains("network share"), "{share}: {err}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_a_windows_network_share_before_reading_it() {
+        let (_tmp, folder) = fixture();
+        let err = resolve_session_file(&folder, r"\\some-host\share\x.txt").unwrap_err();
+        assert!(err.contains("network share"), "{err}");
     }
 
     #[test]
-    fn refuses_an_outside_absolute_path_before_reading_it() {
-        let (_tmp, folder) = fixture();
-        // A missing path would say "does not exist" if it were read first.
-        let err = resolve_session_file(&folder, "/net/some-host/share/x.txt").unwrap_err();
-        assert!(err.contains("outside the session's folder"), "{err}");
+    fn says_an_outside_file_is_missing() {
+        let (tmp, folder) = fixture();
+        let gone = tmp.path().join("gone.txt");
+        for written in [gone.to_str().unwrap(), "../gone.txt"] {
+            let err = resolve_session_file(&folder, written).unwrap_err();
+            assert!(err.ends_with("gone.txt does not exist."), "{err}");
+        }
+    }
+
+    #[test]
+    fn expands_the_home_folder() {
+        let home = crate::core::home_dir().unwrap();
+        assert_eq!(expand_home("~/shots/a.png").unwrap(), home.join("shots/a.png"));
+        assert_eq!(expand_home("src/a.png").unwrap(), PathBuf::from("src/a.png"));
     }
 
     #[test]
@@ -322,31 +370,32 @@ mod tests {
         store.save_record(&record).unwrap();
         let found = resolve_saved_session_file(&store, id, "src/App.tsx").unwrap();
         assert_eq!(found.file, folder.canonicalize().unwrap().join("src/App.tsx"));
-        assert!(resolve_saved_session_file(&store, id, "../secret.txt").is_err());
     }
 
     #[test]
-    fn refuses_a_dot_dot_escape() {
-        let (_tmp, folder) = fixture();
-        let err = resolve_session_file(&folder, "../secret.txt").unwrap_err();
-        assert!(err.contains("outside the session's folder"), "{err}");
-    }
-
-    #[test]
-    fn refuses_an_absolute_path_outside_the_folder() {
+    fn resolves_a_relative_path_outside_the_folder() {
         let (tmp, folder) = fixture();
-        let outside = tmp.path().join("secret.txt");
-        let err = resolve_session_file(&folder, outside.to_str().unwrap()).unwrap_err();
-        assert!(err.contains("outside the session's folder"), "{err}");
+        let found = resolve_session_file(&folder, "../outside.txt").unwrap();
+        assert_eq!(found.file, tmp.path().canonicalize().unwrap().join("outside.txt"));
+    }
+
+    #[test]
+    fn resolves_an_absolute_path_outside_the_folder() {
+        let (tmp, folder) = fixture();
+        let outside = tmp.path().join("outside.txt");
+        let found = resolve_session_file(&folder, outside.to_str().unwrap()).unwrap();
+        assert_eq!(found.file, tmp.path().canonicalize().unwrap().join("outside.txt"));
     }
 
     #[cfg(unix)]
     #[test]
-    fn refuses_a_symlink_that_leads_outside() {
+    fn follows_a_symlink_that_leads_outside() {
         let (tmp, folder) = fixture();
-        std::os::unix::fs::symlink(tmp.path().join("secret.txt"), folder.join("link.txt")).unwrap();
-        let err = resolve_session_file(&folder, "link.txt").unwrap_err();
-        assert!(err.contains("outside the session's folder"), "{err}");
+        std::os::unix::fs::symlink(tmp.path().join("outside.txt"), folder.join("src/link.txt")).unwrap();
+        for written in ["src/link.txt", "link.txt"] {
+            let found = resolve_session_file(&folder, written).unwrap();
+            assert_eq!(found.file, tmp.path().canonicalize().unwrap().join("outside.txt"));
+        }
     }
 
     #[test]
@@ -412,15 +461,6 @@ mod tests {
         }
         let err = resolve_session_file(&folder, "Only.tsx").unwrap_err();
         assert!(err.contains("does not exist"), "{err}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_a_name_whose_only_match_leads_outside() {
-        let (tmp, folder) = fixture();
-        std::os::unix::fs::symlink(tmp.path().join("secret.txt"), folder.join("src/link.txt")).unwrap();
-        let err = resolve_session_file(&folder, "link.txt").unwrap_err();
-        assert!(err.contains("outside the session's folder"), "{err}");
     }
 
     #[test]
