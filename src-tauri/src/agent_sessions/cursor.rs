@@ -521,7 +521,6 @@ impl CursorProtocol {
             (_, Some(_)) => "Allow this MCP tool?",
             _ => "Allow this action?",
         };
-        let detail = action.clone().unwrap_or_else(|| "Cursor did not say exactly what this will do. Deny it unless you expected it.".to_string());
 
         // Allow all, or a server whose tools run without asking: answer for
         // the user with "allow once", which Cursor does not remember.
@@ -531,12 +530,12 @@ impl CursorProtocol {
         let auto = self.allows_all()
             || (mcp_call && server.as_ref().is_some_and(|s| self.start.auto_allow_servers.contains(s)));
         let allow_once = options.iter().find(|o| o.allows && o.id == "allow-once").or_else(|| options.iter().find(|o| o.allows && !o.label.contains("always")));
-        if let (true, Some(allow), Some(action)) = (auto, allow_once, action) {
+        if let (true, Some(allow), Some(action)) = (auto, allow_once, action.as_ref()) {
             if let Some(id) = &tool_call_id {
                 self.tools.record_answer(id, true);
             }
             let shown_title = tool_call_id.as_deref().and_then(|id| self.tools.title(id)).unwrap_or_else(|| action.clone());
-            events.push(SessionEvent::PermissionAutoAllowed { title: shown_title, detail: capped_detail(action).0 });
+            events.push(SessionEvent::PermissionAutoAllowed { title: shown_title, detail: capped_detail(action.clone()).0 });
             return Step { events, send: vec![acp::reply(rpc_id, acp::permission_selected(&allow.id))] };
         }
 
@@ -546,15 +545,21 @@ impl CursorProtocol {
             return Step { events, send: vec![acp::reply(rpc_id, acp::permission_cancelled())] };
         }
         let request_id = request_key(rpc_id);
-        let reason: Vec<&str> = tool_call
+        let (arguments, reason): (Vec<&str>, Vec<&str>) = tool_call
             .get("content")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|c| c.get("content").and_then(acp::block_text))
-            // A code block repeats the arguments the detail shows.
-            .filter(|t| !t.trim_start().starts_with("```"))
-            .collect();
+            .partition(|t| t.trim_start().starts_with("```"));
+        let detail = action.unwrap_or_else(|| {
+            let mut context = self.tools.permission_context(tool_call);
+            for block in arguments {
+                context.push('\n');
+                context.push_str(block);
+            }
+            context
+        });
         let (detail, complete) = capped_detail(detail);
         events.push(SessionEvent::PermissionRequested {
             request_id: request_id.clone(),

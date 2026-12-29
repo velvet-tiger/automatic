@@ -312,6 +312,30 @@ impl ToolCalls {
         self.calls.get(id).and_then(ToolCall::action)
     }
 
+    /// Show partial details from earlier updates and the request. These
+    /// hints cannot establish a concrete action for automatic approval.
+    pub fn permission_context(&self, request: &Value) -> String {
+        let mut standalone = ToolCall::default();
+        let call = str_at(request, "toolCallId").and_then(|id| self.calls.get(id)).unwrap_or_else(|| {
+            standalone.absorb(request);
+            &standalone
+        });
+        let mut lines = vec!["Automatic could not identify the exact action. Deny it if you are unsure.".to_string()];
+        if !call.title.is_empty() {
+            lines.push(format!("Cursor requested {}", call.title));
+        }
+        if !call.kind.is_empty() && call.kind != "other" {
+            lines.push(format!("Action type: {}", call.kind));
+        }
+        if let Some(path) = &call.path {
+            lines.push(path.clone());
+        }
+        if !call.raw_input.is_null() {
+            lines.push(format!("{:#}", call.raw_input));
+        }
+        lines.join("\n")
+    }
+
     /// The kind of call `id`, such as `execute`.
     pub fn kind(&self, id: &str) -> Option<&str> {
         self.calls.get(id).map(|c| c.kind.as_str())

@@ -751,6 +751,24 @@ fn asks_the_user(step: &Step) -> bool {
 }
 
 #[test]
+fn partial_permission_details_are_visible_but_never_auto_allowed() {
+    let mut protocol = started(PermissionMode::AllowAll, "agent");
+    protocol.prompt("go", &[]).unwrap();
+    let mut request = shell_request(1);
+    request["params"]["toolCall"] = json!({
+        "toolCallId": "t1", "title": "Search workspace", "kind": "other",
+        "rawInput": { "folder": "src" },
+        "content": [{ "type": "content", "content": { "type": "text", "text": "```json\n{\"query\":\"example\"}\n```" } }]
+    });
+    let step = protocol.on_message(&request);
+    assert!(asks_the_user(&step));
+    assert!(step.events.iter().any(|event| matches!(event,
+        SessionEvent::PermissionRequested { detail, reason: None, .. }
+            if detail.contains("Search workspace") && detail.contains("src") && detail.contains("example")
+    )));
+}
+
+#[test]
 fn leaving_allow_all_stops_the_auto_answers_before_cursor_confirms() {
     let mut protocol = started(PermissionMode::AllowAll, "agent");
     protocol.prompt("go", &[]).unwrap();
