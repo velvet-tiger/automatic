@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { AlertCircle, ArrowUp, FileText, Loader2, Mic, Paperclip, Pause, Sparkles, Square, X } from "lucide-react";
+import { AlertCircle, ArrowUp, Loader2, Mic, Paperclip, Pause, Sparkles, Square, X } from "lucide-react";
 import { pickAttachmentFiles } from "../../../lib/agentSessions";
 import { useUi2 } from "../../../lib/ui2";
+import AttachmentImage from "./AttachmentImage";
 import type { ComposerAttachment } from "./attachments";
 
 /** Tallest the message box grows before it scrolls, in pixels. */
@@ -11,7 +12,7 @@ const MAX_INPUT_HEIGHT = 240;
  * The message box, laid out like Claude Code's: a growing text area with a
  * send button, and a footer of pickers or labels below it. Enter sends and
  * Shift+Enter starts a new line. Attached files show as chips above the
- * text, and an Attach button opens a file picker when `onAttach` is set.
+ * text, images with a preview, and an Attach button opens a file picker when `onAttach` is set.
  * A Skills button after it calls `onSkills`, when that is set. A microphone
  * button after that calls `onDictate`, when that is set. While `dictating`,
  * Escape and sending also call it, to stop dictation. UI 2.0 puts the send
@@ -161,7 +162,11 @@ export default function Composer({
               title={file.path}
               className="flex items-center gap-1 max-w-[240px] pl-2 pr-1 py-0.5 rounded-md border border-border-strong/40 bg-bg-base text-[12px] text-text-base"
             >
-              <FileText size={12} className="shrink-0 text-text-muted" />
+              <AttachmentImage
+                name={file.name}
+                path={file.path}
+                className="w-12 h-12 my-0.5 shrink-0 rounded object-cover"
+              />
               <span className="truncate">{file.name}</span>
               {onRemoveAttachment && (
                 <button

@@ -3137,6 +3137,51 @@ pub async fn agent_session_check_attachments(
         .map_err(|e| format!("could not check the files: {}", e))?
 }
 
+/// The image at `path` as a `data:` URL, to preview it in the chat, or none
+/// when the file is not an image. `path` is a file offered for the next
+/// message, or the copy of one that was sent.
+#[tauri::command]
+pub async fn agent_session_attachment_preview(
+    offered: State<'_, OfferedFiles>,
+    path: String,
+) -> Result<Option<String>, String> {
+    let source = std::slice::from_ref(&path);
+    let is_offered = offered.check(source).is_ok();
+    let project_docs = offered.project_doc_roots(source);
+    let root = attachments::default_root()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        attachments::recheck_project_docs(&project_docs)?;
+        attachments::preview(&root, &path, is_offered)
+    })
+    .await
+    .map_err(|e| format!("could not read the file: {}", e))?
+}
+
+/// Ask the user where to save the sent file whose copy is at `path`, then
+/// write it there. `name` only fills in the dialog's file name. Returns
+/// false when the user cancels.
+#[tauri::command]
+pub async fn agent_session_save_attachment(app: AppHandle, path: String, name: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let root = attachments::default_root()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // Read first, so a missing copy fails before the user picks a place.
+        let bytes = attachments::read_copy(&root, &path)?;
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Save as")
+            .set_file_name(attachments::sanitize_name(&name))
+            .blocking_save_file();
+        let Some(picked) = picked else { return Ok(false) };
+        let target = picked.into_path().map_err(|e| format!("Could not read the chosen path: {}", e))?;
+        std::fs::write(&target, bytes).map_err(|e| format!("Could not save {}: {}", target.display(), e))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("could not save the file: {}", e))?
+}
+
 /// Ask the user to pick files to attach. Returns their absolute paths, or
 /// none when the user cancels. The paths count as offered, so a message
 /// can attach them.

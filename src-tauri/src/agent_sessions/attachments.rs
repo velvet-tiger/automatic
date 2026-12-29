@@ -489,6 +489,34 @@ pub fn resolve_inside(dir: &Path, target: &Path) -> Option<PathBuf> {
     target.starts_with(&dir).then_some(target)
 }
 
+/// The bytes of a sent message's copy at `path`. Refuses a path that is not
+/// inside the attachments folder `root`, so the page cannot read any other
+/// file through it.
+pub fn read_copy(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+    Ok(load_copy(root, path)?.bytes)
+}
+
+/// The image at `path` as a `data:` URL, or `None` when the file is not a
+/// PNG, JPEG, GIF or WebP image. `path` is a copy inside `root`, or any file
+/// when `offered` says the user or the rail offered it.
+pub fn preview(root: &Path, path: &str, offered: bool) -> Result<Option<String>, String> {
+    let file = if offered { load(path)? } else { load_copy(root, path)? };
+    Ok(file
+        .media_type
+        .map(|media_type| format!("data:{};base64,{}", media_type, STANDARD.encode(&file.bytes))))
+}
+
+/// Read the copy at `path`, which must be inside `root`.
+fn load_copy(root: &Path, path: &str) -> Result<Loaded, String> {
+    let name = display_name(Path::new(path));
+    let resolved = resolve_inside(root, Path::new(path))
+        .ok_or_else(|| format!("Could not open {}. Automatic no longer has a copy of it.", name))?;
+    let resolved = resolved
+        .to_str()
+        .ok_or_else(|| format!("Could not open {}. Its path is not valid text.", name))?;
+    load(resolved)
+}
+
 /// Whether a glob `pattern` stays inside the folder it is applied to. Only
 /// plain patterns pass: letters, digits, spaces and `* . - _ /`, relative,
 /// with no `..` part. Braces, classes, `!` and `~` are refused, because
@@ -544,6 +572,34 @@ mod tests {
         assert_eq!(sanitize_name("line\nbreak"), "line_break");
         assert_eq!(sanitize_name(""), "file");
         assert_eq!(sanitize_name(&"x".repeat(500)).chars().count(), NAME_CHARS);
+    }
+
+    #[test]
+    fn previews_and_reads_only_copies_or_offered_files() {
+        let sources = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let shot = write(sources.path(), "shot.png", PNG);
+        let notes = write(sources.path(), "notes.txt", b"one");
+        let copies = copy_into_session(root.path(), SESSION, &[shot.clone(), notes]).unwrap();
+        let copy = |i: usize| copies[i].path.to_str().unwrap();
+        let url = format!("data:image/png;base64,{}", STANDARD.encode(PNG));
+
+        assert_eq!(preview(root.path(), copy(0), false).unwrap(), Some(url.clone()));
+        assert_eq!(preview(root.path(), copy(1), false).unwrap(), None);
+        assert_eq!(read_copy(root.path(), copy(1)).unwrap(), b"one");
+
+        // A file outside the folder needs an offer, and can never be saved.
+        assert!(preview(root.path(), &shot, false).is_err());
+        assert_eq!(preview(root.path(), &shot, true).unwrap(), Some(url));
+        assert!(read_copy(root.path(), &shot).is_err());
+        let climb = format!("{}/../{}", root.path().display(), "x.png");
+        assert!(read_copy(root.path(), &climb).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.path().join(SESSION).join("link.png");
+            std::os::unix::fs::symlink(&shot, &link).unwrap();
+            assert!(read_copy(root.path(), link.to_str().unwrap()).is_err());
+        }
     }
 
     #[test]

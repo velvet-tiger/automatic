@@ -289,7 +289,7 @@ describe("applyEvent", () => {
     ]);
   });
 
-  it("keeps the names of a message's attached files", () => {
+  it("keeps the names and copies of a message's attached files", () => {
     const view = replay([
       {
         type: "userPrompt",
@@ -300,7 +300,10 @@ describe("applyEvent", () => {
         ],
       },
     ]);
-    expect(view.entries).toEqual([{ kind: "user", text: "Look", attachments: ["shot.png", "notes.txt"] }]);
+    expect(view.entries).toEqual([{ kind: "user", text: "Look", attachments: [
+      { name: "shot.png", path: "/x/1-shot.png" },
+      { name: "notes.txt", path: "/x/2-notes.txt" },
+    ] }]);
   });
 
   it("tracks a tool call through a permission round trip", () => {
