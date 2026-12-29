@@ -288,7 +288,7 @@ describe("a subagent's own transcript", () => {
         endedAtMs: 3_000,
         entries: [],
       },
-      { kind: "assistant", text: "Done." },
+      { kind: "assistant", text: "Done.", closed: true },
     ]);
     expect(view.permissions).toEqual([]);
     expect(view.questions).toEqual([{ requestId: "q1", questions: [], answerAsMessage: true }]);

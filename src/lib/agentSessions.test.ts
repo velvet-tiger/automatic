@@ -269,9 +269,23 @@ describe("applyEvent", () => {
     expect(view.entries).toEqual([
       { kind: "user", text: "codeword?", attachments: [] },
       { kind: "thought", text: "Looking" },
-      { kind: "assistant", text: "PELICAN" },
+      { kind: "assistant", text: "PELICAN", closed: true },
     ]);
     expect(view.turnActive).toBe(false);
+  });
+
+  it("keeps text sent after a turn ended apart when no turn start comes first", () => {
+    const view = replay([
+      { type: "turnStarted" },
+      { type: "messageChunk", text: "```automatic-git\nmerge\n```" },
+      { type: "turnEnded", stop: "completed", message: null },
+      { type: "messageChunk", text: "The automated " },
+      { type: "messageChunk", text: "review ran." },
+    ]);
+    expect(view.entries).toEqual([
+      { kind: "assistant", text: "```automatic-git\nmerge\n```", closed: true },
+      { kind: "assistant", text: "The automated review ran." },
+    ]);
   });
 
   it("keeps the replies of two turns apart when no message comes between them", () => {

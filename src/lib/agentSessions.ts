@@ -3437,7 +3437,7 @@ export type TranscriptEntry =
   | { kind: "orchestrator"; text: string; name: string }
   /** What the main agent told a subagent. Only in a subagent's own entries. */
   | { kind: "brief"; text: string }
-  /** `closed`: a later turn has started, so its text goes in a new entry. */
+  /** `closed`: its turn is over, so later text goes in a new entry. */
   | { kind: "assistant"; text: string; closed?: true }
   | { kind: "thought"; text: string; closed?: true }
   | { kind: "tool"; toolCallId: string; name: string; title: string; status: ToolEntryStatus; output: string }
@@ -3918,7 +3918,12 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         turnActive: false,
         compacting: false,
-        entries: event.stop === "completed" ? view.entries : [...view.entries, turnEndNotice(event.stop, event.message)],
+        // Claude can speak again with no `turnStarted`, such as when
+        // background work finishes, so the end of a turn closes its text too.
+        entries:
+          event.stop === "completed"
+            ? closeLastText(view.entries)
+            : [...view.entries, turnEndNotice(event.stop, event.message)],
       };
     case "retryScheduled":
       return {
@@ -4453,9 +4458,9 @@ function appendText(entries: TranscriptEntry[], kind: "assistant" | "thought", t
 }
 
 /**
- * Close a reply or thought at the end of the transcript, so a new turn's
- * text does not join it. A turn can start with no user message before it,
- * such as for a message sent while the last turn ran. Joined, a code fence
+ * Close a reply or thought at the end of the transcript, so later text does
+ * not join it. Text can follow a turn with no user message before it, such
+ * as for a message sent while the turn ran. Joined, a code fence
  * that ends one reply would run into the next and never close.
  */
 function closeLastText(entries: TranscriptEntry[]): TranscriptEntry[] {
