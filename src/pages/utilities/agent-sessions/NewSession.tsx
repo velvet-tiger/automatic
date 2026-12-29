@@ -59,7 +59,7 @@ import {
 import { useSessionDefaultsSettled, useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import { saveFavourites, useFavouriteProjects, withFavourite } from "../../../lib/favouriteProjects";
 import type { SidebarGroup } from "../../../lib/useProjectGroups";
-import { groupNamesByProject, projectActivity } from "./projectPickerOptions";
+import { groupNamesByProject, projectActivity, startingProject } from "./projectPickerOptions";
 import { ProjectSelect } from "./ProjectSelect";
 import { ProjectPickerModal } from "./ProjectPickerModal";
 import { openSettingsPage } from "../../../lib/settingsNavigation";
@@ -133,7 +133,9 @@ const NO_SESSIONS: readonly SessionSummary[] = [];
  * or picked with Attach go with the first message.
  *
  * The project follows the project the session list is filtered to, each
- * time that filter changes. The user can still pick another one here.
+ * time that filter changes. With no filter, it starts as the project of the
+ * session last viewed, else the first favourite, else the first project.
+ * The user can still pick another one here.
  *
  * The model starts as the last one chosen for the agent in the project, and
  * each model keeps its own effort there. Until the agent's model list
@@ -176,6 +178,7 @@ export default function NewSession({
   groups = [],
   sessions = NO_SESSIONS,
   preferredProject,
+  lastViewedProject = null,
   draft = null,
   onDraftUsed,
   onRecheck,
@@ -189,6 +192,8 @@ export default function NewSession({
   sessions?: readonly SessionSummary[];
   /** The project the session list is filtered to, or null. */
   preferredProject: string | null;
+  /** The project of the session last viewed, or null when not known. */
+  lastViewedProject?: string | null;
   /** A first message written for the user, or null. */
   draft?: SessionDraft | null;
   onDraftUsed?: () => void;
@@ -315,19 +320,19 @@ export default function NewSession({
 
   const agentModels = models[listKey] ?? [];
 
-  // A filtered project without a folder is not in `projects`; fall back to
-  // the first project that is not archived.
-  const chosenProject =
-    (projects.some((p) => p.key === project) ? project : "") ||
-    (projects.find((p) => p.archived !== true) ?? projects[0])?.key ||
-    "";
+  const favourites = useFavouriteProjects();
+  // Kept from when the form opened, so starring a project in the picker does not switch to it.
+  const [openingFavourites] = useState(favourites);
+  // A filtered project without a folder is not in `projects`, so it falls back too.
+  const chosenProject = projects.some((p) => p.key === project)
+    ? project
+    : startingProject(projects, lastViewedProject, openingFavourites);
   // Archived projects are not offered, but an open archived project stays
   // chosen, so the heading still names it.
   const pickable = useMemo(
     () => projects.filter((p) => p.archived !== true || p.key === chosenProject),
     [projects, chosenProject],
   );
-  const favourites = useFavouriteProjects();
   const activity = useMemo(() => projectActivity(pickable, sessions), [pickable, sessions]);
   const groupNames = useMemo(() => groupNamesByProject(groups), [groups]);
   /** The full project picker's starting search, or null while it is closed. */

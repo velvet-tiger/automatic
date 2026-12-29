@@ -101,6 +101,7 @@ export default function AgentSessions({
     projectName,
     projectDirectory,
     projectFilter,
+    lastViewedProject,
     scopeFilter,
     draft,
     clearDraft,
@@ -385,6 +386,7 @@ export default function AgentSessions({
             groups={projectGroups}
             sessions={sessions}
             preferredProject={projectFilter}
+            lastViewedProject={lastViewedProject}
             draft={draft}
             onDraftUsed={clearDraft}
             onRecheck={refreshAgents}

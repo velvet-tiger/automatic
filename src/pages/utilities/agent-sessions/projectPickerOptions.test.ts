@@ -9,6 +9,7 @@ import {
   searchProjects,
   shortList,
   sortByActivity,
+  startingProject,
   type PickerProject,
 } from "./projectPickerOptions";
 
@@ -173,5 +174,22 @@ describe("highlightParts", () => {
   it("gives the whole text unmarked for an empty or missing query", () => {
     expect(highlightParts("App", "")).toEqual([{ text: "App", match: false }]);
     expect(highlightParts("App", "x")).toEqual([{ text: "App", match: false }]);
+  });
+});
+
+describe("startingProject", () => {
+  it("prefers the last viewed project, then the first favourite by name, then the first project", () => {
+    const all = [WEB, DOCS, CLI, APP];
+    expect(startingProject(all, "docs", ["app"])).toBe("docs");
+    expect(startingProject(all, null, ["cli", "app"])).toBe("app");
+    expect(startingProject(all, "gone", ["cli"])).toBe("cli");
+    expect(startingProject(all, null, ["gone"])).toBe("web");
+    expect(startingProject([], "docs", ["app"])).toBe("");
+  });
+
+  it("skips archived projects unless there is nothing else", () => {
+    const archived = { ...APP, archived: true };
+    expect(startingProject([archived, WEB], "app", ["app"])).toBe("web");
+    expect(startingProject([archived], null, [])).toBe("app");
   });
 });
