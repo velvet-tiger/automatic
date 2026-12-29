@@ -28,7 +28,7 @@ pub(crate) use api_keys::load_account_key;
 pub(crate) use api_keys::forget_known_key;
 pub use api_keys::{
     add_key_account, list_key_accounts, read_key_account, remove_key_account, replace_account_key,
-    ApiKey, ApiKeyError, KeyAccount, KeyOwner, NamedId,
+    ApiKey, ApiKeyError, DamagedKeyAccount, KeyAccount, KeyAccounts, KeyOwner, NamedId,
 };
 pub use attachment::{
     attach_integration, ensure_account_of, integrations_providing_mcp_server, project_account,

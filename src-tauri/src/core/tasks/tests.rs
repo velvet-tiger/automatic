@@ -82,8 +82,21 @@ fn add(client: &LinearClient) -> KeyAccount {
     run(add_api_key(client, KEY, None)).expect("add")
 }
 
+/// The accounts with a readable record.
+fn accounts() -> Vec<KeyAccount> {
+    list_key_accounts().expect("list").accounts
+}
+
+fn record_path(account: &str) -> PathBuf {
+    automatic_dir().join(format!("connections/api-keys/{account}.json"))
+}
+
+fn secret_name(account: &str) -> String {
+    format!("connection:{account}:api_key")
+}
+
 fn stored_key(account: &str) -> Option<String> {
-    secret_store::load_secret_if_present(&format!("connection:{account}:api_key")).expect("store")
+    secret_store::load_secret_if_present(&secret_name(account)).expect("store")
 }
 
 fn tracker(account: &str) -> TaskTracker {
@@ -185,7 +198,7 @@ fn a_key_linear_accepts_is_added_without_being_shown_or_written_down() {
 
     assert_eq!(account.label, "ACME");
     assert_eq!(account.user.name, "SAM");
-    assert_eq!(list_key_accounts().expect("list"), [account.clone()]);
+    assert_eq!(accounts(), [account.clone()]);
     assert_eq!(stored_key(&account.id).as_deref(), Some(KEY));
     assert_no_key(&account);
     let written = all_text(&automatic_dir());
@@ -209,10 +222,12 @@ fn a_key_linear_refuses_is_not_saved() {
     ] {
         let _home = temp_test_home();
         let server = TestServer::start(vec![answer]);
-        let error = run(add_api_key(&server.client(), KEY, None)).expect_err("refused");
+        let key = "lin_api_MARKERrefused";
+        let error = run(add_api_key(&server.client(), key, None)).expect_err("refused");
         assert_eq!(error.kind, kind);
+        assert!(!secret_store::test_store_holds(key));
         assert_no_key(&error);
-        assert_eq!(list_key_accounts().expect("list"), []);
+        assert_eq!(accounts(), []);
         assert!(!automatic_dir().join("connections").exists());
     }
 }
@@ -286,7 +301,7 @@ fn a_failed_replacement_leaves_the_old_key_in_place() {
         assert_eq!(error.kind, kind);
         assert_no_key(&error);
         assert_eq!(stored_key(id).as_deref(), Some(KEY));
-        assert_eq!(list_key_accounts().expect("list"), [setup.account.clone()]);
+        assert_eq!(accounts(), [setup.account.clone()]);
     }
 }
 
@@ -305,12 +320,72 @@ fn a_replacement_that_cannot_be_recorded_puts_the_old_key_back() {
 }
 
 #[test]
+fn a_replacement_the_store_refuses_changes_nothing() {
+    use secret_store::{set_test_fault, TestFault};
+    let setup = set_up(vec![owner_of("acme", "priya")]);
+    let id = &setup.account.id;
+    set_test_fault(&secret_name(id), Some(TestFault::StoreRefused));
+    let result = run(replace_api_key(&setup.client, id, NEW_KEY));
+    set_test_fault(&secret_name(id), None);
+    let error = result.expect_err("the store refused");
+    assert_eq!(error.kind, TaskErrorKind::SecretStore);
+    assert_no_key(&error);
+    assert_eq!(stored_key(id).as_deref(), Some(KEY));
+    assert_eq!(accounts(), [setup.account.clone()], "the record is put back");
+}
+
+#[test]
+fn a_malformed_stored_key_asks_for_a_new_one_and_can_be_replaced() {
+    let setup = set_up(vec![owner(), no_tasks()]);
+    let id = &setup.account.id;
+    secret_store::store_secret(&secret_name(id), "two words").expect("store");
+    crate::core::integrations::forget_known_key(id);
+    assert_eq!(setup.error().kind, TaskErrorKind::KeyRefused);
+    run(replace_api_key(&setup.client, id, NEW_KEY)).expect("replace");
+    setup.list().expect("list");
+    assert_eq!(stored_key(id).as_deref(), Some(NEW_KEY));
+}
+
+#[test]
+fn a_damaged_account_is_listed_and_can_be_removed() {
+    let setup = set_up(vec![]);
+    let id = &setup.account.id;
+    fs::write(record_path(id), "{").expect("write");
+    let listed = list_key_accounts().expect("list");
+    assert_eq!(listed.accounts, []);
+    assert_eq!(serde_json::to_value(&listed.damaged).expect("json"), json!([{ "id": id }]));
+
+    let error = setup.error();
+    assert_eq!(error.kind, TaskErrorKind::AccountDamaged);
+    assert!(!error.message.contains(".json"), "{}", error.message);
+    let replaced = run(replace_api_key(&setup.client, id, NEW_KEY)).expect_err("damaged");
+    assert_eq!(replaced.kind, TaskErrorKind::AccountDamaged);
+
+    assert_eq!(remove_api_key(&setup.client, id).expect("remove").projects, ["app"]);
+    assert_eq!(stored_key(id), None);
+    assert_eq!(list_key_accounts().expect("list").damaged, []);
+}
+
+#[test]
+fn a_key_is_deleted_even_when_the_projects_cannot_be_listed() {
+    let setup = set_up(vec![]);
+    let id = &setup.account.id;
+    let projects = pointer_path().parent().expect("folder").to_path_buf();
+    fs::remove_dir_all(&projects).expect("remove");
+    // A file where the folder belongs.
+    fs::write(&projects, "").expect("write");
+    let removed = remove_api_key(&setup.client, id).expect("remove");
+    assert!(removed.projects.is_empty() && removed.warning.is_some(), "{removed:?}");
+    assert_eq!(stored_key(id), None);
+}
+
+#[test]
 fn removing_a_key_keeps_the_projects_settings_and_reads_say_it_is_missing() {
     let setup = set_up(vec![]);
     let id = &setup.account.id;
-    assert_eq!(remove_api_key(&setup.client, id).expect("remove"), ["app"]);
+    assert_eq!(remove_api_key(&setup.client, id).expect("remove").projects, ["app"]);
     assert_eq!(stored_key(id), None);
-    assert_eq!(list_key_accounts().expect("list"), []);
+    assert_eq!(accounts(), []);
 
     assert_eq!(read_task_tracker("app").expect("read"), Some(tracker(id)));
     assert_eq!(setup.error().kind, TaskErrorKind::AccountMissing);
@@ -324,12 +399,12 @@ fn a_key_the_store_will_not_delete_can_be_removed_later() {
     use secret_store::{set_test_fault, TestFault};
     let setup = set_up(vec![]);
     let id = &setup.account.id;
-    let entry = format!("connection:{id}:api_key");
+    let entry = secret_name(id);
     set_test_fault(&entry, Some(TestFault::Unreadable));
     let failed = remove_api_key(&setup.client, id);
     set_test_fault(&entry, None);
     assert_eq!(failed.expect_err("the store refused").kind, TaskErrorKind::SecretStore);
-    assert_eq!(list_key_accounts().expect("list").len(), 1);
+    assert_eq!(accounts().len(), 1);
     remove_api_key(&setup.client, id).expect("remove");
     assert_eq!(stored_key(id), None);
 }
@@ -341,18 +416,32 @@ fn erasing_the_apps_data_deletes_every_key_even_with_a_damaged_record() {
     let client = server.client();
     let good = add(&client);
     let damaged = add(&client);
-    let record = automatic_dir().join(format!("connections/api-keys/{}.json", damaged.id));
-    fs::write(record, "not json").expect("write");
+    fs::write(record_path(&damaged.id), "not json").expect("write");
     crate::core::erase_app_data().expect("erase");
     assert_eq!(stored_key(&good.id), None);
     assert_eq!(stored_key(&damaged.id), None);
-    assert_eq!(list_key_accounts().expect("list"), []);
+    assert_eq!(accounts(), []);
+}
+
+#[test]
+fn erasing_deletes_the_keys_when_the_mcp_servers_cannot_be_listed() {
+    let setup = set_up(vec![]);
+    let servers = crate::core::get_mcp_servers_dir().expect("dir");
+    if servers.exists() {
+        fs::remove_dir_all(&servers).expect("remove");
+    }
+    // A file where the folder belongs.
+    fs::create_dir_all(servers.parent().expect("folder")).expect("mkdir");
+    fs::write(&servers, "").expect("write");
+    let error = crate::core::erase_app_data().map(|_| ()).expect_err("reported");
+    assert!(error.contains("some sign-ins could not be removed"), "{error}");
+    assert_eq!(stored_key(&setup.account.id), None);
 }
 
 #[test]
 fn a_key_account_is_not_an_mcp_account_and_blocks_no_server() {
     let setup = set_up(vec![]);
-    let record = automatic_dir().join(format!("connections/api-keys/{}.json", setup.account.id));
+    let record = record_path(&setup.account.id);
     let config = json!({ "type": "http", "url": "https://mcp.linear.app/mcp" }).to_string();
     for damaged in [false, true] {
         if damaged {
@@ -627,13 +716,55 @@ fn replacing_the_key_ends_the_wait_and_a_failed_replacement_does_not() {
     setup.list().expect("the wait is over");
 }
 
+/// Start a read, run `change` while Linear holds the answer back, then let
+/// the answer through and return what the read gave.
+fn change_during_a_read(
+    setup: &Setup,
+    release: std::sync::mpsc::Sender<()>,
+    change: impl Future<Output = ()>,
+) -> Result<TaskList, TaskError> {
+    let changes = async {
+        while setup.server.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        change.await;
+        release.send(()).expect("release");
+    };
+    run(async { tokio::join!(list_project_tasks(&setup.client, "app"), changes).0 })
+}
+
+#[test]
+fn a_late_rate_limit_of_the_old_key_does_not_block_the_new_one() {
+    let (late, release) = Answer::text(429, "").header("retry-after", "900").held();
+    let setup = set_up(vec![late, owner(), no_tasks()]);
+    let read = change_during_a_read(&setup, release, async {
+        replace_api_key(&setup.client, &setup.account.id, NEW_KEY).await.expect("replace");
+    });
+    assert_eq!(read.expect_err("limited").kind, TaskErrorKind::RateLimited);
+    setup.list().expect("the new key does not wait");
+    assert!(setup.server.requests()[3].contains(NEW_KEY));
+}
+
+#[test]
+fn a_read_that_ends_after_its_key_was_removed_does_not_bring_the_key_back() {
+    let (late, release) = no_tasks().held();
+    let setup = set_up(vec![late]);
+    let id = &setup.account.id;
+    let read = change_during_a_read(&setup, release, async {
+        remove_api_key(&setup.client, id).expect("remove");
+    });
+    read.expect("the answer was on its way");
+    assert_eq!(stored_key(id), None);
+    assert_eq!(setup.error().kind, TaskErrorKind::AccountMissing);
+}
+
 #[test]
 fn an_account_with_no_key_in_the_store_asks_for_a_new_one() {
     let setup = set_up(vec![]);
     let id = &setup.account.id;
     // A key deleted in the keychain, seen by a process that has not read it.
     crate::core::integrations::forget_known_key(id);
-    secret_store::delete_secret(&format!("connection:{id}:api_key")).expect("delete");
+    secret_store::delete_secret(&secret_name(id)).expect("delete");
     assert_eq!(setup.error().kind, TaskErrorKind::KeyRefused);
 }
 

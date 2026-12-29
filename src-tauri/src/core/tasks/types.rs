@@ -126,6 +126,8 @@ pub enum TaskErrorKind {
     DifferentWorkspace,
     /// The account was removed. Ask for another one.
     AccountMissing,
+    /// The account's record cannot be read. Offer to remove the account.
+    AccountDamaged,
     /// The system secret store could not be used.
     SecretStore,
     /// The project has no tracker.
@@ -175,6 +177,7 @@ impl From<ApiKeyError> for TaskError {
             ApiKeyError::AlreadyAdded { .. } => TaskErrorKind::AlreadyAdded,
             ApiKeyError::DifferentWorkspace { .. } => TaskErrorKind::DifferentWorkspace,
             ApiKeyError::AccountMissing => TaskErrorKind::AccountMissing,
+            ApiKeyError::Damaged => TaskErrorKind::AccountDamaged,
             // The account is there and only needs a key again.
             ApiKeyError::KeyMissing => TaskErrorKind::KeyRefused,
             ApiKeyError::SecretStore(_) => TaskErrorKind::SecretStore,

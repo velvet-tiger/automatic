@@ -1,10 +1,13 @@
 //! How long to wait after Linear says that a limit is used up.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use reqwest::header::HeaderMap;
+
+use crate::core::integrations::ApiKey;
 
 /// The wait when the headers do not say.
 const DEFAULT_WAIT: Duration = Duration::seconds(60);
@@ -47,8 +50,21 @@ fn number<T: std::str::FromStr>(headers: &HeaderMap, name: &str) -> Option<T> {
 }
 
 /// The accounts that must wait, and until when. In memory only.
+///
+/// A wait counts only for the key that was limited. The answer to a request
+/// sent with an old key can come after that key was replaced, and must not
+/// hold up the new one.
 #[derive(Default)]
-pub(super) struct Waits(Mutex<HashMap<String, DateTime<Utc>>>);
+pub(super) struct Waits {
+    accounts: Mutex<HashMap<String, Wait>>,
+    /// Tells keys apart without keeping them.
+    hasher: RandomState,
+}
+
+struct Wait {
+    key_hash: u64,
+    until: DateTime<Utc>,
+}
 
 impl Waits {
     /// The waits every client in this process shares.
@@ -57,22 +73,31 @@ impl Waits {
         SHARED.get_or_init(Arc::default).clone()
     }
 
-    pub(super) fn start(&self, account: &str, until: DateTime<Utc>) {
-        self.map().insert(account.to_string(), until);
+    pub(super) fn start(&self, account: &str, key: &ApiKey, until: DateTime<Utc>) {
+        let key_hash = self.hasher.hash_one(key.expose());
+        self.map().insert(account.to_string(), Wait { key_hash, until });
     }
 
     pub(super) fn clear(&self, account: &str) {
         self.map().remove(account);
     }
 
-    /// Until when `account` must wait, or `None` when it need not.
-    pub(super) fn of(&self, account: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        self.map().get(account).copied().filter(|until| *until > now)
+    /// Until when `account` must wait with `key`, or `None` when it need not.
+    pub(super) fn of(
+        &self,
+        account: &str,
+        key: &ApiKey,
+        now: DateTime<Utc>,
+    ) -> Option<DateTime<Utc>> {
+        let key_hash = self.hasher.hash_one(key.expose());
+        let waits = self.map();
+        let wait = waits.get(account)?;
+        (wait.key_hash == key_hash && wait.until > now).then_some(wait.until)
     }
 
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, DateTime<Utc>>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Wait>> {
         // Every change is one map call, so a panic elsewhere leaves it whole.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.accounts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -161,12 +186,15 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_ends_by_itself_and_belongs_to_one_account() {
+    fn a_wait_ends_by_itself_and_belongs_to_one_account_and_key() {
+        let key = |text| ApiKey::parse(text).expect("key");
+        let (used, other) = (key("used"), key("other"));
         let waits = Waits::default();
         let until = now() + Duration::seconds(10);
-        waits.start("a", until);
-        assert_eq!(waits.of("a", now()), Some(until));
-        assert_eq!(waits.of("b", now()), None);
-        assert_eq!(waits.of("a", until), None);
+        waits.start("a", &used, until);
+        assert_eq!(waits.of("a", &used, now()), Some(until));
+        assert_eq!(waits.of("a", &other, now()), None);
+        assert_eq!(waits.of("b", &used, now()), None);
+        assert_eq!(waits.of("a", &used, until), None);
     }
 }

@@ -17,6 +17,7 @@ use super::queries::{self, KeyOwnerData, ProjectsData, Request, TaskData, TasksD
 use super::rate_limit::{wait_until, Waits};
 use super::INTEGRATION;
 use crate::core::integrations::{load_account_key, ApiKey, KeyOwner, NamedId};
+use crate::core::run_blocking;
 use crate::core::tasks::types::{TaskDetail, TaskError, TaskErrorKind, TaskList};
 
 /// The only address a key is sent to.
@@ -111,8 +112,12 @@ impl LinearClient {
         account: &str,
         request: &Request,
     ) -> Result<T, TaskError> {
-        let key = load_account_key(INTEGRATION, account)?;
-        if let Some(until) = self.waits.of(account, Utc::now()) {
+        let id = account.to_string();
+        // The keychain may show a dialog.
+        let key = run_blocking(move || load_account_key(INTEGRATION, &id))
+            .await
+            .map_err(TaskError::failed)??;
+        if let Some(until) = self.waits.of(account, &key, Utc::now()) {
             return Err(rate_limited(until));
         }
         self.send(&key, Some(account), request).await
@@ -143,7 +148,7 @@ impl LinearClient {
         if status == 429 || codes.contains(&"RATELIMITED") {
             let until = wait_until(&headers, Utc::now());
             if let Some(account) = account {
-                self.waits.start(account, until);
+                self.waits.start(account, key, until);
             }
             return Err(rate_limited(until));
         }

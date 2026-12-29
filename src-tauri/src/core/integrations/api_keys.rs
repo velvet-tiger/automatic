@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,21 @@ pub struct KeyAccount {
     pub extra: Map<String, Value>,
 }
 
+/// An account whose record cannot be read. It can only be removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DamagedKeyAccount {
+    pub id: String,
+}
+
+/// Every account that has a record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct KeyAccounts {
+    /// Oldest first.
+    pub accounts: Vec<KeyAccount>,
+    /// Their keys are still in the secret store until they are removed.
+    pub damaged: Vec<DamagedKeyAccount>,
+}
+
 /// Why an account could not be used or changed. The text never holds a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyError {
@@ -96,11 +111,13 @@ pub enum ApiKeyError {
     /// `workspace` is the one the account is for.
     DifferentWorkspace { workspace: String },
     AccountMissing,
-    /// The account is there and its key is not.
+    /// The record is there and cannot be read.
+    Damaged,
+    /// The account is there and has no usable key.
     KeyMissing,
     Label(String),
     SecretStore(String),
-    /// A record could not be read or written.
+    /// The records could not be listed or written.
     Record(String),
 }
 
@@ -117,6 +134,9 @@ impl fmt::Display for ApiKeyError {
                 "This key is for another workspace. The account needs a key for '{workspace}'."
             ),
             Self::AccountMissing => f.write_str("This account was removed. Choose another one."),
+            Self::Damaged => f.write_str(
+                "Automatic cannot read the details it saved for this account. Remove the account, then add it again.",
+            ),
             Self::KeyMissing => f.write_str("This account has no API key saved. Add a new key."),
             Self::Label(message) | Self::Record(message) => f.write_str(message),
             Self::SecretStore(detail) => {
@@ -149,6 +169,8 @@ fn secret_name(id: &str) -> String {
     format!("connection:{id}:{API_KEY}")
 }
 
+/// The key of `id`, or `None` when none is stored. Stored text that cannot be
+/// a key counts as none, so the user is asked for a new one.
 fn load_key(id: &str) -> Result<Option<ApiKey>, ApiKeyError> {
     let mut known = known_keys();
     if let Some(key) = known.get(id) {
@@ -156,7 +178,7 @@ fn load_key(id: &str) -> Result<Option<ApiKey>, ApiKeyError> {
     }
     let stored = secret_store::load_secret_if_present(&secret_name(id))
         .map_err(ApiKeyError::SecretStore)?;
-    let key = stored.as_deref().map(ApiKey::parse).transpose()?;
+    let key = stored.and_then(|text| ApiKey::parse(&text).ok());
     if let Some(key) = &key {
         known.insert(id.to_string(), key.clone());
     }
@@ -205,13 +227,19 @@ pub fn read_key_account(id: &str) -> Result<KeyAccount, ApiKeyError> {
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ApiKeyError::AccountMissing),
-        Err(e) => return Err(ApiKeyError::Record(format!("Failed to read {}: {}", path.display(), e))),
+        Err(e) => return Err(damaged(&path, &e)),
     };
-    let mut account: KeyAccount = serde_json::from_str(&raw)
-        .map_err(|e| ApiKeyError::Record(format!("Invalid {}: {}", path.display(), e)))?;
+    let mut account: KeyAccount = serde_json::from_str(&raw).map_err(|e| damaged(&path, &e))?;
     // The file name is the id everything else uses.
     account.id = id.to_string();
     Ok(account)
+}
+
+/// Log why the record at `path` cannot be read. The user gets a sentence that
+/// says what to do.
+fn damaged(path: &Path, why: &dyn fmt::Display) -> ApiKeyError {
+    eprintln!("[automatic] could not read {}: {}", path.display(), why);
+    ApiKeyError::Damaged
 }
 
 fn write_record(account: &KeyAccount) -> Result<(), ApiKeyError> {
@@ -241,19 +269,21 @@ fn record_ids() -> Result<Vec<String>, ApiKeyError> {
     Ok(ids)
 }
 
-/// Every account, oldest first. An unreadable record is logged and left out,
-/// so it hides no other.
-pub fn list_key_accounts() -> Result<Vec<KeyAccount>, ApiKeyError> {
-    let mut accounts = Vec::new();
+/// Every account. One whose record cannot be read is listed apart, so it
+/// hides no other and the user can still remove it.
+pub fn list_key_accounts() -> Result<KeyAccounts, ApiKeyError> {
+    let mut listed = KeyAccounts::default();
     for id in record_ids()? {
         match read_key_account(&id) {
-            Ok(account) => accounts.push(account),
+            Ok(account) => listed.accounts.push(account),
+            // Removed just now.
             Err(ApiKeyError::AccountMissing) => {}
-            Err(e) => eprintln!("[automatic] {}", e),
+            Err(_) => listed.damaged.push(DamagedKeyAccount { id }),
         }
     }
-    accounts.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
-    Ok(accounts)
+    listed.accounts.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+    listed.damaged.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(listed)
 }
 
 // ── Changes ──────────────────────────────────────────────────────────────────
@@ -267,7 +297,7 @@ pub fn add_key_account(
     label: Option<&str>,
 ) -> Result<KeyAccount, ApiKeyError> {
     let _writes = hold_library_writes();
-    let mut others = list_key_accounts()?;
+    let mut others = list_key_accounts()?.accounts;
     others.retain(|other| other.integration == integration);
     refuse_same_owner(&others, &owner)?;
     let account = KeyAccount {
@@ -292,6 +322,9 @@ pub fn add_key_account(
 
 /// Give the account `id` another `key`, which the service said belongs to
 /// `owner`. On an error the old key is still in place.
+///
+/// The key goes last. The old one is then never needed to undo a failure, so
+/// one that is damaged or cannot be read does not stop its own replacement.
 pub fn replace_account_key(
     id: &str,
     key: &ApiKey,
@@ -299,25 +332,20 @@ pub fn replace_account_key(
 ) -> Result<KeyAccount, ApiKeyError> {
     let _writes = hold_library_writes();
     // Read now: the account may have been removed while the key was checked.
-    let mut account = read_key_account(id)?;
-    if account.workspace.id != owner.workspace.id {
+    let old = read_key_account(id)?;
+    if old.workspace.id != owner.workspace.id {
         // The ids in the projects' settings mean nothing in another workspace.
-        return Err(ApiKeyError::DifferentWorkspace { workspace: account.workspace.name });
+        return Err(ApiKeyError::DifferentWorkspace { workspace: old.workspace.name });
     }
-    let mut others = list_key_accounts()?;
-    others.retain(|other| other.integration == account.integration && other.id != id);
+    let mut others = list_key_accounts()?.accounts;
+    others.retain(|other| other.integration == old.integration && other.id != id);
     refuse_same_owner(&others, &owner)?;
-    let old = load_key(id)?;
-    account.workspace = owner.workspace;
-    account.user = owner.user;
-    store_key(id, key)?;
-    if let Err(error) = write_record(&account) {
-        let restored = match &old {
-            Some(old) => store_key(id, old),
-            None => delete_key(id),
-        };
-        if let Err(e) = restored {
-            eprintln!("[automatic] could not put back an API key: {}", e);
+    let account =
+        KeyAccount { workspace: owner.workspace, user: owner.user, ..old.clone() };
+    write_record(&account)?;
+    if let Err(error) = store_key(id, key) {
+        if let Err(e) = write_record(&old) {
+            eprintln!("[automatic] could not put back the record of an account: {}", e);
         }
         return Err(error);
     }

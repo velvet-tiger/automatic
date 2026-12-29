@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ pub(crate) struct Answer {
     /// `None` keeps the connection open and says nothing.
     body: Option<String>,
     says_length: bool,
+    hold: Option<Receiver<()>>,
 }
 
 impl Answer {
@@ -24,11 +26,11 @@ impl Answer {
     }
 
     pub(crate) fn text(status: u16, body: &str) -> Self {
-        Self { status, headers: Vec::new(), body: Some(body.to_string()), says_length: true }
+        Self { status, headers: Vec::new(), body: Some(body.to_string()), says_length: true, hold: None }
     }
 
     pub(crate) fn silence() -> Self {
-        Self { status: 200, headers: Vec::new(), body: None, says_length: true }
+        Self { status: 200, headers: Vec::new(), body: None, says_length: true, hold: None }
     }
 
     pub(crate) fn header(mut self, name: &str, value: &str) -> Self {
@@ -36,6 +38,13 @@ impl Answer {
         self.says_length &= name != "content-length";
         self.headers.push((name.to_string(), value.to_string()));
         self
+    }
+
+    /// Keep the answer back until the sender is used or dropped.
+    pub(crate) fn held(mut self) -> (Self, Sender<()>) {
+        let (release, hold) = channel();
+        self.hold = Some(hold);
+        (self, release)
     }
 
     /// Leave out the length, for a body that is already in chunks.
@@ -62,10 +71,17 @@ impl TestServer {
                 let Ok((mut stream, _)) = listener.accept() else { return };
                 let request = read_request(&stream);
                 kept.lock().expect("requests").push(request);
-                match &answer.body {
-                    Some(body) => reply(&mut stream, &answer, body),
-                    None => silent.push(stream),
+                if answer.body.is_none() {
+                    silent.push(stream);
+                    continue;
                 }
+                // Its own thread, so an answer held back holds up no other.
+                std::thread::spawn(move || {
+                    if let Some(hold) = &answer.hold {
+                        let _ = hold.recv();
+                    }
+                    reply(&mut stream, &answer);
+                });
             }
             // Past the prepared answers, a request is still counted.
             while let Ok((stream, _)) = listener.accept() {
@@ -110,7 +126,8 @@ fn read_request(stream: &TcpStream) -> String {
     text
 }
 
-fn reply(stream: &mut TcpStream, answer: &Answer, body: &str) {
+fn reply(stream: &mut TcpStream, answer: &Answer) {
+    let body = answer.body.as_deref().unwrap_or_default();
     let mut head = format!("HTTP/1.1 {} Prepared\r\nConnection: close\r\n", answer.status);
     if answer.says_length {
         head.push_str(&format!("content-length: {}\r\n", body.len()));

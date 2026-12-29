@@ -99,23 +99,13 @@ pub async fn connect_integration(
     })
     .await?;
     let recorded = connection.clone();
-    Ok(run_blocking(move || use_new_connection(connection)).await.unwrap_or_else(|e| {
+    // It waits on the sweep worker.
+    Ok(core::run_blocking(move || use_new_connection(connection)).await.unwrap_or_else(|e| {
         ConnectedAccount {
             connection: integrations::unchecked_connection_view(recorded, e.clone()),
             warning: Some(format!("Projects that wait for it were not updated. {}", e)),
         }
     }))
-}
-
-/// Run `work`, which waits on the sweep worker, off the async threads.
-async fn run_blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
-    // A test's home and its stand-in for the browser belong to its thread.
-    #[cfg(test)]
-    return Ok(work());
-    #[cfg(not(test))]
-    tokio::task::spawn_blocking(work).await.map_err(|e| e.to_string())
 }
 
 /// Stop the sign-in `attempt_id`. The browser page can no longer finish it.

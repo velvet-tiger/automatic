@@ -4,15 +4,16 @@
 //! No command returns a key, and nothing here logs an argument.
 
 use crate::core;
-use crate::core::integrations::KeyAccount;
-use crate::core::tasks::linear::{self, LinearClient, LinearProjects};
+use crate::core::integrations::{KeyAccount, KeyAccounts};
+use crate::core::tasks::linear::{self, LinearClient, LinearProjects, RemovedKeyAccount};
 use crate::core::tasks::{self, TaskDetail, TaskError, TaskList, TaskTracker};
 
 use super::integrations::IntegrationsChanged;
 
-/// The Linear accounts that have an API key. The keys are not included.
+/// The Linear accounts that have an API key, and the damaged ones, which can
+/// only be removed. The keys are not included.
 #[tauri::command(async)]
-pub fn list_linear_key_accounts() -> Result<Vec<KeyAccount>, TaskError> {
+pub fn list_linear_key_accounts() -> Result<KeyAccounts, TaskError> {
     linear::list_key_accounts()
 }
 
@@ -40,10 +41,13 @@ pub async fn replace_linear_api_key(
 
 /// Delete an account and its key. Returns the names of the projects that use
 /// it, which keep their settings and need another account.
-#[tauri::command(async)]
-pub fn remove_linear_api_key(account_id: &str) -> Result<Vec<String>, TaskError> {
+#[tauri::command]
+pub async fn remove_linear_api_key(account_id: String) -> Result<RemovedKeyAccount, TaskError> {
     let _changed = IntegrationsChanged::on_finish();
-    linear::remove_api_key(&LinearClient::new()?, account_id)
+    let client = LinearClient::new()?;
+    core::run_blocking(move || linear::remove_api_key(&client, &account_id))
+        .await
+        .map_err(TaskError::failed)?
 }
 
 /// The Linear projects an account can see, with `search` in their name when
