@@ -19,7 +19,7 @@ export type OrchestratorScope =
   | { kind: "many"; projects: string[]; groups: string[] };
 
 /** The playbook an orchestrator started from. */
-export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQueue" | "custom";
+export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQueue" | "testManager" | "custom";
 
 export interface OrchestratorPolicy {
   /** `maxWeeklyPlanPercent`: starts stop once the plan's weekly limit is this used. Null: no such limit. */

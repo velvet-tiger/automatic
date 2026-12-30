@@ -64,6 +64,8 @@ pub enum Preset {
     Reviewer,
     /// Merges approved, checked work in order.
     MergeQueue,
+    /// Gives sessions turns to run heavy builds and tests, one at a time.
+    TestManager,
 }
 
 /// Caps on how much an orchestrator may start.
@@ -206,11 +208,13 @@ pub struct Policy {
 impl Policy {
     /// The policy a new orchestrator gets from `preset`, with its workers
     /// starting in `worker_mode`. Triage answers questions, in the user's
-    /// sessions too, and does nothing else. The other presets start and
-    /// message their own workers and leave the user's sessions alone.
+    /// sessions too, and does nothing else. A Test manager also messages
+    /// the user's sessions, and starts none. The other presets message
+    /// their own workers and leave the user's sessions alone.
     pub fn for_preset(preset: Preset, worker_mode: PermissionMode) -> Self {
         let triage = preset == Preset::Triage;
         let merge_queue = preset == Preset::MergeQueue;
+        let test_manager = preset == Preset::TestManager;
         Self {
             limits: Limits {
                 max_live_workers: 4,
@@ -218,10 +222,10 @@ impl Policy {
                 max_messages_per_hour: DEFAULT_MESSAGES_PER_HOUR,
                 stall_minutes: DEFAULT_STALL_MINUTES,
             },
-            start_session: StartPolicy { allow: !triage && !merge_queue, projects: Vec::new() },
+            start_session: StartPolicy { allow: !triage && !merge_queue && !test_manager, projects: Vec::new() },
             answer_question: Rule { allow: true },
             send_message: Rule { allow: !triage },
-            act_on_user_sessions: Rule { allow: triage },
+            act_on_user_sessions: Rule { allow: triage || test_manager },
             worker_permission_mode: worker_mode,
             merge: MergePolicy { allow: merge_queue, ..MergePolicy::default() },
             hand_off_to: Vec::new(),
@@ -354,6 +358,31 @@ When work enters the queue, merge it with orch_merge, oldest first. Automatic ch
 review, the checks and conflicts before it merges, and never pushes. After a merge, Automatic rebases \
 and re-checks the next item. If a merge is refused for a conflict, Automatic sends the work back to its \
 author; do not try to resolve conflicts yourself. Escalate anything that stays stuck.";
+
+/// The playbook text a Test manager orchestrator starts with.
+pub const TEST_MANAGER_PLAYBOOK: &str = "\
+You are a build and test manager for every project in your scope. Sessions run heavy builds and tests one \
+at a time, across all projects, so that they do not overload the machine.\n\
+\n\
+How turns work:\n\
+1. Before a heavy run, a session ends its turn with \"TEST REQUEST: <folder> | <command>\" and waits for GO.\n\
+2. When the run finishes, the session ends its turn with \"TEST DONE: <result>\".\n\
+\n\
+Each time you wake:\n\
+1. Read the ledger with orch_ledger, then the session that woke you with orch_read_session. Use \
+orch_list_sessions to find other requests that are waiting.\n\
+2. If a session runs heavy builds or tests and does not know how turns work, tell it with orch_send. Let a \
+run that already started finish. Do not message a held or paused session, because that may restart it.\n\
+3. Check that no heavy run is still going, in the sessions and in the machine's process list. Then send GO \
+to the oldest request. Send GO to one session at a time, and tell the others that they are in the queue.\n\
+4. If a session with a turn ends or stops without TEST DONE, check that its run is over, then give the \
+next session its turn.\n\
+\n\
+Manage builds and tests only. Do not check, report or comment on anything else in a session's work. What \
+the user told a session, such as not to run tests, comes first. If a message is refused, do not work around \
+it. Call orch_escalate when the user must decide.\n\
+\n\
+Keep lasting facts with orch_note. Give every action a short reason.";
 
 /// The playbook text a Custom orchestrator starts with, for the user to edit.
 pub const CUSTOM_PLAYBOOK: &str = "\
@@ -992,6 +1021,18 @@ mod tests {
         assert_eq!(o.check_commands, BTreeMap::from([("proj".to_string(), "make check".to_string())]));
         assert!(!o.policy.merge.allow, "only a merge queue merges by default");
         assert!(Policy::for_preset(Preset::MergeQueue, PermissionMode::Ask).merge.allow);
+    }
+
+    #[test]
+    fn a_test_manager_messages_the_users_sessions_and_starts_none() {
+        let policy = Policy::for_preset(Preset::TestManager, PermissionMode::Ask);
+        assert!(policy.act_on_user_sessions.allow);
+        assert!(policy.send_message.allow);
+        assert!(policy.answer_question.allow);
+        assert!(!policy.start_session.allow);
+        assert!(!policy.merge.allow);
+        assert!(!policy.run_checks_without_approval.allow);
+        assert_eq!(serde_json::to_value(Preset::TestManager).unwrap(), "testManager");
     }
 
     #[test]

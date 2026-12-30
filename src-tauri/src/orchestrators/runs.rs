@@ -95,7 +95,8 @@ pub use crate::agent_sessions::events::EngineEventKind as EventKind;
 /// started. Every preset hears the user, its own schedule, Run and messages from
 /// other orchestrators: a sender may message it only when the user listed it
 /// in the sender's policy, and its own workers stalling. Triage cares
-/// about questions. A Dispatcher hears only its own workers. The router
+/// about questions. A Dispatcher hears only its own workers. A Test
+/// manager hears any session ask for, finish or drop its turn. The router
 /// first drops events from sessions that are not the orchestrator's
 /// concern (see [`policy::check_concern`]).
 pub fn wakes(preset: Preset, kind: EventKind, own: bool) -> bool {
@@ -112,6 +113,7 @@ pub fn wakes(preset: Preset, kind: EventKind, own: bool) -> bool {
         Preset::Dispatcher => own && matches!(kind, EventKind::Question | EventKind::TurnEnded | EventKind::Ended),
         Preset::Reviewer => kind == EventKind::EnteredReview,
         Preset::MergeQueue => kind == EventKind::EnteredMergeQueue,
+        Preset::TestManager => matches!(kind, EventKind::Question | EventKind::TurnEnded | EventKind::Ended),
     }
 }
 
@@ -1562,6 +1564,9 @@ mod tests {
         assert!(wakes(Preset::Reviewer, EventKind::EnteredReview, false));
         assert!(!wakes(Preset::Reviewer, EventKind::EnteredMergeQueue, false));
         assert!(wakes(Preset::MergeQueue, EventKind::EnteredMergeQueue, false));
+        assert!(wakes(Preset::TestManager, EventKind::TurnEnded, false), "a session asks for its turn by ending one");
+        assert!(wakes(Preset::TestManager, EventKind::Ended, false));
+        assert!(!wakes(Preset::TestManager, EventKind::EnteredReview, false));
     }
 
     fn router(f: &Fixture) -> (Router, Arc<Grants>) {
@@ -1980,7 +1985,7 @@ mod tests {
 
     #[test]
     fn only_its_own_workers_stalling_wake_an_orchestrator() {
-        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue] {
+        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue, Preset::TestManager] {
             assert!(wakes(preset, EventKind::Stalled, true));
             assert!(!wakes(preset, EventKind::Stalled, false));
         }
@@ -2273,7 +2278,7 @@ mod tests {
 
     #[test]
     fn run_now_wakes_every_preset() {
-        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue] {
+        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue, Preset::TestManager] {
             assert!(wakes(preset, EventKind::RunNow, false));
         }
     }
@@ -2373,7 +2378,7 @@ mod tests {
 
     #[test]
     fn every_preset_wakes_for_a_message_from_another_orchestrator() {
-        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue] {
+        for preset in [Preset::Triage, Preset::Custom, Preset::Dispatcher, Preset::Reviewer, Preset::MergeQueue, Preset::TestManager] {
             assert!(wakes(preset, EventKind::OrchestratorMessage, false), "{:?}", preset);
         }
     }

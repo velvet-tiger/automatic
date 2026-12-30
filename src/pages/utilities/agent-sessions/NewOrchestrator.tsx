@@ -77,6 +77,7 @@ const PRESETS: { value: OrchestratorPreset; label: string; blurb: string }[] = [
   },
   { value: "reviewer", label: "Reviewer", blurb: "Starts a review session for finished work and runs your checks." },
   { value: "mergeQueue", label: "Merge queue", blurb: "Merges approved work with passing checks, in order. Never pushes." },
+  { value: "testManager", label: "Test manager", blurb: "Gives sessions turns to run builds and tests, one at a time, so they do not overload your machine." },
   { value: "custom", label: "Custom", blurb: "Your own instructions. Every event from the sessions it may act on wakes it." },
 ];
 

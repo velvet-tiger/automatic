@@ -28,7 +28,7 @@ use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
 use crate::orchestrators::work_list::WorkRow;
 use crate::orchestrators::ledger::{Decision, Ledger, NoteAuthor};
-use crate::orchestrators::record::{checked_scope, Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TRIAGE_PLAYBOOK};
+use crate::orchestrators::record::{checked_scope, Orchestrator, OrchestratorDraft, Policy, Preset, Scope, CUSTOM_PLAYBOOK, DISPATCHER_PLAYBOOK, MERGE_QUEUE_PLAYBOOK, REVIEWER_PLAYBOOK, TEST_MANAGER_PLAYBOOK, TRIAGE_PLAYBOOK};
 use crate::orchestrators::tools::{one_line, plain_repository_name, shown_text};
 use crate::orchestrators::{self, ChangeSink, Hub, Running};
 
@@ -934,6 +934,7 @@ pub fn orchestrator_preset(preset: Preset) -> Result<PresetDefaults, String> {
             Preset::Dispatcher => DISPATCHER_PLAYBOOK,
             Preset::Reviewer => REVIEWER_PLAYBOOK,
             Preset::MergeQueue => MERGE_QUEUE_PLAYBOOK,
+            Preset::TestManager => TEST_MANAGER_PLAYBOOK,
         },
         policy: Policy::for_preset(preset, PermissionMode::from(saved)),
     })
