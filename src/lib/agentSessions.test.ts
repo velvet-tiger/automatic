@@ -176,6 +176,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
         { kind: "schedule" },
         { kind: "runNow" },
         { kind: "userMessage", userText: "Use main" },
+        { kind: "sessionMessage", fromId: "s1", fromName: "Checkout", messageText: "Run the tests" },
       ] as const
     ).map((e) => engineEventText(e, label));
     expect(words).toEqual([
@@ -188,6 +189,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       "Task w7 has stalled",
       "The schedule came round",
       "You asked it to run now",
+      null,
       null,
     ]);
   });

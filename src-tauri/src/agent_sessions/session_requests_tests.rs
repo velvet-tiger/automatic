@@ -42,6 +42,9 @@ pub(in crate::agent_sessions) struct FakeHost {
     /// The kept sessions, and whether the user ended them.
     ended: Mutex<Vec<(String, bool)>>,
     end_takes: Mutex<Duration>,
+    /// Who listed the orchestrators, and who sent which message.
+    listed_for: Mutex<Vec<String>>,
+    messaged: Mutex<Vec<(String, SessionMessageParams)>>,
 }
 
 impl RequestHost for FakeHost {
@@ -112,6 +115,16 @@ impl RequestHost for FakeHost {
             self.sessions.lock().unwrap().remove(&id);
             Ok(Ended::Removed(self.left_behind.lock().unwrap().clone()))
         })
+    }
+
+    fn list_orchestrators(&self, asker: String) -> Pending<'_, String> {
+        self.listed_for.lock().unwrap().push(asker);
+        Box::pin(async { Ok("the orchestrators".into()) })
+    }
+
+    fn message_orchestrator(&self, asker: String, params: SessionMessageParams) -> Pending<'_, String> {
+        self.messaged.lock().unwrap().push((asker, params));
+        Box::pin(async { Ok("Queued".into()) })
     }
 }
 
@@ -733,7 +746,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_three_tools_and_none_can_approve() {
+async fn the_endpoint_serves_five_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -742,8 +755,9 @@ async fn the_endpoint_serves_three_tools_and_none_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 3, "{}", listed);
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 5, "{}", listed);
     assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
+    assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\""));
 
     let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_session","arguments":{
         "title":"Fix the cart","prompt":"Fix it","reason":"Unrelated"}}});
@@ -763,6 +777,26 @@ async fn the_endpoint_serves_three_tools_and_none_can_approve() {
     drop(access);
     let (status, _, _) = post(&url, &token, session.as_deref(), json!({"jsonrpc":"2.0","id":4,"method":"tools/list"})).await;
     assert_eq!(status, 401, "the token goes with the launch");
+}
+
+#[tokio::test]
+async fn an_orchestrator_message_is_sent_as_the_tokens_session_whatever_the_arguments_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, book) = book();
+    let tools = SessionTools::default();
+    let access = tools.access(book, &dir.path().join("agent-sessions").join("mcp"), ASKER).await.unwrap();
+    let session = open_mcp(&access.url, &access.token).await;
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_orchestrators","arguments":{"session_id":"other"}}});
+    let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(listed.contains("the orchestrators"), "{}", listed);
+    let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"message_orchestrator","arguments":{
+        "orchestrator_id":"o1","text":"Run the tests","client_id":"c1","session_id":"other","project":"other"}}});
+    let (_, _, sent) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(sent.contains("Queued"), "{}", sent);
+    assert_eq!(*host.listed_for.lock().unwrap(), [ASKER]);
+    let messaged = host.messaged.lock().unwrap();
+    assert_eq!(messaged.len(), 1);
+    assert_eq!((messaged[0].0.as_str(), messaged[0].1.orchestrator_id.as_str()), (ASKER, "o1"));
 }
 
 #[tokio::test]

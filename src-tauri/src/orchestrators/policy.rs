@@ -271,12 +271,15 @@ pub fn check_live_workers(policy: &Policy, load: StartLoad) -> Result<(), Refusa
     Ok(())
 }
 
+/// The rule that keeps orchestrators out of sessions in Allow all.
+pub const TARGET_MODE_RULE: &str = "session.permission_mode";
+
 /// A session whose agent acts with no approvals is never acted on: an
 /// orchestrator's message or answer would run unchecked there.
 fn check_target_mode(target: Target) -> Result<(), Refusal> {
     if target.mode == PermissionMode::AllowAll {
         return Err(Refusal::new(
-            "session.permission_mode",
+            TARGET_MODE_RULE,
             "That session runs in Allow all, so an orchestrator may not act on it.",
         ));
     }
@@ -384,6 +387,33 @@ pub fn check_message(policy: &Policy, to: &str, recipient: Recipient, sent_last_
         return Err(Refusal::new(
             "limits.max_messages_per_hour",
             format!("{} messages were sent to orchestrators in the last hour, the most allowed.", sent_last_hour),
+        ));
+    }
+    Ok(())
+}
+
+/// The most messages one session may send one orchestrator in any 60
+/// minutes. Each can start a run, which uses the user's plan.
+pub const SESSION_MESSAGES_PER_HOUR: usize = 10;
+/// The most messages one orchestrator takes from all sessions together in
+/// any 60 minutes.
+pub const RECEIVED_SESSION_MESSAGES_PER_HOUR: usize = 60;
+
+/// Whether an orchestrator may take one more message from a session, given
+/// how many it took in the last 60 minutes: `from_session` from that session
+/// and `from_all` from every session. The sender has no policy of its own, so
+/// the caps are fixed.
+pub fn check_session_message(from_session: usize, from_all: usize) -> Result<(), Refusal> {
+    if from_session >= SESSION_MESSAGES_PER_HOUR {
+        return Err(Refusal::new(
+            "session_messages.per_session",
+            format!("This session sent that orchestrator {} messages in the last hour, the most allowed.", from_session),
+        ));
+    }
+    if from_all >= RECEIVED_SESSION_MESSAGES_PER_HOUR {
+        return Err(Refusal::new(
+            "session_messages.per_orchestrator",
+            format!("That orchestrator got {} messages from sessions in the last hour, the most allowed.", from_all),
         ));
     }
     Ok(())
@@ -579,6 +609,14 @@ mod tests {
         let refusal = check_message(&policy, TO, running, 20).unwrap_err();
         assert_eq!(refusal.rule, "limits.max_messages_per_hour");
         assert!(refusal.tool_text().contains("orch_escalate"));
+    }
+
+    #[test]
+    fn session_messages_stop_at_the_cap_per_session_and_per_orchestrator() {
+        assert!(check_session_message(0, 0).is_ok());
+        assert!(check_session_message(9, 59).is_ok());
+        assert_eq!(check_session_message(10, 10).unwrap_err().rule, "session_messages.per_session");
+        assert_eq!(check_session_message(0, 60).unwrap_err().rule, "session_messages.per_orchestrator");
     }
 
     #[test]

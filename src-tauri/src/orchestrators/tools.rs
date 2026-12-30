@@ -15,6 +15,13 @@
 //! - `orch_message`: each call carries a client id; a repeat id sends nothing.
 //! - `orch_resolve`: removing an item that is gone does nothing.
 //! - `orch_end_run`: a repeat marks the same run again.
+//!
+//! An ordinary session never gets these tools. It lists and messages the
+//! orchestrators that work in its project through
+//! [`Toolbox::orchestrators_for_session`] and
+//! [`Toolbox::message_from_session`], which its own endpoint calls (see
+//! `agent_sessions::session_requests`). It has no policy, so the scope of
+//! each orchestrator and fixed hourly limits bound it.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -40,7 +47,7 @@ use crate::agent_sessions::AgentKind;
 use super::checks::CHECK_LIMIT;
 use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart, WorktreeProblem};
 use super::endpoint::Grant;
-use super::ledger::{AnswerOption, Decision, LedgerStore, NoteAuthor, PendingAction, Stage, ToolTimeout, WorkItem};
+use super::ledger::{AnswerOption, Decision, LedgerStore, NoteAuthor, PendingAction, SessionMessageReceipt, Stage, ToolTimeout, WorkItem};
 use super::policy::{self, MessageOrigin, Recipient, Refusal, StartLoad};
 use super::engine::{Checked, ConflictRef, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
@@ -63,6 +70,12 @@ const DEFAULT_DIFF_BYTES: usize = 60_000;
 const MAX_DIFF_BYTES: usize = 200_000;
 /// The longest message or first prompt a tool sends, in characters.
 const MESSAGE_CHARS: usize = 50_000;
+/// The longest message a session sends an orchestrator, and the longest id
+/// it gives one, in characters.
+const SESSION_MESSAGE_CHARS: usize = 4_000;
+const SESSION_CLIENT_ID_CHARS: usize = 100;
+/// The decision an orchestrator's ledger records for a message from a session.
+const SESSION_MESSAGE_RECEIVED: &str = "session_message_received";
 
 /// The time now, as RFC 3339. Tests set their own.
 pub type Clock = Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>;
@@ -81,7 +94,7 @@ pub struct Toolbox {
     engine: Arc<Engine>,
     /// Hears each stage move the engine makes, for the router.
     stage_sink: StageSink,
-    /// Hears each message one orchestrator sends another, for the router.
+    /// Hears each message for an orchestrator, for the router.
     message_sink: MessageSink,
     /// Hears each run that asks to end, for the router.
     end_run_sink: EndRunSink,
@@ -111,8 +124,46 @@ pub struct PeerMessage {
     pub at: String,
 }
 
-/// Hears a message for another orchestrator.
-pub type MessageSink = Arc<dyn Fn(PeerMessage) + Send + Sync>;
+/// An ordinary session that lists or messages orchestrators, as the app
+/// reads it from the session's own record. None of it comes from the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSender {
+    pub session_id: String,
+    pub title: Option<String>,
+    /// The key of the project it is in now, as [`ScopeProject::key`] has it.
+    pub project: String,
+    pub mode: PermissionMode,
+}
+
+impl SessionSender {
+    /// Its title as one plain line, or `None` when it has none.
+    fn shown_title(&self) -> Option<String> {
+        self.title.as_deref().map(work_list::plain_line).filter(|t| !t.is_empty()).map(|t| clip(&t, TITLE_CHARS))
+    }
+}
+
+/// A message an ordinary session sent an orchestrator, after the engine
+/// checked the orchestrator's scope and the limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMessage {
+    pub session_id: String,
+    pub title: Option<String>,
+    /// The recipient's id.
+    pub to: String,
+    pub text: String,
+    /// RFC 3339.
+    pub at: String,
+}
+
+/// A message on its way to an orchestrator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutedMessage {
+    Peer(PeerMessage),
+    Session(SessionMessage),
+}
+
+/// Hears a message for an orchestrator. An error means it will not arrive.
+pub type MessageSink = Arc<dyn Fn(RoutedMessage) -> Result<(), String> + Send + Sync>;
 
 /// Hears a run that asked to end with `orch_end_run`, for the router.
 pub type EndRunSink = Arc<dyn Fn(Grant) + Send + Sync>;
@@ -1932,33 +1983,162 @@ impl Toolbox {
             Reserved::Seen => return Ok(already()),
             Reserved::Refused(refusal) => return Err(self.refuse(&scope, "orch_message", Some(&to), None, &params.reason, refusal)),
         }
-        let received = self.ledgers.update(&recipient.id, |l| {
-            l.record_decision(Decision {
-                at: now.clone(),
-                tool: "message_received".into(),
-                target: Some(me.clone()),
-                reason: format!("From {}", scope.orchestrator.name),
-                outcome: "received".into(),
-            });
+        let received = Decision {
+            at: now.clone(),
+            tool: "message_received".into(),
+            target: Some(me.clone()),
+            reason: format!("From {}", scope.orchestrator.name),
+            outcome: "received".into(),
+        };
+        let logged = self.ledgers.update(&recipient.id, |l| {
+            l.record_decision(received.clone());
             Ok(())
         });
-        if let Err(e) = received {
+        let arrived = logged.and_then(|()| {
+            (self.message_sink)(RoutedMessage::Peer(PeerMessage {
+                from: me.clone(),
+                from_name: scope.orchestrator.name.clone(),
+                to: recipient.id.clone(),
+                text,
+                at: now.clone(),
+            }))
+            .inspect_err(|e| self.undo_received(&recipient.id, &received, e, |_| {}))
+        });
+        (self.on_change)(&recipient.id);
+        if let Err(e) = arrived {
             self.decide(&me, "orch_message", Some(&recipient.id), &params.reason, &format!("failed: {}", e), |l| {
                 l.forget_client_id(&dedupe);
                 l.message_times.retain(|t| t != &now);
             })?;
             return Err(format!("Could not send the message: {}", e));
         }
-        (self.on_change)(&recipient.id);
-        (self.message_sink)(PeerMessage {
-            from: me.clone(),
-            from_name: scope.orchestrator.name.clone(),
-            to: recipient.id.clone(),
-            text,
-            at: now,
-        });
         self.decide(&me, "orch_message", Some(&recipient.id), &params.reason, "sent", |_| {})?;
         Ok(format!("Sent to {}.", recipient.name))
+    }
+
+    /// Mark message decision `received` in orchestrator `id`'s ledger as
+    /// failed with `error`, and run `also` on the same write. A ledger that
+    /// cannot be written is logged: the send is reported as failed anyway.
+    fn undo_received(&self, id: &str, received: &Decision, error: &str, also: impl FnOnce(&mut super::ledger::Ledger)) {
+        let undone = self.ledgers.update(id, |l| {
+            also(l);
+            l.fail_decision(received, error);
+            Ok(())
+        });
+        if let Err(e) = undone {
+            eprintln!("[automatic] could not log a message that did not reach orchestrator {}: {}", id, e);
+        }
+    }
+
+    // ── Messages from ordinary sessions ────────────────────────────────
+
+    /// Whether `orchestrator` works in the project session `sender` is in.
+    /// A scope that cannot be read, such as a deleted group, is logged and
+    /// covers nothing, so it hides only its own orchestrator.
+    fn covers_session(&self, orchestrator: &Orchestrator, sender: &SessionSender) -> bool {
+        match self.control.scope_projects(&orchestrator.scope) {
+            Ok(projects) => projects.iter().any(|p| p.key == sender.project),
+            Err(e) => {
+                eprintln!("[automatic] could not read the scope of orchestrator {}: {}", orchestrator.id, e);
+                false
+            }
+        }
+    }
+
+    /// The orchestrators session `sender` may message: those whose scope
+    /// holds its project, as JSON. It names no scope, so the session learns
+    /// nothing about other projects. Blocks.
+    pub fn orchestrators_for_session(&self, sender: &SessionSender) -> Result<String, String> {
+        let listed: Vec<serde_json::Value> = self
+            .records
+            .list()?
+            .into_iter()
+            .filter(|o| self.covers_session(o, sender))
+            .map(|o| json!({ "id": o.id, "name": o.name, "preset": o.preset, "paused": o.paused }))
+            .collect();
+        if listed.is_empty() {
+            return Ok("No orchestrator works in this session's project.".into());
+        }
+        serde_json::to_string_pretty(&listed).map_err(|e| format!("Could not encode the orchestrator list: {}", e))
+    }
+
+    /// Orchestrator `id`, if session `sender` may message it. One that does
+    /// not exist, is damaged or works elsewhere gives the same refusal, so
+    /// the session cannot find out which ids exist.
+    fn session_recipient(&self, sender: &SessionSender, id: &str) -> Result<Orchestrator, String> {
+        self.records
+            .load(id)
+            .ok()
+            .filter(|o| o.id == id && self.covers_session(o, sender))
+            .ok_or_else(|| "No orchestrator with that id works in this session's project. Call list_orchestrators for the ones that do.".into())
+    }
+
+    /// Send session `sender`'s message to an orchestrator whose scope holds
+    /// its project. It wakes the orchestrator, which reads it as fenced
+    /// data and acts only under its own policy. Refused while the
+    /// orchestrator is paused and past the hourly limits. The client id is
+    /// reserved in the recipient's ledger before the message goes, and
+    /// freed again only if it fails, so a repeat sends nothing. Blocks.
+    pub fn message_from_session(&self, sender: &SessionSender, params: &SessionMessageParams) -> Result<String, String> {
+        let text = session_message_text(&params.text)?.to_string();
+        let client_id = session_client_id(&params.client_id)?;
+        let to = super::record::canonical_id(&params.orchestrator_id)
+            .map_err(|_| "`orchestrator_id` must be an id from list_orchestrators, not a name".to_string())?;
+        // Before the lock, so an id the session may not use makes no lock.
+        self.session_recipient(sender, &to)?;
+        // A pause drops the messages that wait, so none is queued during one.
+        let lock = self.pause_lock(&to);
+        let _acting = lock.try_read().map_err(|_| {
+            "The user is pausing or resuming that orchestrator now. Nothing was sent. Try again later with the same client_id.".to_string()
+        })?;
+        let recipient = self.session_recipient(sender, &to)?;
+        if recipient.paused {
+            return Err(format!(
+                "The user paused the orchestrator {:?}, so it takes no messages. Nothing was sent. Only the user can resume it.",
+                recipient.name
+            ));
+        }
+        let now = (self.clock)();
+        let (at, hour_ago) = (now.to_rfc3339(), (now - chrono::Duration::hours(1)).to_rfc3339());
+        let title = sender.shown_title();
+        let received = Decision {
+            at: at.clone(),
+            tool: SESSION_MESSAGE_RECEIVED.into(),
+            target: Some(sender.session_id.clone()),
+            reason: title.as_ref().map_or("From an untitled session".to_string(), |t| format!("From the session {}", t)),
+            outcome: "received".into(),
+        };
+        // Checked and reserved under one ledger lock, so two calls at once
+        // cannot both pass.
+        let reserved = self.ledgers.update(&to, |l| {
+            if l.session_message_seen(&sender.session_id, client_id) {
+                return Ok(Reserved::Seen);
+            }
+            let (from_session, from_all) = l.session_messages_since(&sender.session_id, &hour_ago);
+            if let Err(refusal) = policy::check_session_message(from_session, from_all) {
+                return Ok(Reserved::Refused(refusal));
+            }
+            l.remember_session_message(SessionMessageReceipt {
+                session_id: sender.session_id.clone(),
+                client_id: client_id.to_string(),
+                at: at.clone(),
+            });
+            l.record_decision(received.clone());
+            Ok(Reserved::Done)
+        })?;
+        match reserved {
+            Reserved::Done => {}
+            Reserved::Seen => return Ok(format!("Message {} was already sent. Nothing was sent again.", client_id)),
+            Reserved::Refused(refusal) => return Err(format!("{} Nothing was sent. Do not keep trying. Tell the user if it matters.", refusal.message)),
+        }
+        let message = SessionMessage { session_id: sender.session_id.clone(), title, to: to.clone(), text, at };
+        let arrived = (self.message_sink)(RoutedMessage::Session(message));
+        if let Err(e) = &arrived {
+            self.undo_received(&to, &received, e, |l| l.forget_session_message(&sender.session_id, client_id));
+        }
+        (self.on_change)(&to);
+        arrived.map_err(|e| format!("Could not send the message: {}", e))?;
+        Ok(queued_text(&recipient, sender))
     }
 
     /// `orch_note`: set a note, or remove it when `text` is absent. The
@@ -2199,7 +2379,42 @@ fn escalation_options(options: &[EscalateOption]) -> Result<Vec<AnswerOption>, S
     Ok(out)
 }
 
-/// What reserving an `orch_message` client id found.
+/// A session's message to an orchestrator, trimmed. Errors as
+/// [`shown_text`] does, and past [`SESSION_MESSAGE_CHARS`].
+fn session_message_text(value: &str) -> Result<&str, String> {
+    if value.trim().chars().count() > SESSION_MESSAGE_CHARS {
+        return Err(format!("`text` can be at most {} characters", SESSION_MESSAGE_CHARS));
+    }
+    shown_text("text", value)
+}
+
+/// The id a session gives its message, trimmed: one short line.
+fn session_client_id(value: &str) -> Result<&str, String> {
+    let value = one_line("client_id", value)?;
+    if value.chars().count() > SESSION_CLIENT_ID_CHARS {
+        return Err(format!("`client_id` can be at most {} characters", SESSION_CLIENT_ID_CHARS));
+    }
+    Ok(value)
+}
+
+/// What session `sender` hears once its message to `recipient` is queued:
+/// how a reply reaches it, or why none can. The session must not wait.
+fn queued_text(recipient: &Orchestrator, sender: &SessionSender) -> String {
+    let reply = match policy::check_send(&recipient.policy, policy::Target { started_by_me: false, mode: sender.mode }) {
+        Ok(()) => "If it replies, the reply arrives here later as a message that starts a new turn.",
+        Err(refusal) if refusal.rule == policy::TARGET_MODE_RULE => {
+            "No reply can arrive here, because this session runs in Allow all and orchestrators may not message such a session."
+        }
+        Err(_) => "No reply can arrive here, because the user has not let that orchestrator message sessions it did not start.",
+    };
+    format!(
+        "Queued for the orchestrator {:?}. It has not read the message yet. Automatic wakes it, also when it has no live run. \
+         {} Do not wait or poll. Carry on with other work, or end your turn.",
+        recipient.name, reply
+    )
+}
+
+/// What reserving a message's client id found.
 enum Reserved {
     Done,
     Seen,
@@ -2807,6 +3022,19 @@ pub struct MessageParams {
     pub reason: String,
 }
 
+/// What an ordinary session passes to `message_orchestrator`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SessionMessageParams {
+    /// The orchestrator's id, from list_orchestrators. Not its name.
+    pub orchestrator_id: String,
+    /// The message, at most 4,000 characters. The orchestrator sees nothing
+    /// of this conversation, so say what you need and where the work is.
+    pub text: String,
+    /// A short unique id for this message, on one line. When you retry a
+    /// call, pass the same id: a repeat sends nothing.
+    pub client_id: String,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AnswerParams {
     pub session_id: String,
@@ -3341,7 +3569,11 @@ pub(crate) mod tests {
         /// When set, every read of the session list fails with this
         /// message, as a listing does when one record cannot be read.
         pub fail_workers: Mutex<Option<String>>,
+        /// How a scope is read. `None`: every scope holds `projects`.
+        pub scope_reader: Option<ScopeReader>,
     }
+
+    pub type ScopeReader = Arc<dyn Fn(&Scope) -> Result<Vec<ScopeProject>, String> + Send + Sync>;
 
     /// A gate git reads wait at, opened by the test. A read gives up after
     /// ten seconds, so a test that fails never leaves a thread waiting.
@@ -3405,7 +3637,10 @@ pub(crate) mod tests {
     }
 
     impl SessionControl for FakeControl {
-        fn scope_projects(&self, _scope: &Scope) -> Result<Vec<ScopeProject>, String> {
+        fn scope_projects(&self, scope: &Scope) -> Result<Vec<ScopeProject>, String> {
+            if let Some(read) = &self.scope_reader {
+                return read(scope);
+            }
             // A scope read lists no repositories, as the app's does.
             Ok(self.projects.iter().map(|p| ScopeProject { repositories: Vec::new(), ..p.clone() }).collect())
         }
@@ -3614,6 +3849,10 @@ pub(crate) mod tests {
         pub grant: Grant,
         /// Messages the toolbox passed on for other orchestrators.
         pub messages: Arc<Mutex<Vec<PeerMessage>>>,
+        /// Messages the toolbox passed on from sessions.
+        pub session_messages: Arc<Mutex<Vec<SessionMessage>>>,
+        /// The router has stopped, so no message is passed on.
+        pub router_stopped: Arc<Mutex<bool>>,
         /// Runs that asked to end, passed on for the router.
         pub end_runs: Arc<Mutex<Vec<Grant>>>,
         /// Orchestrators that wait for a free slot, passed on for the router.
@@ -3646,8 +3885,19 @@ pub(crate) mod tests {
         let clock: Clock = Arc::new(|| chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&chrono::Utc));
         let work = WorkStore::at(dir.path().join("work"));
         let messages: Arc<Mutex<Vec<PeerMessage>>> = Arc::default();
-        let heard = Arc::clone(&messages);
-        let sink: MessageSink = Arc::new(move |m| heard.lock().unwrap().push(m));
+        let session_messages: Arc<Mutex<Vec<SessionMessage>>> = Arc::default();
+        let router_stopped: Arc<Mutex<bool>> = Arc::default();
+        let (heard, heard_from_sessions, stopped) = (Arc::clone(&messages), Arc::clone(&session_messages), Arc::clone(&router_stopped));
+        let sink: MessageSink = Arc::new(move |message| {
+            if *stopped.lock().unwrap() {
+                return Err("the orchestrator service has stopped".into());
+            }
+            match message {
+                RoutedMessage::Peer(m) => heard.lock().unwrap().push(m),
+                RoutedMessage::Session(m) => heard_from_sessions.lock().unwrap().push(m),
+            }
+            Ok(())
+        });
         let end_runs: Arc<Mutex<Vec<Grant>>> = Arc::default();
         let ended = Arc::clone(&end_runs);
         let end_sink: EndRunSink = Arc::new(move |g| ended.lock().unwrap().push(g));
@@ -3667,7 +3917,7 @@ pub(crate) mod tests {
             slot_sink,
         ));
         let grant = Grant { orchestrator_id: ORCH.into(), run_id: "run-1".into() };
-        Fixture { _dir: dir, control, records, ledgers, toolbox, grant, messages, end_runs, slot_waits }
+        Fixture { _dir: dir, control, records, ledgers, toolbox, grant, messages, session_messages, router_stopped, end_runs, slot_waits }
     }
 
     fn fixture(preset: Preset) -> Fixture {
@@ -4062,6 +4312,258 @@ pub(crate) mod tests {
         assert_eq!(received.reason, "From Triage");
         // An orch_send client id is kept apart from a message's.
         assert!(!mine.client_id_seen("m-1"));
+    }
+
+    #[test]
+    fn a_message_that_cannot_reach_the_router_fails_and_can_be_sent_again() {
+        let f = fixture(Preset::Dispatcher);
+        add_other(&f, false, true);
+        *f.router_stopped.lock().unwrap() = true;
+        let err = f.toolbox.message(&f.grant, message_params(OTHER, "m-1")).unwrap_err();
+        assert!(err.contains("stopped"), "{}", err);
+        let mine = f.ledgers.read(ORCH).unwrap();
+        assert!(mine.message_times.is_empty() && mine.sent_client_ids.is_empty(), "the reservation is freed");
+        assert!(mine.decisions.last().unwrap().outcome.starts_with("failed:"));
+        assert!(f.ledgers.read(OTHER).unwrap().decisions.last().unwrap().outcome.starts_with("failed:"));
+        *f.router_stopped.lock().unwrap() = false;
+        assert_eq!(f.toolbox.message(&f.grant, message_params(OTHER, "m-1")).unwrap(), "Sent to Reviewer.");
+    }
+
+    // ── Messages from ordinary sessions ────────────────────────────────
+
+    /// Reads scopes for the session tests: project `x` is `x` itself, group
+    /// `Team` holds `p` and `q`, and any other group cannot be read.
+    pub fn read_scope(scope: &Scope) -> Result<Vec<ScopeProject>, String> {
+        let project = |key: &str| ScopeProject { key: key.into(), name: format!("Project {}", key), repositories: Vec::new() };
+        let group = |name: &str| match name {
+            "Team" => Ok(vec![project("p"), project("q")]),
+            _ => Err(format!("Group '{}' not found", name)),
+        };
+        match scope {
+            Scope::Project { key } => Ok(vec![project(key)]),
+            Scope::Group { name } => group(name),
+            Scope::Many { projects, groups } => {
+                let mut found: Vec<ScopeProject> = projects.iter().map(|key| project(key)).collect();
+                for name in groups {
+                    found.extend(group(name)?);
+                }
+                Ok(found)
+            }
+        }
+    }
+
+    /// A fixture whose [`ORCH`] has `scope`, read by [`read_scope`].
+    fn scoped_fixture(scope: Scope) -> Fixture {
+        let control = FakeControl { scope_reader: Some(Arc::new(read_scope)), ..Default::default() };
+        let f = fixture_with(control, Preset::TestManager);
+        f.records.update(ORCH, |o| o.scope = scope).unwrap();
+        f
+    }
+
+    fn sender(session: &str, project: &str) -> SessionSender {
+        SessionSender { session_id: session.into(), title: Some("Checkout".into()), project: project.into(), mode: PermissionMode::Ask }
+    }
+
+    fn session_params(to: &str, client_id: &str) -> SessionMessageParams {
+        SessionMessageParams { orchestrator_id: to.into(), text: "Run the cart tests".into(), client_id: client_id.into() }
+    }
+
+    fn project_scope(key: &str) -> Scope {
+        Scope::Project { key: key.into() }
+    }
+
+    #[test]
+    fn a_session_lists_and_messages_an_orchestrator_in_scope_by_project_group_or_many() {
+        let scopes = [
+            project_scope("p"),
+            Scope::Group { name: "Team".into() },
+            Scope::Many { projects: vec!["p".into()], groups: vec![] },
+            Scope::Many { projects: vec!["z".into()], groups: vec!["Team".into()] },
+        ];
+        for scope in scopes {
+            let f = scoped_fixture(scope.clone());
+            let listed: serde_json::Value = serde_json::from_str(&f.toolbox.orchestrators_for_session(&sender("s1", "p")).unwrap()).unwrap();
+            assert_eq!(listed, json!([{ "id": ORCH, "name": "Triage", "preset": "testManager", "paused": false }]), "{:?}", scope);
+            let sent = f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1")).unwrap();
+            assert!(sent.starts_with("Queued for the orchestrator \"Triage\"."), "{}", sent);
+            let messages = f.session_messages.lock().unwrap().clone();
+            assert_eq!(messages.len(), 1, "{:?}", scope);
+            assert_eq!((messages[0].session_id.as_str(), messages[0].title.as_deref()), ("s1", Some("Checkout")));
+            assert_eq!((messages[0].to.as_str(), messages[0].text.as_str()), (ORCH, "Run the cart tests"));
+        }
+    }
+
+    #[test]
+    fn an_orchestrator_out_of_scope_is_not_listed_and_reads_as_unknown() {
+        let unknown = "6a1b2c3d-0000-4000-8000-000000000000";
+        for scope in [project_scope("other"), Scope::Many { projects: vec!["other".into()], groups: vec![] }] {
+            let f = scoped_fixture(scope);
+            let listed = f.toolbox.orchestrators_for_session(&sender("s1", "p")).unwrap();
+            assert!(!listed.contains(ORCH) && !listed.contains("Triage"), "{}", listed);
+            let refusal = |to: &str| f.toolbox.message_from_session(&sender("s1", "p"), &session_params(to, "c1")).unwrap_err();
+            let outside = refusal(ORCH);
+            assert_eq!(outside, refusal(unknown));
+            f.records.update(ORCH, |o| o.paused = true).unwrap();
+            assert_eq!(outside, refusal(ORCH), "a pause does not show either");
+            assert!(f.session_messages.lock().unwrap().is_empty());
+            assert_eq!(f.ledgers.read(ORCH).unwrap(), Default::default(), "nothing reached the ledger");
+        }
+    }
+
+    #[test]
+    fn a_scope_that_cannot_be_read_hides_only_its_own_orchestrator() {
+        let f = scoped_fixture(Scope::Group { name: "Deleted".into() });
+        add_other(&f, false, false);
+        let listed = f.toolbox.orchestrators_for_session(&sender("s1", "p")).unwrap();
+        assert!(listed.contains(OTHER) && !listed.contains(ORCH), "{}", listed);
+        assert!(f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1")).is_err());
+        assert!(f.toolbox.message_from_session(&sender("s1", "p"), &session_params(OTHER, "c1")).is_ok());
+    }
+
+    #[test]
+    fn a_paused_orchestrator_is_listed_as_paused_and_says_why_it_refuses() {
+        let f = scoped_fixture(project_scope("p"));
+        f.records.update(ORCH, |o| o.paused = true).unwrap();
+        assert!(f.toolbox.orchestrators_for_session(&sender("s1", "p")).unwrap().contains("\"paused\": true"));
+        let err = f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1")).unwrap_err();
+        assert!(err.contains("paused"), "{}", err);
+        f.records.update(ORCH, |o| o.paused = false).unwrap();
+        assert!(f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1")).is_ok(), "the id was not used up");
+    }
+
+    #[tokio::test]
+    async fn no_session_message_is_queued_while_a_pause_is_under_way() {
+        let f = scoped_fixture(project_scope("p"));
+        let lock = f.toolbox.pause_lock(ORCH);
+        let pausing = lock.write().await;
+        assert!(f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1")).unwrap_err().contains("pausing"));
+        drop(pausing);
+        assert!(f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1")).is_ok());
+    }
+
+    #[test]
+    fn a_repeated_session_message_sends_nothing_and_ids_are_kept_per_session() {
+        let f = scoped_fixture(project_scope("p"));
+        let send = |session: &str| f.toolbox.message_from_session(&sender(session, "p"), &session_params(ORCH, "c1")).unwrap();
+        assert!(send("s1").contains("Queued"));
+        assert!(send("s1").contains("already sent"));
+        assert!(send("s2").contains("Queued"), "another session's id is its own");
+        assert_eq!(f.session_messages.lock().unwrap().len(), 2);
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert_eq!(ledger.decisions.len(), 2);
+        let logged = &ledger.decisions[0];
+        assert_eq!((logged.tool.as_str(), logged.target.as_deref()), ("session_message_received", Some("s1")));
+        assert_eq!((logged.reason.as_str(), logged.outcome.as_str()), ("From the session Checkout", "received"));
+        assert!(ledger.sent_client_ids.is_empty(), "kept apart from the ids the orchestrator sent");
+    }
+
+    /// Fill [`ORCH`]'s ledger with `count` messages from `session` at `at`.
+    fn received(f: &Fixture, session: &str, count: usize, at: &str) {
+        f.ledgers
+            .update(ORCH, |l| {
+                for n in 0..count {
+                    let client_id = format!("{}-{}", at, n);
+                    l.remember_session_message(SessionMessageReceipt { session_id: session.into(), client_id, at: at.into() });
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn session_messages_stop_at_both_hourly_limits_and_go_again_when_they_pass() {
+        // The fixture's clock says 12:00.
+        let f = scoped_fixture(project_scope("p"));
+        let send = |session: &str, client: &str| f.toolbox.message_from_session(&sender(session, "p"), &session_params(ORCH, client));
+        received(&f, "s1", 10, "2026-12-12T10:59:00Z");
+        received(&f, "s1", 9, "2026-12-12T11:30:00Z");
+        assert!(send("s1", "a").is_ok(), "messages over an hour old do not count");
+        assert!(send("s1", "b").unwrap_err().contains("10 messages in the last hour"));
+        assert!(send("s2", "b").is_ok(), "another session has its own limit");
+
+        let f = scoped_fixture(project_scope("p"));
+        let send = |session: &str, client: &str| f.toolbox.message_from_session(&sender(session, "p"), &session_params(ORCH, client));
+        received(&f, "old", 60, "2026-12-12T10:59:00Z");
+        for n in 0..6 {
+            received(&f, &format!("other-{}", n), 10, "2026-12-12T11:30:00Z");
+        }
+        assert!(send("s1", "a").unwrap_err().contains("60 messages from sessions"));
+        assert!(f.session_messages.lock().unwrap().is_empty());
+        f.ledgers
+            .update(ORCH, |l| {
+                l.session_messages.retain(|m| m.session_id != "other-0");
+                Ok(())
+            })
+            .unwrap();
+        assert!(send("s1", "a").is_ok(), "a refused id is not used up");
+    }
+
+    #[test]
+    fn a_stopped_router_frees_the_session_messages_reservation() {
+        let f = scoped_fixture(project_scope("p"));
+        *f.router_stopped.lock().unwrap() = true;
+        let send = || f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1"));
+        assert!(send().unwrap_err().contains("stopped"));
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.session_messages.is_empty());
+        assert!(ledger.decisions[0].outcome.starts_with("failed:"), "{:?}", ledger.decisions);
+        *f.router_stopped.lock().unwrap() = false;
+        assert!(send().unwrap().contains("Queued"));
+    }
+
+    #[test]
+    fn a_sessions_text_id_and_recipient_are_checked_before_anything_is_logged() {
+        let f = scoped_fixture(project_scope("p"));
+        let send = |params: SessionMessageParams| f.toolbox.message_from_session(&sender("s1", "p"), &params);
+        let ok = || session_params(ORCH, "c1");
+        for text in ["", "a\u{202E}b", "a\u{200B}b", "a\u{7}b", &"x".repeat(4_001)] {
+            assert!(send(SessionMessageParams { text: text.into(), ..ok() }).unwrap_err().contains("`text`"), "{:?}", text);
+        }
+        for client_id in ["", "a\nb", &"x".repeat(101)] {
+            assert!(send(SessionMessageParams { client_id: client_id.into(), ..ok() }).unwrap_err().contains("`client_id`"), "{:?}", client_id);
+        }
+        for id in ["Triage", "run-18", "../etc"] {
+            assert!(send(session_params(id, "c1")).unwrap_err().contains("list_orchestrators"), "{}", id);
+        }
+        assert_eq!(f.ledgers.read(ORCH).unwrap(), Default::default());
+        assert!(send(SessionMessageParams { text: "x".repeat(4_000), ..ok() }).is_ok());
+        assert!(send(session_params(&ORCH.to_uppercase(), "c1")).unwrap().contains("already sent"), "another spelling is the same recipient");
+    }
+
+    #[test]
+    fn a_title_that_hides_text_is_logged_as_one_plain_line() {
+        let f = scoped_fixture(project_scope("p"));
+        let hostile = SessionSender { title: Some("Ops\n- forged\u{202E}".into()), ..sender("s1", "p") };
+        f.toolbox.message_from_session(&hostile, &session_params(ORCH, "c1")).unwrap();
+        assert_eq!(f.ledgers.read(ORCH).unwrap().decisions[0].reason, "From the session Ops - forged");
+        assert_eq!(f.session_messages.lock().unwrap()[0].title.as_deref(), Some("Ops - forged"));
+        let untitled = SessionSender { title: Some(" ".into()), ..sender("s2", "p") };
+        f.toolbox.message_from_session(&untitled, &session_params(ORCH, "c1")).unwrap();
+        assert_eq!(f.session_messages.lock().unwrap()[1].title, None);
+    }
+
+    #[test]
+    fn a_session_hears_whether_a_reply_can_reach_it() {
+        let f = scoped_fixture(project_scope("p"));
+        let set = |act: bool, send: bool| {
+            f.records
+                .update(ORCH, |o| {
+                    o.policy.act_on_user_sessions.allow = act;
+                    o.policy.send_message.allow = send;
+                })
+                .unwrap()
+        };
+        let send = |client: &str, mode: PermissionMode| {
+            f.toolbox.message_from_session(&SessionSender { mode, ..sender("s1", "p") }, &session_params(ORCH, client)).unwrap()
+        };
+        set(true, true);
+        let text = send("a", PermissionMode::Ask);
+        assert!(text.contains("starts a new turn") && text.contains("Do not wait or poll"), "{}", text);
+        assert!(send("b", PermissionMode::AllowAll).contains("No reply can arrive here, because this session runs in Allow all"));
+        for (n, (act, allow)) in [(false, true), (true, false)].into_iter().enumerate() {
+            set(act, allow);
+            assert!(send(&format!("c{}", n), PermissionMode::Ask).contains("No reply can arrive here, because the user"));
+        }
     }
 
     #[test]

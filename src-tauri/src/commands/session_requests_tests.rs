@@ -169,6 +169,33 @@ fn a_move_can_name_any_open_project_and_is_checked_again() {
     assert!(check_move(&asker, &request).unwrap_err().contains("archived"));
 }
 
+// ── Messaging orchestrators ──────────────────────────────────────────────
+
+#[test]
+fn a_sender_is_read_from_its_record_on_every_call() {
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (shop, folder) = registered(dir.path(), "shop", &[]);
+    let (site, _) = registered(dir.path(), "site", &[]);
+    let store = TranscriptStore::default_location().unwrap();
+    let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+    let saved = |change: &dyn Fn(&mut SessionRecord)| {
+        let mut record = SessionRecord { id: id.into(), title: Some("Checkout".into()), ..asker_in(&shop, &folder) };
+        change(&mut record);
+        store.save_record(&record).unwrap();
+        session_sender(id)
+    };
+
+    let expected = SessionSender { session_id: id.into(), title: Some("Checkout".into()), project: shop.clone(), mode: PermissionMode::AllowAll };
+    assert_eq!(saved(&|_| {}).unwrap(), expected);
+    assert_eq!(saved(&|r| r.project = "shop".into()).unwrap(), expected, "a record can hold the project's name");
+    assert_eq!(saved(&|r| r.project = site.clone()).unwrap().project, site, "it moved");
+    assert!(saved(&|r| r.project = "gone".into()).unwrap_err().contains("no longer in Automatic"));
+    assert!(saved(&|r| r.archived = true).unwrap_err().contains("archived"));
+    assert!(saved(&|r| r.orchestrator_id = Some("o1".into())).unwrap_err().contains("orchestrator directs"));
+    assert!(saved(&|r| r.orchestrator_run = Some("o1".into())).unwrap_err().contains("orchestrator directs"));
+}
+
 // ── Starting in a real repository ────────────────────────────────────────
 
 #[cfg(unix)]
@@ -221,6 +248,8 @@ mod starting {
         briefs: Mutex<HashMap<String, String>>,
         /// The user resumes a session as soon as it was stopped.
         resumes_after_stop: Mutex<bool>,
+        /// The orchestrator service. `None`: orchestrators are turned off.
+        service: Mutex<Option<Arc<Running>>>,
     }
 
     impl Sessions for Arc<FakeSessions> {
@@ -289,6 +318,11 @@ mod starting {
         }
 
         fn removed(&self) {}
+
+        fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
+            let service = self.service.lock().unwrap().clone();
+            Box::pin(async move { service.ok_or_else(|| "Orchestrators are turned off".to_string()) })
+        }
     }
 
     /// A trusted project in a real repository, with a session that asks.
@@ -360,6 +394,35 @@ mod starting {
             assert_eq!(git(&self.folder, &["worktree", "list"]).lines().count(), 1);
             assert_eq!(self.session_branches(), "");
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_messages_an_orchestrator_of_its_project_through_the_service() {
+        use crate::orchestrators::record::{Preset, Scope};
+        use crate::orchestrators::tools::tests::{fixture_with, FakeControl, ORCH};
+        let f = fixture();
+        assert!(f.book.orchestrators(ASKER).await.unwrap_err().contains("turned off"));
+
+        let control = Arc::new(FakeControl::with_projects(&["shop-key"]));
+        let running = Hub::default().start(control, Arc::new(|_: &str| {})).await.unwrap();
+        let mut orchestrator = fixture_with(FakeControl::default(), Preset::TestManager).records.load(ORCH).unwrap();
+        orchestrator.scope = Scope::Project { key: "shop-key".into() };
+        running.records.insert(&orchestrator).unwrap();
+        *f.sessions.service.lock().unwrap() = Some(Arc::clone(&running));
+
+        assert!(f.book.orchestrators(ASKER).await.unwrap().contains(ORCH));
+        let message = || SessionMessageParams { orchestrator_id: ORCH.into(), text: "Run the tests".into(), client_id: "c1".into() };
+        assert!(f.book.message_orchestrator(ASKER, message()).await.unwrap().contains("Queued"));
+        assert!(f.book.message_orchestrator(ASKER, message()).await.unwrap().contains("already sent"));
+        let ledger = running.ledgers.read(ORCH).unwrap();
+        assert_eq!(ledger.session_messages.len(), 1);
+        assert_eq!(ledger.session_messages[0].session_id, ASKER);
+
+        let store = TranscriptStore::default_location().unwrap();
+        let record = store.load_record(ASKER).unwrap();
+        store.save_record(&SessionRecord { archived: true, ..record }).unwrap();
+        assert!(f.book.orchestrators(ASKER).await.unwrap_err().contains("archived"));
+        assert!(f.book.message_orchestrator(ASKER, message()).await.unwrap_err().contains("archived"));
     }
 
     #[tokio::test]
@@ -692,6 +755,10 @@ mod live_approval {
         }
 
         fn removed(&self) {}
+
+        fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
+            Box::pin(async { Err("Orchestrators are turned off".into()) })
+        }
     }
 
     /// Ask, approve, and check that the new session runs in its own worktree

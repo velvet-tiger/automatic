@@ -52,7 +52,7 @@ use ledger::{Decision, LedgerStore};
 use record::{Orchestrator, OrchestratorStore};
 use runs::{Input, Router, RouterConfig};
 use engine::Engine;
-use tools::{MessageSink, StageSink, Toolbox};
+use tools::{MessageSink, RoutedMessage, SessionMessageParams, SessionSender, StageSink, Toolbox};
 use work::WorkStore;
 
 /// The MCP server name runs see the orchestrator tools under.
@@ -484,6 +484,18 @@ impl Running {
         self.toolbox.session_stages(workers)
     }
 
+    /// The orchestrators session `sender` may message. See
+    /// [`tools::Toolbox::orchestrators_for_session`]. Blocks.
+    pub fn orchestrators_for_session(&self, sender: &SessionSender) -> Result<String, String> {
+        self.toolbox.orchestrators_for_session(sender)
+    }
+
+    /// Send session `sender`'s message to an orchestrator. See
+    /// [`tools::Toolbox::message_from_session`]. Blocks.
+    pub fn message_from_session(&self, sender: &SessionSender, params: &SessionMessageParams) -> Result<String, String> {
+        self.toolbox.message_from_session(sender, params)
+    }
+
     /// Pass one input to the router. A router that has stopped is logged:
     /// it only stops when the app does.
     pub fn send(&self, input: Input) {
@@ -529,6 +541,18 @@ impl Running {
             }
         });
     }
+}
+
+/// Passes messages for orchestrators on to the router behind `inputs`. An
+/// error means the router has stopped, so the message will never arrive.
+fn message_sink(inputs: mpsc::UnboundedSender<Input>) -> MessageSink {
+    Arc::new(move |message| {
+        let input = match message {
+            RoutedMessage::Peer(m) => Input::Orchestrator { from: m.from, from_name: m.from_name, to: m.to, text: m.text, at: m.at },
+            RoutedMessage::Session(m) => Input::Session { session_id: m.session_id, title: m.title, to: m.to, text: m.text, at: m.at },
+        };
+        inputs.send(input).map_err(|_| "the orchestrator service has stopped".to_string())
+    })
 }
 
 /// Where a session came from, as the event forwarder needs it.
@@ -601,13 +625,6 @@ impl Hub {
                 eprintln!("[automatic] the orchestrator router has stopped");
             }
         });
-        let message_inputs = inputs.clone();
-        let message_sink: MessageSink = Arc::new(move |m: tools::PeerMessage| {
-            let input = Input::Orchestrator { from: m.from, from_name: m.from_name, to: m.to, text: m.text, at: m.at };
-            if message_inputs.send(input).is_err() {
-                eprintln!("[automatic] the orchestrator router has stopped");
-            }
-        });
         let end_inputs = inputs.clone();
         let end_run_sink: tools::EndRunSink = Arc::new(move |grant: endpoint::Grant| {
             let input = Input::EndRun { orchestrator_id: grant.orchestrator_id, run_id: grant.run_id };
@@ -629,7 +646,7 @@ impl Hub {
             Arc::new(chrono::Utc::now),
             Arc::clone(&on_change),
             Arc::clone(&stage_sink),
-            message_sink,
+            message_sink(inputs.clone()),
             end_run_sink,
             slot_wait_sink,
         ));
@@ -1320,6 +1337,25 @@ mod tests {
 
     fn worker_of(control: &FakeControl, id: &str) -> WorkerInfo {
         control.workers.lock().unwrap().iter().find(|w| w.id == id).unwrap().clone()
+    }
+
+    #[test]
+    fn a_message_reaches_the_router_and_a_stopped_router_is_an_error() {
+        let (inputs, mut heard) = mpsc::unbounded_channel();
+        let sink = message_sink(inputs);
+        let message = || {
+            RoutedMessage::Session(tools::SessionMessage {
+                session_id: "s1".into(),
+                title: None,
+                to: ORCH.into(),
+                text: "hi".into(),
+                at: "t".into(),
+            })
+        };
+        assert!(sink(message()).is_ok());
+        assert!(matches!(heard.try_recv(), Ok(Input::Session { session_id, to, .. }) if session_id == "s1" && to == ORCH));
+        drop(heard);
+        assert!(sink(message()).unwrap_err().contains("stopped"));
     }
 
     #[tokio::test]

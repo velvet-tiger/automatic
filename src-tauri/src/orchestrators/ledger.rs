@@ -24,6 +24,9 @@ const CLIENT_IDS_CAP: usize = 500;
 /// Send times kept for the `orch_message` hourly limit. Far above any
 /// limit a user can set in the form, so only a runaway list is cut.
 const MESSAGE_TIMES_CAP: usize = 1_000;
+/// Messages from sessions kept for their repeat checks and hourly limits.
+/// Far above the most an orchestrator takes in an hour.
+const SESSION_MESSAGES_CAP: usize = 500;
 /// Work items kept. Ended ones go first, oldest first.
 const WORK_CAP: usize = 200;
 /// Decisions shown in a rendered ledger.
@@ -224,6 +227,18 @@ pub struct Stall {
     pub at: String,
 }
 
+/// A message an ordinary session sent this orchestrator, without its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMessageReceipt {
+    /// The session that sent it.
+    pub session_id: String,
+    /// The id the session gave it. Unique only within that session.
+    pub client_id: String,
+    /// RFC 3339.
+    pub at: String,
+}
+
 /// The last tool call that ran past its time limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +289,11 @@ pub struct Ledger {
     /// when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_tool_timeout: Option<ToolTimeout>,
+    /// Messages this orchestrator got from ordinary sessions, oldest first,
+    /// at most [`SESSION_MESSAGES_CAP`]. A repeat is found here, and the
+    /// hourly limits count these. Left out of the file when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_messages: Vec<SessionMessageReceipt>,
 }
 
 impl Ledger {
@@ -282,6 +302,14 @@ impl Ledger {
         self.decisions.push(decision);
         let extra = self.decisions.len().saturating_sub(DECISIONS_CAP);
         self.decisions.drain(..extra);
+    }
+
+    /// Change the outcome of the newest entry equal to `decision` to a
+    /// failure with `error`, for something logged before it failed.
+    pub fn fail_decision(&mut self, decision: &Decision, error: &str) {
+        if let Some(logged) = self.decisions.iter_mut().rev().find(|d| **d == *decision) {
+            logged.outcome = format!("failed: {}", error);
+        }
     }
 
     /// Add a worker, or replace the item with the same session id. Past
@@ -527,6 +555,33 @@ impl Ledger {
         self.message_times.push(now.to_string());
         let extra = self.message_times.len().saturating_sub(MESSAGE_TIMES_CAP);
         self.message_times.drain(..extra);
+    }
+
+    /// Whether session `session_id` already sent message `client_id`.
+    pub fn session_message_seen(&self, session_id: &str, client_id: &str) -> bool {
+        self.session_messages.iter().any(|m| m.session_id == session_id && m.client_id == client_id)
+    }
+
+    /// Remember a message from a session, dropping the oldest past
+    /// [`SESSION_MESSAGES_CAP`].
+    pub fn remember_session_message(&mut self, receipt: SessionMessageReceipt) {
+        self.session_messages.push(receipt);
+        let extra = self.session_messages.len().saturating_sub(SESSION_MESSAGES_CAP);
+        self.session_messages.drain(..extra);
+    }
+
+    /// Forget message `client_id` of session `session_id`, after it did not
+    /// go.
+    pub fn forget_session_message(&mut self, session_id: &str, client_id: &str) {
+        self.session_messages.retain(|m| m.session_id != session_id || m.client_id != client_id);
+    }
+
+    /// How many messages came at or after `cutoff` (RFC 3339): from session
+    /// `session_id`, and from every session.
+    pub fn session_messages_since(&self, session_id: &str, cutoff: &str) -> (usize, usize) {
+        let Some(cutoff) = parse_time(cutoff) else { return (0, 0) };
+        let recent = || self.session_messages.iter().filter(|m| parse_time(&m.at).is_some_and(|t| t >= cutoff));
+        (recent().filter(|m| m.session_id == session_id).count(), recent().count())
     }
 
     /// The ledger as text for the model: the orchestrator's `state` (see
@@ -869,6 +924,29 @@ mod tests {
         ledger.remember_client_id("c1");
         assert!(ledger.client_id_seen("c1"));
         assert_eq!(ledger.sent_client_ids.len(), 1);
+    }
+
+    #[test]
+    fn session_messages_are_kept_per_sender_bounded_and_left_out_when_empty() {
+        let old: Ledger = serde_json::from_str("{}").unwrap();
+        assert!(old.session_messages.is_empty(), "a ledger from an older build loads");
+        assert!(!serde_json::to_string(&old).unwrap().contains("sessionMessages"));
+
+        let receipt = |session: &str, client: &str, at: &str| SessionMessageReceipt { session_id: session.into(), client_id: client.into(), at: at.into() };
+        let mut ledger = Ledger::default();
+        ledger.remember_session_message(receipt("a", "c1", "2026-12-12T10:00:00Z"));
+        ledger.remember_session_message(receipt("a", "c2", "2026-12-12T11:30:00Z"));
+        ledger.remember_session_message(receipt("b", "c1", "2026-12-12T11:40:00Z"));
+        assert_eq!(ledger.session_messages_since("a", "2026-12-12T11:00:00Z"), (1, 2));
+        assert_eq!(ledger, serde_json::from_str(&serde_json::to_string(&ledger).unwrap()).unwrap());
+        ledger.forget_session_message("a", "c1");
+        assert!(!ledger.session_message_seen("a", "c1"));
+        assert!(ledger.session_message_seen("b", "c1"), "another session's id is its own");
+        for n in 0..SESSION_MESSAGES_CAP {
+            ledger.remember_session_message(receipt("c", &n.to_string(), "2026-12-12T11:50:00Z"));
+        }
+        assert_eq!(ledger.session_messages.len(), SESSION_MESSAGES_CAP);
+        assert!(!ledger.session_message_seen("b", "c1"), "the oldest go first");
     }
 
     #[test]

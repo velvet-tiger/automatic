@@ -1830,7 +1830,7 @@ fn with_session_tools(
         Err(e) => {
             eprintln!("[automatic] agent session {} starts without the session tools: {}", record.id, e);
             let facts = SessionFacts { can_request_sessions: false, ..facts };
-            let notice = format!("This session runs without Automatic's session tools, so its agent cannot ask to start other sessions. {}", e);
+            let notice = format!("This session runs without Automatic's session tools, so its agent cannot ask to start other sessions or message orchestrators. {}", e);
             (LaunchSpec { instructions: session_instructions(&facts), ..spec }, Some(notice))
         }
     }
@@ -1896,6 +1896,8 @@ struct LaunchReads {
     repositories: Vec<RepositoryFacts>,
     /// The user's "archive removes the worktree" setting.
     archive_setting_on: bool,
+    /// Agents and orchestrators are turned on.
+    orchestrators_on: bool,
     /// The Git plugin is on.
     git_plugin: bool,
     /// The Scripts plugin is on.
@@ -1938,15 +1940,25 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
         .as_ref()
         .filter(|at_start| !at_start.is_empty())
         .and_then(|at_start| dirty_files_now(Path::new(&record.folder), at_start).map_err(|e| log("the uncommitted files", e)).ok());
-    let archive_setting_on = crate::core::read_settings()
-        .map(|settings| settings.agent_sessions_archive_removes_worktree)
+    let (archive_setting_on, orchestrators_on) = crate::core::read_settings()
+        .map(|settings| (settings.agent_sessions_archive_removes_worktree, settings.orchestrators_active()))
         .map_err(|e| log("the settings", e))
-        .unwrap_or(false);
+        .unwrap_or((false, false));
     let git_plugin = crate::core::is_app_plugin_enabled("git").map_err(|e| log("the Git plugin setting", e)).unwrap_or(false);
     let scripts_plugin = crate::core::is_app_plugin_enabled(crate::plugins::scripts::PLUGIN_ID)
         .map_err(|e| log("the Scripts plugin setting", e))
         .unwrap_or(false);
-    LaunchReads { project_name, main_checkout, merge_branch, repositories, dirty_now, archive_setting_on, git_plugin, scripts_plugin }
+    LaunchReads {
+        project_name,
+        main_checkout,
+        merge_branch,
+        repositories,
+        dirty_now,
+        archive_setting_on,
+        orchestrators_on,
+        git_plugin,
+        scripts_plugin,
+    }
 }
 
 /// What the agent is told about `repository`, one of several `record`'s
@@ -2007,6 +2019,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         scripts_plugin: reads.scripts_plugin,
         // Known only once the launch has the tools; see `launch_spec_for`.
         can_request_sessions: false,
+        orchestrators_on: reads.orchestrators_on,
     }
 }
 
@@ -4469,6 +4482,7 @@ esac
             dirty_now: None,
             repositories: Vec::new(),
             archive_setting_on: true,
+            orchestrators_on: true,
             git_plugin: true,
             scripts_plugin: true,
         }
@@ -4502,10 +4516,13 @@ esac
                 git_plugin: true,
                 scripts_plugin: true,
                 can_request_sessions: false,
+                orchestrators_on: true,
             }
         );
         let kept = facts_from(&record, LaunchReads { archive_setting_on: false, ..launch_reads() });
         assert!(!kept.archive_removes_worktree, "the setting is off");
+        let off = facts_from(&record, LaunchReads { orchestrators_on: false, ..launch_reads() });
+        assert!(!off.orchestrators_on);
     }
 
     #[test]

@@ -176,6 +176,8 @@ pub enum EngineEventKind {
     Answer,
     /// Another orchestrator sent a message with `orch_message`.
     OrchestratorMessage,
+    /// An ordinary session sent a message with `message_orchestrator`.
+    SessionMessage,
     /// A worker the orchestrator started sat idle with no finished work
     /// past its stall limit.
     Stalled,
@@ -203,7 +205,8 @@ pub struct EngineEventNote {
     pub option: Option<String>,
     /// For a message from another orchestrator: the sender's id and name,
     /// and the message as it wrote it. The chat shows it as a "From
-    /// <orchestrator>" card.
+    /// <orchestrator>" card. For a message from a session: the session's id
+    /// and title, with no name when it has no title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

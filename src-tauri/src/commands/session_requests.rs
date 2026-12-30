@@ -2,7 +2,8 @@
 //
 // The app's side of `crate::agent_sessions::session_requests`: what an agent
 // asks the user to start, and the one command that starts it, which only the
-// user's click on the card calls.
+// user's click on the card calls. Also the app's side of the tools that list
+// and message orchestrators.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,8 @@ use crate::agent_sessions::session_requests::{
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
 use crate::agent_sessions::{attachments, setup, AgentKind};
-use crate::orchestrators::Hub;
+use crate::orchestrators::tools::{SessionMessageParams, SessionSender};
+use crate::orchestrators::{Hub, Running};
 use crate::sync::{UntrackedFiles, WorktreeRemoval};
 
 /// How long a running session gets to record a session request event.
@@ -59,9 +61,9 @@ pub(crate) async fn start_session_tools(app: &AppHandle) {
     }
 }
 
-/// Whether `record`'s session may ask for new sessions: not an orchestrator
-/// run, which has tools of its own, nor a worker, which is bound by its
-/// orchestrator's limits.
+/// Whether `record`'s session may ask for new sessions and message
+/// orchestrators: not an orchestrator run, which has tools of its own, nor a
+/// worker, which is bound by its orchestrator's limits.
 pub(crate) fn may_request_sessions(record: &SessionRecord) -> bool {
     record.orchestrator_run.is_none() && record.orchestrator_id.is_none()
 }
@@ -139,6 +141,9 @@ trait Sessions: Send + Sync {
     fn registry(&self) -> SessionRegistry;
     /// A session was removed from the saved list.
     fn removed(&self);
+    /// The orchestrator service, started when needed. An error for the
+    /// agent while orchestrators are turned off.
+    fn orchestrators(&self) -> Pending<'_, Arc<Running>>;
 }
 
 /// The app's own sessions.
@@ -180,6 +185,10 @@ impl Sessions for AppSessions {
 
     fn removed(&self) {
         sessions_cmd::announce_sessions_changed(&self.app);
+    }
+
+    fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
+        Box::pin(super::orchestrators::running_for_session(&self.app))
     }
 }
 
@@ -252,6 +261,22 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
 
     fn end(&self, asker: String, id: String, by_user: bool) -> Pending<'_, Ended> {
         Box::pin(async move { self.end_session(asker, id, by_user).await })
+    }
+
+    fn list_orchestrators(&self, asker: String) -> Pending<'_, String> {
+        Box::pin(async move {
+            let sender = blocking(move || session_sender(&asker)).await?;
+            let running = self.sessions.orchestrators().await?;
+            blocking(move || running.orchestrators_for_session(&sender)).await
+        })
+    }
+
+    fn message_orchestrator(&self, asker: String, params: SessionMessageParams) -> Pending<'_, String> {
+        Box::pin(async move {
+            let sender = blocking(move || session_sender(&asker)).await?;
+            let running = self.sessions.orchestrators().await?;
+            blocking(move || running.message_from_session(&sender, &params)).await
+        })
     }
 }
 
@@ -519,6 +544,23 @@ fn check_move(record: &SessionRecord, request: &MoveRequest) -> Result<(), Strin
         ));
     }
     Ok(())
+}
+
+/// Session `id` as the sender of a message to an orchestrator, from its
+/// saved record as it is now, so a session that moved counts for its new
+/// project. Refuses runs, workers and archived sessions, and a project that
+/// is not registered. Blocks.
+fn session_sender(id: &str) -> Result<SessionSender, String> {
+    let record = TranscriptStore::default_location()?.load_record(id)?;
+    if !may_request_sessions(&record) {
+        return Err("An orchestrator directs this session, so it cannot list or message orchestrators here".into());
+    }
+    if record.archived {
+        return Err("This session is archived, so it cannot list or message orchestrators".into());
+    }
+    let project = super::orchestrators::scope_project(&record.project)?
+        .ok_or("This session's project is no longer in Automatic, so no orchestrator can be reached from it")?;
+    Ok(SessionSender { session_id: record.id, title: record.title, project: project.key, mode: record.permission_mode })
 }
 
 fn check_may_request(record: &SessionRecord) -> Result<(), String> {

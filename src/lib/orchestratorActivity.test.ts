@@ -57,6 +57,15 @@ describe("orchestrator messages", () => {
     expect(outcomeText(d("04:00", "message_received", "received"))).toBe("Received");
     expect(actionLabel(d("04:00", "orch_message", "refused by recipient.paused"))).toBe("Tried to message an orchestrator");
   });
+
+  it("names a message from a session, and one that did not arrive", () => {
+    expect(actionLabel(d("04:00", "session_message_received", "received", "s-1", "From the session Checkout"))).toBe(
+      "Got a message from a session",
+    );
+    expect(outcomeText(d("04:00", "session_message_received", "received"))).toBe("Received");
+    expect(actionLabel(d("04:00", "session_message_received", "failed: stopped"))).toBe("A message from a session did not arrive");
+    expect(actionLabel(d("04:00", "message_received", "failed: stopped"))).toBe("A message from an orchestrator did not arrive");
+  });
 });
 
 describe("actionLabel", () => {

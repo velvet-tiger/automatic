@@ -26,6 +26,19 @@ function workerLabel(event: EngineEventNote, links?: EngineLinks): string {
   return event.label ? `${short} in ${event.label}` : short;
 }
 
+/**
+ * Who sent the message in `event`, from the engine's record: another
+ * orchestrator by name, or a session by the title it had then, else by what
+ * the session list calls it. Null when the event is no such message.
+ */
+function senderName(event: EngineEventNote, links?: EngineLinks): string | null {
+  if (event.kind === "orchestratorMessage") return event.fromName ?? null;
+  if (event.kind !== "sessionMessage") return null;
+  const title = event.fromName ?? (event.fromId ? links?.title(event.fromId) : null);
+  if (title) return `the session "${title}"`;
+  return event.fromId ? shortSessionId(event.fromId) : "a session";
+}
+
 /** A compact card for a message that is not the user's own. */
 function MessageCard({ heading, children }: { heading: string; children: ReactNode }) {
   return (
@@ -61,8 +74,8 @@ function RawText({ summary, text }: { summary: string; text: string }) {
  * which can hold worker data. Each worker event shows in plain words, with
  * Open session. What the user typed to the orchestrator, and the options
  * they picked, show as the user's bubbles, from the engine's record only.
- * A message from another orchestrator shows as a "From <orchestrator>"
- * card, with the sender and text the engine recorded. The full text stays one
+ * A message from another orchestrator or from a session shows as a card
+ * headed with its sender, with the name and text the engine recorded. The full text stays one
  * click away: "Run instructions" for a run's first message, else "New
  * events". A message with no record shows as one folded card.
  */
@@ -87,10 +100,11 @@ export default function EngineMessageCard({
   const userTexts = message.events.flatMap((e) =>
     e.kind === "userMessage" && e.userText ? [e.userText] : e.kind === "answer" && e.option ? [e.option] : [],
   );
-  // Messages from other orchestrators, from the engine's record.
-  const peers = message.events.flatMap((e) =>
-    e.kind === "orchestratorMessage" && e.fromName && e.messageText !== undefined ? [{ name: e.fromName, text: e.messageText }] : [],
-  );
+  // Messages from other orchestrators and from sessions, from the engine's record.
+  const peers = message.events.flatMap((e) => {
+    const name = senderName(e, links);
+    return name && e.messageText !== undefined ? [{ name, text: e.messageText }] : [];
+  });
   const described = message.events.flatMap((event) => {
     const words = engineEventText(event, (e) => workerLabel(e, links));
     return words === null ? [] : [{ event, words }];
@@ -136,9 +150,8 @@ export default function EngineMessageCard({
 }
 
 /**
- * A message an orchestrator sent to a worker, its brief or a later
- * message, drawn as a "From <orchestrator>" card rather than as the
- * user's message.
+ * A message from an orchestrator or a session, such as a worker's brief,
+ * drawn as a "From <name>" card rather than as the user's message.
  */
 export function OrchestratorMessageCard({ text, name }: { text: string; name: string }) {
   return (

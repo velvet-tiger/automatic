@@ -744,6 +744,7 @@ export type EngineEventKind =
   | "enteredMergeQueue"
   | "answer"
   | "orchestratorMessage"
+  | "sessionMessage"
   | "stalled";
 
 /** One event in an engine message, as the engine recorded it. Mirrors `EngineEventNote`. */
@@ -758,7 +759,11 @@ export interface EngineEventNote {
   /** For an answer: the waiting item's key, and the option the user picked. */
   itemKey?: string;
   option?: string;
-  /** For a message from another orchestrator: its id and name, and the message as it wrote it. */
+  /**
+   * For a message from another orchestrator or from a session: the sender's
+   * id and its name or title, and the message as it wrote it. A session
+   * with no title has no name.
+   */
   fromId?: string;
   fromName?: string;
   messageText?: string;
@@ -4859,6 +4864,7 @@ export function engineEventText(event: EngineEventNote, label: (event: EngineEve
     case "userMessage":
     case "answer":
     case "orchestratorMessage":
+    case "sessionMessage":
       return null;
   }
 }

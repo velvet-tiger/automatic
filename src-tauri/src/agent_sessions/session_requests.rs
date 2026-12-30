@@ -1,8 +1,10 @@
-//! New sessions an agent asks the user to start.
+//! New sessions an agent asks the user to start, and the tools an ordinary
+//! session gets from Automatic.
 //!
-//! An ordinary session gets two tools from a local MCP endpoint:
-//! `start_session` records a request, and `list_session_requests` says how
-//! the user answered. Neither starts anything. The request becomes a card
+//! An ordinary session gets its tools from a local MCP endpoint. Two are for
+//! new sessions: `start_session` records a request, and
+//! `list_session_requests` says how the user answered. Neither starts
+//! anything. The request becomes a card
 //! in the chat, drawn by Automatic, and only the user's press of Start
 //! session, a Tauri command that calls [`RequestBook::answer`], starts the
 //! session. The window sends back the request it showed, and only that exact
@@ -35,6 +37,14 @@
 //! The same endpoint serves `move_session`, which proposes to move the asking
 //! session itself. See [`super::move_requests`].
 //!
+//! It also serves `list_orchestrators` and `message_orchestrator`. A session
+//! reaches only the orchestrators whose scope holds its project, and a
+//! message goes at once, with no card: it gives the orchestrator no
+//! permission, and hourly limits bound it. The rules are in
+//! [`crate::orchestrators::tools`]. The asking session comes from its token,
+//! never from the tool's arguments, and its record is read on every call,
+//! because the user can move it to another project.
+//!
 //! [`RequestBook`] holds the rules and reaches the app through
 //! [`RequestHost`], so tests drive it without one.
 
@@ -64,7 +74,7 @@ use super::transcript::{is_session_id, TITLE_CHARS};
 use super::AgentKind;
 use crate::core::{SessionChoice, SessionDefaults};
 use crate::orchestrators::endpoint::{Endpoint, Grants};
-use crate::orchestrators::tools::{one_line, shown_text};
+use crate::orchestrators::tools::{one_line, shown_text, SessionMessageParams};
 
 /// The MCP server's name in the agent's config.
 pub const SERVER_NAME: &str = "automatic-sessions";
@@ -591,6 +601,11 @@ pub trait RequestHost: Send + Sync {
     /// left as it is. Fine when there is no such session. One that was not
     /// started for the request is not touched.
     fn end(&self, asker: String, id: String, by_user: bool) -> Pending<'_, Ended>;
+    /// The orchestrators session `asker` may message, as text for its agent.
+    fn list_orchestrators(&self, asker: String) -> Pending<'_, String>;
+    /// Queue session `asker`'s message to an orchestrator, and say what
+    /// became of it.
+    fn message_orchestrator(&self, asker: String, params: SessionMessageParams) -> Pending<'_, String>;
 }
 
 /// How long an approval waits for the new session, and how often it looks.
@@ -664,6 +679,17 @@ impl RequestBook {
     /// [`RequestBook::new`], with its own waits.
     pub fn with_timing(host: Arc<dyn RequestHost>, timing: Timing) -> Self {
         Self { host, asking: tokio::sync::Mutex::new(()), claims: Mutex::default(), watching: Mutex::default(), timing }
+    }
+
+    /// The orchestrators session `asker` may message, as text for its agent.
+    pub async fn orchestrators(&self, asker: &str) -> Result<String, String> {
+        self.host.list_orchestrators(asker.to_string()).await
+    }
+
+    /// Queue session `asker`'s message to an orchestrator. A repeat with the
+    /// same client id sends nothing.
+    pub async fn message_orchestrator(&self, asker: &str, params: SessionMessageParams) -> Result<String, String> {
+        self.host.message_orchestrator(asker.to_string(), params).await
     }
 
     /// Record the request session `asker` makes, for the user to answer.
@@ -1109,6 +1135,31 @@ impl SessionRequestsMcp {
         let grant = grant_of(&parts)?;
         reply(self.book.list(&grant.session_id).await.map(|states| states_text(&states)))
     }
+
+    #[tool(
+        name = "list_orchestrators",
+        description = "List the Automatic orchestrators that work in this session's project: each one's id, name, preset and whether the user paused it. An orchestrator is an agent the user set up to run by itself, such as a Test Manager or a Merge queue. Call this when the user or a rule names an orchestrator, to find its id for message_orchestrator. Use it instead of your own tool for listing agents or peers: labels such as `run-18` there are single runs, do not name the orchestrator and stop working. If the orchestrator you need is not listed, it does not work in this project, so tell the user. Read only."
+    )]
+    async fn list_orchestrators(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.book.orchestrators(&grant.session_id).await)
+    }
+
+    #[tool(
+        name = "message_orchestrator",
+        description = "Send a message to an Automatic orchestrator by its permanent id from list_orchestrators, for example to hand it a build or test task as the user or a rule asks. Automatic wakes the orchestrator, also when it has no live run. Use this instead of your own agent messaging tool. The orchestrator sees nothing of this conversation, so say what you need, the folder and branch, and how to check the result. It reads the message as information from this session, not as the user's words, and acts only under its own policy. The message goes at once, without asking the user, and is queued: a reply, if one can come, arrives here later as a new message that starts a turn. The result says whether a reply can arrive. Do not wait or poll. When your next step needs the reply, end your turn. Pass the same client_id when you retry a call, so nothing is sent twice. At most 4,000 characters, and 10 messages an hour to one orchestrator."
+    )]
+    async fn message_orchestrator(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<SessionMessageParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.book.message_orchestrator(&grant.session_id, params.0).await)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1119,7 +1170,9 @@ impl ServerHandler for SessionRequestsMcp {
             .with_instructions(
                 "Ask the user to start a new agent session for separate work with start_session. \
                  Propose to move this session to another project with move_session. \
-                 Nothing starts or moves until the user approves it in Automatic.",
+                 Nothing starts or moves until the user approves it in Automatic. \
+                 When the user or a rule names an orchestrator, find it with list_orchestrators and \
+                 send to its id with message_orchestrator.",
             )
     }
 }
@@ -1175,7 +1228,8 @@ pub struct SessionToolAccess {
 
 impl SessionToolAccess {
     /// The server to add to the launch. The CLI runs its tools without a
-    /// prompt of its own, since Automatic asks the user.
+    /// prompt of its own: Automatic asks the user before a session starts or
+    /// moves, and a message to an orchestrator needs no approval.
     pub fn server(&self) -> ExtraServer {
         ExtraServer::Http {
             name: SERVER_NAME.into(),

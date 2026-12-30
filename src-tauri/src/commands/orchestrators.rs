@@ -48,7 +48,7 @@ struct AppControl {
 /// `ident` (a key or a name) as a scope project, or `None` for a project
 /// that is not registered. Reads the registry only: its repositories are
 /// read by [`SessionControl::project_repositories`] when a run needs them.
-fn scope_project(ident: &str) -> Result<Option<ScopeProject>, String> {
+pub(crate) fn scope_project(ident: &str) -> Result<Option<ScopeProject>, String> {
     Ok(crate::core::resolve_registry_entry(ident)?.map(|entry| ScopeProject {
         key: entry.local_key().unwrap_or(&entry.name).to_string(),
         name: entry.name.clone(),
@@ -84,6 +84,16 @@ fn folder_repositories(folder: &std::path::Path) -> Vec<String> {
 /// a session there from the GUI.
 fn listable_repositories(names: Vec<String>) -> Vec<String> {
     names.into_iter().filter(|name| plain_repository_name(name)).collect()
+}
+
+/// The registered projects `scope` covers, as
+/// [`SessionControl::scope_projects`] says. Reads the registry. Blocks.
+fn expand_scope(scope: &Scope) -> Result<Vec<ScopeProject>, String> {
+    match scope {
+        Scope::Project { key } => Ok(scope_project(key)?.into_iter().collect()),
+        Scope::Group { name } => group_projects(name),
+        Scope::Many { projects, groups } => expand_many_scope(projects, groups, scope_project, group_members),
+    }
 }
 
 /// The registered member projects of group `name`, without repeats. A group
@@ -399,13 +409,7 @@ pub(crate) fn worktree_branch() -> String {
 
 impl SessionControl for AppControl {
     fn scope_projects(&self, scope: &Scope) -> Result<Vec<ScopeProject>, String> {
-        match scope {
-            Scope::Project { key } => {
-                Ok(scope_project(key)?.into_iter().collect())
-            }
-            Scope::Group { name } => group_projects(name),
-            Scope::Many { projects, groups } => expand_many_scope(projects, groups, scope_project, group_members),
-        }
+        expand_scope(scope)
     }
 
     fn project_repositories(&self, project: &str) -> Result<Vec<String>, String> {
@@ -744,6 +748,22 @@ pub async fn start_orchestrators(app: AppHandle) -> Result<Arc<Running>, String>
 
 async fn running(app: &AppHandle) -> Result<Arc<Running>, String> {
     check_enabled()?;
+    start_orchestrators(app.clone()).await
+}
+
+/// Refuse a session's call unless agents and orchestrators are both on. The
+/// session's agent reads the text. Blocks.
+fn check_enabled_for_session() -> Result<(), String> {
+    if !crate::core::read_settings()?.orchestrators_active() {
+        return Err("Orchestrators are turned off in Automatic. Only the user can turn them on, in Settings > Workspace.".into());
+    }
+    Ok(())
+}
+
+/// The orchestrator service, for a call from an ordinary session. Starts it
+/// when needed, but starts nothing while orchestrators are turned off.
+pub(super) async fn running_for_session(app: &AppHandle) -> Result<Arc<Running>, String> {
+    sessions_cmd::blocking(check_enabled_for_session).await?;
     start_orchestrators(app.clone()).await
 }
 
@@ -1990,6 +2010,73 @@ mod tests {
         assert_eq!(out, vec!["linear", "github", "sentry"]);
         let out = union_scope_servers(&["b".into(), "a".into()], servers).unwrap();
         assert_eq!(out, vec!["github", "sentry", "linear"]);
+    }
+
+    /// Register project `name`, with a folder in `root`. Returns its key.
+    fn register(root: &std::path::Path, name: &str) -> String {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = crate::core::Project {
+            name: name.into(),
+            id: format!("{}-id", name),
+            local_key: format!("{}-key", name),
+            directory: folder.to_string_lossy().into_owned(),
+            local_confirmed_groups: vec!["team".into()],
+            ..Default::default()
+        };
+        crate::core::save_project(name, &serde_json::to_string(&project).unwrap()).unwrap();
+        project.local_key
+    }
+
+    #[test]
+    fn a_session_reaches_an_orchestrator_only_through_the_scope_the_registry_gives() {
+        use crate::orchestrators::tools::tests::{fixture_with, FakeControl, ORCH};
+        use crate::orchestrators::tools::{SessionMessageParams, SessionSender};
+        let _home = crate::core::temp_test_home();
+        let dir = tempfile::tempdir().unwrap();
+        let shop = register(dir.path(), "shop");
+        let site = register(dir.path(), "site");
+        let secret = register(dir.path(), "secret");
+        let group = serde_json::json!({ "name": "team", "projects": ["shop-id", "site-id"] });
+        crate::core::save_group_reconciling_contexts("team", &group.to_string()).unwrap();
+
+        let reaches = |scope: &Scope, project: &str| {
+            let control = FakeControl { scope_reader: Some(Arc::new(expand_scope)), ..Default::default() };
+            let f = fixture_with(control, Preset::Triage);
+            f.records.update(ORCH, |o| o.scope = scope.clone()).unwrap();
+            let sender = SessionSender { session_id: "s1".into(), title: None, project: project.into(), mode: PermissionMode::Ask };
+            let listed = f.toolbox.orchestrators_for_session(&sender).unwrap().contains(ORCH);
+            let params = SessionMessageParams { orchestrator_id: ORCH.into(), text: "Hello".into(), client_id: "c1".into() };
+            assert_eq!(f.toolbox.message_from_session(&sender, &params).is_ok(), listed, "both follow {:?}", scope);
+            listed
+        };
+        let team = || Scope::Group { name: "team".into() };
+        // A scope can hold a name, from before the project had a key.
+        for scope in [Scope::Project { key: shop.clone() }, Scope::Project { key: "shop".into() }] {
+            assert!(reaches(&scope, &shop) && !reaches(&scope, &site), "{:?}", scope);
+        }
+        assert!(reaches(&team(), &shop) && reaches(&team(), &site) && !reaches(&team(), &secret));
+        let many = Scope::Many { projects: vec![secret.clone()], groups: vec!["team".into()] };
+        assert!(reaches(&many, &shop) && reaches(&many, &secret));
+        let one = Scope::Many { projects: vec![secret.clone()], groups: vec![] };
+        assert!(!reaches(&one, &shop) && reaches(&one, &secret));
+
+        crate::core::delete_group("team").unwrap();
+        assert!(!reaches(&team(), &shop), "a deleted group covers nothing");
+        assert!(!reaches(&many, &shop) && reaches(&many, &secret));
+    }
+
+    #[test]
+    fn a_session_hears_that_orchestrators_are_turned_off() {
+        let _home = crate::core::temp_test_home();
+        let mut settings = crate::core::read_settings().unwrap();
+        settings.agent_sessions_enabled = true;
+        settings.orchestrators_enabled = false;
+        crate::core::write_settings(&settings).unwrap();
+        assert!(check_enabled_for_session().unwrap_err().contains("turned off"));
+        settings.orchestrators_enabled = true;
+        crate::core::write_settings(&settings).unwrap();
+        assert!(check_enabled_for_session().is_ok());
     }
 
     #[test]
