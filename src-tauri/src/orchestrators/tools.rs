@@ -1199,7 +1199,7 @@ impl Toolbox {
         let target = target.as_deref();
         let unconcerned = session.is_some_and(|id| self.is_unconcerned(scope, id));
         let text = if unconcerned { refusal.unconcerned_text() } else { refusal.tool_text() };
-        let key = format!("policy: {}", refusal.rule);
+        let key = format!("{} {}", REFUSAL_KEY_PREFIX, refusal.rule);
         let now = self.now();
         let summary = format!("The orchestrator could not {}: {}", tool_words(tool), refusal.message);
         // The whole refusal, on one line, so the ledger and the Activity
@@ -2027,11 +2027,12 @@ impl Toolbox {
     }
 
     /// `orch_resolve`: remove this orchestrator's own escalation once it
-    /// has acted on the user's answer. Items Automatic wrote, and items
-    /// that ask the user to approve an action, are never removed here.
+    /// has acted on the user's answer, or a notice of a refused call that
+    /// the user asked it to clear. Automatic's other items, and items that
+    /// ask the user to approve an action, are never removed here.
     pub fn resolve(&self, grant: &Grant, params: ResolveParams) -> Result<String, String> {
         let scope = self.acting_scope(grant, &params.reason)?;
-        let subject = own_subject(&params.subject)?;
+        let subject = resolvable_subject(&params.subject)?;
         let ledger = self.ledgers.read(&scope.orchestrator.id)?;
         if ledger.approvals.iter().any(|a| a.key == subject && a.action.is_some()) {
             return Err(format!("\"{}\" asks the user to approve an action. Only the user can clear it.", subject));
@@ -2157,6 +2158,17 @@ fn own_subject(value: &str) -> Result<String, String> {
     Ok(subject)
 }
 
+/// The subject of an item `orch_resolve` may remove, trimmed: one of the
+/// orchestrator's own, or the key of a refusal notice. A notice only
+/// reports a refused call, and the decision log keeps the refusal.
+fn resolvable_subject(value: &str) -> Result<String, String> {
+    let subject = one_line("subject", value)?;
+    if subject.starts_with(REFUSAL_KEY_PREFIX) {
+        return Ok(subject.to_string());
+    }
+    own_subject(subject)
+}
+
 /// The most choices one escalation offers.
 const MAX_OPTIONS: usize = 6;
 
@@ -2276,9 +2288,12 @@ fn check_user_session_answer(
     Ok(())
 }
 
+/// The key prefix of the item [`Toolbox::refuse`] writes for a refused call.
+const REFUSAL_KEY_PREFIX: &str = "policy:";
+
 /// The key prefixes of Needs you items Automatic writes. `orch_escalate`
 /// may not use them, so a model can never word an item the engine owns.
-const ENGINE_KEY_PREFIXES: [&str; 6] = ["checks:", "review:", "message:", "run:", "policy:", "engine:"];
+const ENGINE_KEY_PREFIXES: [&str; 6] = ["checks:", "review:", "message:", "run:", REFUSAL_KEY_PREFIX, "engine:"];
 
 /// What a tool does, in plain words, for items the user reads.
 fn tool_words(tool: &str) -> &'static str {
@@ -2857,7 +2872,8 @@ pub struct EscalateParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ResolveParams {
-    /// The subject the item was escalated with.
+    /// The subject the item was escalated with, or the `policy:` key of a
+    /// refusal notice, as orch_ledger shows it.
     pub subject: String,
     /// Why, in one line, for the decision log.
     pub reason: String,
@@ -3213,7 +3229,7 @@ impl OrchestratorMcp {
         self.limited(&grant, "orch_escalate", off_thread(&self.toolbox, move |t| t.escalate(&call, params.0))).await
     }
 
-    #[tool(name = "orch_resolve", description = "Remove an item this orchestrator put in the user's Waiting on you list, once you have acted on an answer the user sent as a message. A pick of one of the options removes the item already. Name it by the subject you escalated it with. Removing an item that is gone does nothing.")]
+    #[tool(name = "orch_resolve", description = "Remove an item this orchestrator put in the user's Waiting on you list, once you have acted on an answer the user sent as a message. A pick of one of the options removes the item already. Name it by the subject you escalated it with. When the user asks you to clear a notice that a call of yours was refused, pass its key from orch_ledger, which starts with \"policy:\". Never clear such a notice unless the user asks. Removing an item that is gone does nothing.")]
     async fn orch_resolve(
         &self,
         Extension(parts): Extension<http::request::Parts>,
@@ -4233,6 +4249,9 @@ pub(crate) mod tests {
         for subject in ["checks: w1", "Review: x", "message: w1", "run: could not start", "policy: x"] {
             let params = EscalateParams { subject: subject.into(), summary: "s".into(), detail: None, session_id: None, options: vec![], reason: "r".into() };
             assert!(f.toolbox.escalate(&f.grant, params).unwrap_err().contains("kept for Automatic"), "{}", subject);
+            if subject.starts_with("policy:") {
+                continue; // orch_resolve may clear a refusal notice.
+            }
             let resolve = ResolveParams { subject: subject.into(), reason: "r".into() };
             assert!(f.toolbox.resolve(&f.grant, resolve).unwrap_err().contains("kept for Automatic"), "{}", subject);
         }
@@ -4450,6 +4469,21 @@ pub(crate) mod tests {
             .unwrap();
         assert!(f.toolbox.resolve(&f.grant, resolve("approve-me")).unwrap_err().contains("Only the user"));
         assert_eq!(f.ledgers.read(ORCH).unwrap().approvals.len(), 1);
+    }
+
+    #[test]
+    fn resolve_clears_a_refusal_notice_and_keeps_its_decision() {
+        let f = fixture(Preset::Triage);
+        let scope = f.toolbox.scope(&f.grant).unwrap();
+        let refusal = Refusal { rule: "send_message.allow", message: "Not allowed.".into() };
+        f.toolbox.refuse(&scope, "orch_send", None, None, "r", refusal);
+        assert_eq!(item_keys(&f), ["policy: send_message.allow"]);
+
+        let params = ResolveParams { subject: "policy: send_message.allow".into(), reason: "the user asked".into() };
+        assert!(f.toolbox.resolve(&f.grant, params).unwrap().contains("Removed"));
+        let ledger = f.ledgers.read(ORCH).unwrap();
+        assert!(ledger.approvals.is_empty());
+        assert!(ledger.decisions.iter().any(|d| d.outcome.starts_with("refused by send_message.allow")));
     }
 
     #[test]

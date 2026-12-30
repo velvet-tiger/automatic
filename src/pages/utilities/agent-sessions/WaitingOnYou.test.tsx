@@ -139,6 +139,15 @@ describe("WaitingOnYou", () => {
     expect(onApprove).toHaveBeenCalledWith("checks: s1");
   });
 
+  it("dismisses any item from its row in the list, without opening it", () => {
+    const onDismiss = vi.fn();
+    render(<Harness approvals={[question, checks]} send={vi.fn()} onDismiss={onDismiss} />);
+    fireEvent.click(screen.getByRole("button", { name: "1 of 2" }));
+    fireEvent.click(screen.getByRole("button", { name: `Dismiss: ${checks.summary}` }));
+    expect(onDismiss).toHaveBeenCalledWith("checks: s1");
+    expect(screen.getByRole("button", { name: `Dismiss: ${question.summary}` })).toBeTruthy();
+  });
+
   it("starts with a row that opens the trust review while scope projects are untrusted", () => {
     const onReviewTrust = vi.fn();
     const { rerender } = render(
