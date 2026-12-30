@@ -217,6 +217,13 @@ describe("SessionList saved sessions", () => {
     expect(screen.getByRole("button", { name: "Unarchive session" })).toBeTruthy();
   });
 
+  it("lists the newest ten archived sessions and counts them all", async () => {
+    renderList(Array.from({ length: 12 }, (_, i) => session({ id: `old-${i}`, title: `Old ${i}`, archived: true })));
+    fireEvent.click(await screen.findByRole("button", { name: "Archived (12)" }));
+    expect(screen.getAllByText(/^Old \d+$/).map((e) => e.textContent)).toEqual(Array.from({ length: 10 }, (_, i) => `Old ${i}`));
+    expect(screen.getByRole("button", { name: "View all archived sessions" })).toBeTruthy();
+  });
+
   it("unarchives a session from the Archived group and lists it again", async () => {
     renderList([session({ id: NOTES, title: "Old notes", archived: true })]);
     fireEvent.click(await screen.findByRole("button", { name: "Archived (1)" }));

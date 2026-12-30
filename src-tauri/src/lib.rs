@@ -208,6 +208,24 @@ fn run_app(other_copies: single_copy::OtherCopies) {
                 }
             });
 
+            // Deletes archived agent sessions past the period the user
+            // chose, if any: a few minutes after startup, once the sessions
+            // that were running have resumed, then every 24h.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use std::time::Duration;
+                    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+                    let mut ticker = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+                    loop {
+                        ticker.tick().await;
+                        if let Err(e) = commands::delete_expired_archived_sessions(&handle).await {
+                            eprintln!("[automatic] could not clean up the archived agent sessions: {}", e);
+                        }
+                    }
+                });
+            }
+
             // Background library-refresh loop. Runs one check ~30s
             // after startup (grace period lets the boot-time seed
             // finish first), then every 24h. A newer signed release is
@@ -786,6 +804,8 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_restart_paused,
             agent_session_rename,
             agent_session_delete,
+            agent_session_delete_archived,
+            agent_session_archive_retention_preview,
             orchestrator_list,
             orchestrator_preset,
             orchestrator_create,

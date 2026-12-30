@@ -51,6 +51,7 @@
 pub mod account;
 pub mod acp;
 pub mod activity;
+pub mod archive_retention;
 pub mod attachments;
 pub mod before_session;
 pub mod choice;

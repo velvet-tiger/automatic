@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::agent_sessions::archive_retention::{ArchiveFiles, RetentionPreview};
 use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::cursor_mcp;
@@ -1048,7 +1049,9 @@ pub async fn agent_session_resume(
 /// [`agent_session_resume`], for any caller in the app.
 async fn resume_saved(app: &AppHandle, sessions: &SessionRegistry, session_id: String) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
-    let record = store.load_record(&session_id)?;
+    // Held until the session runs, so a clean-up of archived sessions leaves it alone.
+    let _starting = sessions.mark_starting(&session_id);
+    let record = store.load_for_start(&session_id)?;
     refuse_orchestrator_run(&record)?;
     // A session that moved project or switched agent has no CLI session
     // to resume: a new one starts, and the next message hands over.
@@ -2873,6 +2876,59 @@ pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_
     })
     .await
     .map_err(|e| format!("could not delete the session: {}", e))?
+}
+
+/// Delete a session the user chose on the Archive page, unless it was
+/// unarchived or picked up since. Unlike [`agent_session_delete`], it never
+/// stops a running session. Returns whether the session was deleted.
+#[tauri::command]
+pub async fn agent_session_delete_archived(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<bool, String> {
+    let sessions = sessions.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ArchiveFiles::default_location()?.delete_archived(&session_id, |id| sessions.is_in_use(id))
+    })
+    .await
+    .map_err(|e| format!("could not delete the session: {}", e))?
+}
+
+/// How many archived sessions a clean-up with a limit of `days` would delete
+/// now, and their size, for the user to confirm before they turn it on.
+/// Deletes nothing. Refuses a period Automatic does not offer.
+#[tauri::command]
+pub async fn agent_session_archive_retention_preview(
+    sessions: State<'_, SessionRegistry>,
+    days: u32,
+) -> Result<RetentionPreview, String> {
+    if !crate::core::ARCHIVED_SESSION_DAYS.contains(&days) {
+        return Err(format!("Archived sessions cannot be deleted after {} days", days));
+    }
+    let sessions = sessions.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ArchiveFiles::default_location()?.preview(days, chrono::Utc::now(), |id| sessions.is_in_use(id))
+    })
+    .await
+    .map_err(|e| format!("could not check the archived sessions: {}", e))?
+}
+
+/// Delete the archived sessions that have gone unused for the period the
+/// user chose, and tell the windows when any went. Does nothing while agents
+/// or the clean-up are off, or when the settings cannot be read.
+pub(crate) async fn delete_expired_archived_sessions(app: &AppHandle) -> Result<(), String> {
+    let settings = crate::core::read_settings()?;
+    let Some(days) = settings.archived_session_days().filter(|_| settings.agent_sessions_enabled) else {
+        return Ok(());
+    };
+    let sessions = app.state::<SessionRegistry>().inner().clone();
+    let deleted = tauri::async_runtime::spawn_blocking(move || {
+        ArchiveFiles::default_location()?.delete_due(days, chrono::Utc::now(), |id| sessions.is_in_use(id))
+    })
+    .await
+    .map_err(|e| format!("could not delete the archived sessions: {}", e))??;
+    if deleted > 0 {
+        eprintln!("[automatic] deleted {} archived agent sessions unused for {} days", deleted, days);
+        announce_sessions_changed(app);
+    }
+    Ok(())
 }
 
 /// A session's saved events, in order. A page reattaching to a running

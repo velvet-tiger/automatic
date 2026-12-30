@@ -8,6 +8,8 @@ import {
   AGENT_LABELS,
   agentChoicesIn,
   FALLBACK_SESSION_DEFAULTS,
+  previewArchiveRetention,
+  type ArchiveRetentionPreview,
   type AgentChoice,
   type AgentId,
   type SessionDefaults,
@@ -38,6 +40,9 @@ const NOTIFICATIONS_FIELD = "session_notifications_enabled";
 const ARCHIVE_FINISHED_FIELD = "agent_sessions_auto_archive_complete";
 /** The settings.json field that removes a session's worktree when the session is archived. Missing means on. */
 const ARCHIVE_REMOVES_WORKTREE_FIELD = "agent_sessions_archive_removes_worktree";
+
+/** The settings.json field for how many days an unused archived session is kept. Missing or null means for good. */
+const DELETE_ARCHIVED_FIELD = "agent_sessions_delete_archived_after_days";
 
 /** What macOS lets Automatic show, as `agent_session_notification_permission` reports it. */
 type NotificationPermission = "not_asked" | "allowed" | "denied" | "unavailable";
@@ -109,6 +114,7 @@ export default function SettingsWorkspace() {
       {enabled === true && <SessionNotificationsToggle />}
       {enabled === true && <ArchiveFinishedToggle />}
       {enabled === true && <ArchiveRemovesWorktreeToggle />}
+      {enabled === true && <ArchiveRetentionSetting />}
       {enabled === true && <SessionDefaultsCard />}
       {pullsEnabled && <PullRequestRefreshCard />}
     </div>
@@ -266,6 +272,135 @@ function ArchiveRemovesWorktreeToggle() {
       title="Remove the worktree when archiving"
       description="Archiving a session removes the worktree Automatic made for it, if it has no changes. Its branch is deleted if merged."
     />
+  );
+}
+
+/** How long archived sessions can be kept, in days. The offered numbers match `ARCHIVED_SESSION_DAYS` in settings.rs. */
+type RetentionChoice = "never" | "14" | "30" | "90";
+
+const RETENTION_CHOICES: { value: RetentionChoice; label: string }[] = [
+  { value: "never", label: "Never" },
+  { value: "14", label: "After 14 days" },
+  { value: "30", label: "After 30 days" },
+  { value: "90", label: "After 90 days" },
+];
+
+/** The choice for a saved value. A number Automatic does not offer deletes nothing, so it reads as Never. */
+function retentionChoice(saved: unknown): RetentionChoice {
+  return RETENTION_CHOICES.find((c) => c.value === String(saved))?.value ?? "never";
+}
+
+/** `bytes` as whole megabytes, for the clean-up's size. */
+function megabytes(bytes: number): string {
+  const size = Math.round(bytes / 1_000_000);
+  return size < 1 ? "less than 1 MB" : `${size.toLocaleString()} MB`;
+}
+
+/**
+ * How long unused archived sessions are kept. Never saves at once. A period
+ * first shows what it would delete now, and saves only when the user confirms,
+ * because a deleted session cannot be brought back.
+ */
+function ArchiveRetentionSetting() {
+  const [choice, setChoice] = useState<RetentionChoice | null>(null);
+  /** The period waiting for the user to confirm it, with what it would delete now. */
+  const [pending, setPending] = useState<{ choice: RetentionChoice; preview: ArchiveRetentionPreview } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    invoke<Record<string, unknown>>("read_settings")
+      .then((settings) => {
+        if (!cancelled) setChoice(retentionChoice(settings[DELETE_ARCHIVED_FIELD]));
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(`Could not read the setting: ${String(e)}`);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const save = async (next: RetentionChoice) => {
+    setError(null);
+    setBusy(true);
+    try {
+      const current = await invoke<Record<string, unknown>>("read_settings");
+      const days = next === "never" ? null : Number(next);
+      await invoke("write_settings", { settings: { ...current, [DELETE_ARCHIVED_FIELD]: days } });
+      setChoice(next);
+      setPending(null);
+    } catch (e: unknown) {
+      setError(`Could not save the setting: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const choose = async (next: RetentionChoice) => {
+    setPending(null);
+    if (next === "never") return save(next);
+    setError(null);
+    setBusy(true);
+    try {
+      setPending({ choice: next, preview: await previewArchiveRetention(Number(next)) });
+    } catch (e: unknown) {
+      setError(`Could not check the archived sessions: ${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className={`mt-4 p-4 rounded-lg border border-border-strong/40 bg-bg-input ${UI2_SETTING_ROW} ui2:mt-0`}>
+        <div className="flex w-full items-start gap-6">
+          <div className="flex-1 min-w-0">
+            <div className="text-[13px] font-medium text-text-base">Delete archived sessions</div>
+            <p className="text-[12px] text-text-muted mt-1 leading-relaxed">
+              Deletes an archived session for good, with its conversation and attachments, once it has gone unused for this
+              long. Sessions that still have a worktree, are linked to an open session, or whose project folder cannot be found are kept.
+            </p>
+          </div>
+          <FooterSelect
+            label="Delete archived sessions"
+            align="end"
+            value={choice ?? "never"}
+            options={RETENTION_CHOICES}
+            onChange={(next) => void choose(next)}
+            disabled={choice === null || busy}
+          />
+        </div>
+        {pending && (
+          <div role="alert" className="mt-3 w-full text-[12px] text-text-base">
+            <p className="leading-relaxed">
+              {pending.preview.sessions === 0
+                ? `No archived session has gone unused for ${pending.choice} days yet. Later ones are deleted as they reach that age.`
+                : `${pending.preview.sessions.toLocaleString()} archived ${pending.preview.sessions === 1 ? "session" : "sessions"} (${megabytes(pending.preview.bytes)}) will be deleted within a day while Automatic is open. Later ones follow as they reach ${pending.choice} days.`}{" "}
+              Deleted sessions cannot be brought back.
+            </p>
+            <div className="mt-2 flex gap-2">
+              <button
+                onClick={() => void save(pending.choice)}
+                disabled={busy}
+                className="px-3 py-1 font-medium text-white bg-danger hover:bg-danger-hover rounded transition-colors disabled:opacity-50"
+              >
+                Delete after {pending.choice} days
+              </button>
+              <button
+                onClick={() => setPending(null)}
+                disabled={busy}
+                className="px-3 py-1 text-text-muted hover:text-text-base bg-bg-sidebar hover:bg-surface rounded transition-colors ui2:bg-selected ui2:hover:bg-hovered"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      {error && <p className="mt-3 text-[13px] text-danger ui2:text-danger-text">{error}</p>}
+    </>
   );
 }
 

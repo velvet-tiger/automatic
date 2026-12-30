@@ -32,6 +32,7 @@ import ContextMenu from "../../../components/ContextMenu";
 import SessionDot from "./SessionDot";
 import SessionStatus from "./SessionStatus";
 import SessionTitleInput from "./SessionTitleInput";
+import { SIDEBAR_ARCHIVED } from "./archiveFilter";
 import { NEW_SESSION_SHORTCUT_LABEL } from "./useNewSessionShortcut";
 import type { ProjectOption } from "./NewSession";
 
@@ -177,7 +178,8 @@ function confirmNote(session: SessionSummary, action: SessionAction): string {
  * because ending it cuts that work off. Archiving or deleting a running
  * session ends it first. Archived sessions leave the groups and sit in a
  * collapsed group at the bottom, where Unarchive and Delete show. A running
- * archived session shows Delete only, until it ends.
+ * archived session shows Delete only, until it ends. The group lists the
+ * newest few, and a link to the Archive page, which has them all.
  * When a project is open (the provider's `projectFilter`), only its sessions show.
  *
  * In the All sessions view (a null `projectFilter`), `scopeFilter` limits the list to some
@@ -210,6 +212,8 @@ export default function SessionList() {
     feed,
     open,
     showNew,
+    showingArchive,
+    showArchive,
     projectName,
     agentLabel,
     projectFilter,
@@ -238,7 +242,7 @@ export default function SessionList() {
   const closeMenu = useCallback(() => setMenu(null), []);
   // While an orchestrator is open, the feed is its run's, which is not in this list.
   const selectedId = orchestratorId === null ? (feed?.sessionId ?? null) : null;
-  const newSelected = selectedId === null && orchestratorId === null && !creatingOrchestrator;
+  const newSelected = selectedId === null && orchestratorId === null && !creatingOrchestrator && !showingArchive;
   const allProjects = projectFilter === null;
   // A saved Orchestrator grouping falls back to Status while orchestrators are off.
   const shownGrouping: SessionGrouping = grouping === "orchestrator" && !orchestratorsOn ? "status" : grouping;
@@ -626,7 +630,20 @@ export default function SessionList() {
           </button>
           {archivedShown && (
             <ul className="space-y-0.5">
-              {rows(archived.top, archived.reviewersOf, { showProject: allProjects, showVia: true })}
+              {rows(archived.top.slice(0, SIDEBAR_ARCHIVED), archived.reviewersOf, { showProject: allProjects, showVia: true })}
+              <li>
+                <button
+                  type="button"
+                  onClick={showArchive}
+                  className={`w-full text-left px-3 py-1.5 rounded-md text-[12px] transition-colors ui2:px-2.5 ui2:rounded-lg ${
+                    showingArchive
+                      ? "bg-bg-sidebar text-text-base ui2:bg-selected"
+                      : "text-text-muted hover:bg-bg-sidebar hover:text-text-base ui2:hover:bg-hovered"
+                  }`}
+                >
+                  View all archived sessions
+                </button>
+              </li>
             </ul>
           )}
         </div>

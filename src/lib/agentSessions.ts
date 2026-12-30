@@ -3447,6 +3447,23 @@ export function deleteSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_delete", { sessionId });
 }
 
+/** Delete an archived session. Resolves to false, with nothing deleted, when it is no longer archived or is in use. */
+export function deleteArchivedSession(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("agent_session_delete_archived", { sessionId });
+}
+
+/** What the clean-up of archived sessions would delete now. */
+export interface ArchiveRetentionPreview {
+  sessions: number;
+  /** The size of their transcripts and attachments. */
+  bytes: number;
+}
+
+/** What deleting archived sessions unused for `days` would delete now. Deletes nothing. */
+export function previewArchiveRetention(days: number): Promise<ArchiveRetentionPreview> {
+  return invoke<ArchiveRetentionPreview>("agent_session_archive_retention_preview", { days });
+}
+
 // ── Transcript state ─────────────────────────────────────────────────────────
 
 /** A tool call's status in the transcript: running until its update arrives. */

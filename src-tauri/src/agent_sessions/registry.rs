@@ -158,9 +158,45 @@ pub struct SessionRegistry {
     /// What records each running session. The session's sink owns the
     /// recorder, so an entry is dead once the session has ended.
     recorders: Arc<Mutex<HashMap<String, Weak<Recorder>>>>,
+    /// How many starts of each saved session are being prepared.
+    starting: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+/// Marks a saved session as starting until it is dropped.
+pub struct StartingMark {
+    starting: Arc<Mutex<HashMap<String, usize>>>,
+    session_id: String,
+}
+
+impl Drop for StartingMark {
+    fn drop(&mut self) {
+        let mut starting = self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = starting.get_mut(&self.session_id) {
+            *count -= 1;
+            if *count == 0 {
+                starting.remove(&self.session_id);
+            }
+        }
+    }
 }
 
 impl SessionRegistry {
+    /// Mark saved session `session_id` as starting, from before its record is
+    /// read until the returned mark is dropped, so nothing deletes it before
+    /// it counts as running.
+    pub fn mark_starting(&self, session_id: &str) -> StartingMark {
+        let mut starting = self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *starting.entry(session_id.to_string()).or_default() += 1;
+        StartingMark { starting: Arc::clone(&self.starting), session_id: session_id.to_string() }
+    }
+
+    /// Whether session `session_id` is running or being started. Starting is
+    /// read first: a session leaves it only once it runs or failed to.
+    pub fn is_in_use(&self, session_id: &str) -> bool {
+        let starting = self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(session_id);
+        starting || self.is_running(session_id)
+    }
+
     /// What records session `session_id`, or `None` when it is not running.
     fn recorder(&self, session_id: &str) -> Option<Arc<Recorder>> {
         self.recorders.lock().unwrap().get(session_id).and_then(Weak::upgrade)
@@ -679,6 +715,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_session_is_in_use_until_its_last_start_is_done() {
+        let registry = SessionRegistry::default();
+        let first = registry.mark_starting("a");
+        let second = registry.clone().mark_starting("a");
+        assert!(registry.is_in_use("a") && !registry.is_in_use("b") && !registry.is_running("a"));
+        drop(first);
+        assert!(registry.is_in_use("a"));
+        drop(second);
+        assert!(!registry.is_in_use("a"));
+    }
+
     #[tokio::test]
     async fn a_chat_read_while_its_session_runs_gets_every_later_event() {
         let dir = tempfile::tempdir().unwrap();

@@ -431,17 +431,7 @@ fn newest_new_worktree(
     record: &SessionRecord,
     session_folder: &Path,
 ) -> Result<Option<PathBuf>, String> {
-    let Some(at_start) = &record.worktrees_at_start else {
-        return Ok(None);
-    };
-    let mut found = new_worktrees(at_start, &crate::sync::linked_worktrees(session_folder));
-    // The transcript can be large, so it is read only when a subagent's
-    // worktree needs its owner checked.
-    let own_subagents = match found.iter().any(|worktree| subagent_of(worktree).is_some()) {
-        true => subagents_started(&record.id)?,
-        false => HashSet::new(),
-    };
-    found.retain(|worktree| !made_by_another_session(worktree, &own_subagents));
+    let found = new_worktrees_of(record, session_folder)?;
     if found.len() <= 1 {
         return Ok(found.into_iter().next());
     }
@@ -456,6 +446,23 @@ fn newest_new_worktree(
         }
     }
     Ok(newest.map(|(_, path)| path))
+}
+
+/// The worktrees made since the session started, leaving out those of other
+/// sessions. Empty for a record saved before the snapshot existed.
+pub(crate) fn new_worktrees_of(record: &SessionRecord, session_folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let Some(at_start) = &record.worktrees_at_start else {
+        return Ok(Vec::new());
+    };
+    let mut found = new_worktrees(at_start, &crate::sync::linked_worktrees(session_folder));
+    // The transcript can be large, so it is read only when a subagent's
+    // worktree needs its owner checked.
+    let own_subagents = match found.iter().any(|worktree| subagent_of(worktree).is_some()) {
+        true => subagents_started(&record.id)?,
+        false => HashSet::new(),
+    };
+    found.retain(|worktree| !made_by_another_session(worktree, &own_subagents));
+    Ok(found)
 }
 
 /// The state of `record`'s session, whose worktree, made on `branch`, is

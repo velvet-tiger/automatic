@@ -560,6 +560,74 @@ impl TranscriptStore {
         remove_file_if_present(&self.file(id, "jsonl")?)?;
         remove_file_if_present(&self.file(id, "json")?)
     }
+
+    /// Delete session `id` when its record, as saved now, passes `due`.
+    /// `remove_first` removes what belongs to the session elsewhere; when it
+    /// fails, the session is left as it was. The check and the delete happen
+    /// under the record lock, so no `update_record`, `save_launched` or
+    /// `load_for_start` comes between them. A running session writes its own
+    /// record without that lock, so `due` must refuse one. Neither closure may call back into a method that changes a
+    /// record. Returns whether the session was deleted.
+    pub fn delete_if(
+        &self,
+        id: &str,
+        due: impl FnOnce(&SessionRecord) -> bool,
+        remove_first: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.find_record(id)?.is_some_and(|record| due(&record)) {
+            return Ok(false);
+        }
+        remove_first()?;
+        self.delete(id)?;
+        Ok(true)
+    }
+
+    /// The record of session `id`, read under the record lock, for a start.
+    /// The caller marks the session as starting first (see
+    /// `SessionRegistry::mark_starting`). A [`Self::delete_if`] then either
+    /// sees the mark, or has finished before this reads.
+    pub fn load_for_start(&self, id: &str) -> Result<SessionRecord, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.load_record(id)
+    }
+
+    /// When session `id`'s transcript or record was last written, whichever
+    /// is later, or `None` when it has neither.
+    pub fn last_written(&self, id: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+        let mut latest = None;
+        for extension in ["jsonl", "json"] {
+            match fs::metadata(self.file(id, extension)?).and_then(|found| found.modified()) {
+                Ok(written) => latest = latest.max(Some(written.into())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Could not read when the session {} was last written: {}", id, e)),
+            }
+        }
+        Ok(latest)
+    }
+
+    /// The size of session `id`'s transcript and record, in bytes, to show
+    /// the user. A file that cannot be read counts as 0.
+    pub fn size(&self, id: &str) -> u64 {
+        ["jsonl", "json"]
+            .into_iter()
+            .filter_map(|extension| self.file(id, extension).ok())
+            .filter_map(|path| fs::metadata(path).ok())
+            .map(|found| found.len())
+            .sum()
+    }
+
+    /// The path of session `id`'s transcript, for tests that set its age.
+    #[cfg(test)]
+    pub(crate) fn transcript_path(&self, id: &str) -> Result<PathBuf, String> {
+        self.file(id, "jsonl")
+    }
+
+    /// The path of session `id`'s record, for tests that set its age.
+    #[cfg(test)]
+    pub(crate) fn record_path(&self, id: &str) -> Result<PathBuf, String> {
+        self.file(id, "json")
+    }
 }
 
 /// Delete one file. A file that is already gone is not an error.
