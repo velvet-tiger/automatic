@@ -51,7 +51,7 @@ impl ArchiveFiles {
     /// and their size. Deletes nothing. Blocks.
     pub fn preview(&self, days: u32, now: DateTime<Utc>, in_use: impl Fn(&str) -> bool) -> Result<RetentionPreview, String> {
         let mut preview = RetentionPreview::default();
-        for id in self.due(days, now, in_use)? {
+        for id in self.due(days, now, in_use, None)? {
             preview.sessions += 1;
             preview.bytes += self.transcripts.size(&id) + folder_size(&attachments::session_dir(&self.attachments, &id)?);
         }
@@ -67,8 +67,8 @@ impl ArchiveFiles {
     /// many were deleted. Blocks.
     pub fn delete_due(&self, days: u32, now: DateTime<Utc>, in_use: impl Fn(&str) -> bool) -> Result<usize, String> {
         let mut deleted = 0;
-        for batch in self.due(days, now, &in_use)?.chunks(DELETE_BATCH) {
-            let still_due = self.due(days, now, &in_use)?;
+        for batch in self.due(days, now, &in_use, None)?.chunks(DELETE_BATCH) {
+            let still_due = self.due(days, now, &in_use, Some(batch))?;
             for id in batch.iter().filter(|id| still_due.contains(id)) {
                 match self.delete_if(id, |record| !in_use(id) && self.is_expired(record, days, now)) {
                     Ok(true) => deleted += 1,
@@ -91,13 +91,20 @@ impl ArchiveFiles {
         self.transcripts.delete_if(id, due, || attachments::remove_session(&self.attachments, id))
     }
 
-    /// The ids of the sessions to delete.
-    fn due(&self, days: u32, now: DateTime<Utc>, in_use: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    /// The ids of the sessions to delete, of those in `only` when given.
+    fn due(
+        &self,
+        days: u32,
+        now: DateTime<Utc>,
+        in_use: impl Fn(&str) -> bool,
+        only: Option<&[String]>,
+    ) -> Result<Vec<String>, String> {
         let records = self.transcripts.list_records()?;
         let linked = linked_to_open(&records);
         let in_flight = self.work_in_flight(&records);
         Ok(records
             .iter()
+            .filter(|r| only.is_none_or(|only| only.contains(&r.id)))
             .filter(|r| !in_use(&r.id) && !linked.contains(r.id.as_str()) && !in_flight.contains(&r.id))
             .filter(|r| self.is_expired(r, days, now) && !self.may_have_worktree(r))
             .map(|r| r.id.clone())
@@ -131,7 +138,9 @@ impl ArchiveFiles {
     /// Whether the session's work may still sit in a worktree: one Automatic
     /// made that it ran in, or one its agent made. The chat is what says
     /// where such work came from. True as well when that cannot be told,
-    /// such as while the project is on a drive that is not connected.
+    /// such as while the project is on a drive that is not connected. The
+    /// exception is a record saved before `worktrees_at_start` existed: which
+    /// worktrees its agent made is not known, and none is looked for.
     fn may_have_worktree(&self, record: &SessionRecord) -> bool {
         if record.repositories.iter().any(|r| r.branch.is_some() && !is_gone(Path::new(&r.folder))) {
             return true;
@@ -141,7 +150,7 @@ impl ArchiveFiles {
         if record.worktree_branch.is_some() || main_folder(folder) != folder {
             return !is_gone(folder);
         }
-        if !folder.is_dir() {
+        if !folder.is_dir() || !can_list_worktrees(folder) {
             return true;
         }
         let made = next_step::new_worktrees_of(record, folder).and_then(|found| Ok((found, self.last_used(record)?)));
@@ -221,6 +230,19 @@ fn main_folder(folder: &Path) -> &Path {
         .find(|parent| parent.ends_with(worktrees))
         .and_then(|parent| parent.ancestors().nth(worktrees.components().count()))
         .unwrap_or(folder)
+}
+
+/// Whether git's list of the worktrees of the main checkout `folder` can be
+/// read. True when it has none, or is not a main checkout.
+fn can_list_worktrees(folder: &Path) -> bool {
+    let git = folder.join(".git");
+    if !git.is_dir() {
+        return true;
+    }
+    match std::fs::read_dir(git.join("worktrees")) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Whether worktree `folder` was removed. False when its project folder is
@@ -432,6 +454,20 @@ mod tests {
         let folder = dir.path().join("unplugged").to_string_lossy().into_owned();
         save(&files, &SessionRecord { folder, ..archived(OLD) }, 90);
         assert_eq!(delete(&files, 14), 0);
+    }
+
+    #[test]
+    fn a_session_is_kept_when_the_worktrees_cannot_be_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(&dir);
+        let project = dir.path().join("project");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        // A file where the folder belongs, so reading it fails.
+        fs::write(project.join(".git/worktrees"), "x").unwrap();
+        save(&files, &SessionRecord { folder: project.to_string_lossy().into_owned(), ..archived(OLD) }, 90);
+        assert_eq!(delete(&files, 14), 0);
+        fs::remove_file(project.join(".git/worktrees")).unwrap();
+        assert_eq!(delete(&files, 14), 1);
     }
 
     #[test]

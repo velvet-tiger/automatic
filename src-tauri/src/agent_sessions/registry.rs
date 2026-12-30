@@ -714,7 +714,6 @@ mod tests {
         SessionEvent::ResumedAfterRestart { interrupted_turn: true }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_session_is_in_use_until_its_last_start_is_done() {
         let registry = SessionRegistry::default();
@@ -727,6 +726,7 @@ mod tests {
         assert!(!registry.is_in_use("a"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_chat_read_while_its_session_runs_gets_every_later_event() {
         let dir = tempfile::tempdir().unwrap();
