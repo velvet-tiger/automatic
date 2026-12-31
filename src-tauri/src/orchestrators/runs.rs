@@ -1153,6 +1153,9 @@ impl Router {
             }
             return;
         }
+        for id in self.requests.expire((self.clock)()) {
+            (self.on_change)(&id);
+        }
         if let Some(snapshot) = read.snapshot {
             self.snapshot = Some(snapshot);
         }
@@ -2679,7 +2682,9 @@ mod tests {
         let setting = Arc::new(AtomicBool::new(true));
         let read = Arc::clone(&setting);
         let requests = Arc::new(OpenRequests::default());
-        requests.open(ORCH, "s1", "t");
+        let wall = chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        requests.open(ORCH, "s1", wall);
+        requests.open("late", "s3", wall - super::super::requests::REPLY_LIMIT);
         let mut router = router
             .with_switch(Arc::clone(&on), Arc::new(move || Some(read.load(Ordering::SeqCst))))
             .with_requests(Arc::clone(&requests));
@@ -2689,8 +2694,9 @@ mod tests {
         router.take(question_input("r1"), t0);
         router.tick(t0 + Duration::from_secs(31)).await;
         let run = f.control.runs.lock().unwrap()[0].clone();
+        assert!(matches!(requests.of("late", "s3"), Some(super::super::requests::Request::Overdue { .. })), "the tick checks the time limit");
         router.on_change = Arc::new(move |id: &str| heard.lock().unwrap().push(id.to_string()));
-        requests.open("no-run", "s2", "t");
+        requests.open("no-run", "s2", wall);
         setting.store(false, Ordering::SeqCst);
         router.take(question_input("r2"), t0 + Duration::from_secs(32));
         router.tick(t0 + Duration::from_secs(70)).await;

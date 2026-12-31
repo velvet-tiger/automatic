@@ -53,7 +53,7 @@ use super::policy::{self, MessageOrigin, Recipient, Refusal, StartLoad};
 use super::engine::{Checked, ConflictRef, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::Repo;
-use super::requests::{OpenRequests, Request};
+use super::requests::{OpenRequests, Request, REPLY_LIMIT};
 use super::work::WorkStore;
 use super::work_list::{self, WorkStatus};
 use super::untrusted::fence;
@@ -1817,7 +1817,7 @@ impl Toolbox {
     pub async fn send(self: &Arc<Self>, grant: &Grant, params: SendParams) -> Result<String, String> {
         let session_id = params.session_id.clone();
         let sent = self.send_checked(grant, params).await;
-        if self.requests.answered(&grant.orchestrator_id, &session_id, sent.is_ok()) {
+        if self.requests.answered(&grant.orchestrator_id, &session_id, sent.is_ok(), (self.clock)()) {
             (self.on_change)(&grant.orchestrator_id);
         }
         sent
@@ -2182,7 +2182,7 @@ impl Toolbox {
         (self.on_change)(&to);
         arrived.map_err(|e| format!("Could not send the message: {}", e))?;
         // Still under the pause lock, so a pause that comes next drops it.
-        self.requests.open(&to, &sender.session_id, &at);
+        self.requests.open(&to, &sender.session_id, now);
         let can_reply = check_reply(&recipient, sender);
         Ok(SentMessage {
             text: queued_text(&recipient, &can_reply),
@@ -2206,7 +2206,10 @@ impl Toolbox {
             return Err(format!("The orchestrator {:?} may not message this session, so no reply can come.", name));
         }
         match self.requests.of(&id, &sender.session_id) {
-            Some(Request::Open { since }) => Ok(Awaited { orchestrator_id: id, name: orchestrator.name, since }),
+            Some(Request::Open { since, .. }) => Ok(Awaited { orchestrator_id: id, name: orchestrator.name, since }),
+            Some(Request::Overdue { .. }) => {
+                Err(format!("The orchestrator {:?} has not written for {} minutes, so the session shows as the user's turn.", name, REPLY_LIMIT.num_minutes()))
+            }
             Some(Request::Missed { .. }) => {
                 Err(format!("A message from the orchestrator {:?} could not be delivered here. Ask it again with message_orchestrator.", name))
             }
@@ -2227,6 +2230,7 @@ impl Toolbox {
             None => Some(WaitLoss::Restarted),
             Some(Request::Paused) => Some(WaitLoss::WasPaused),
             Some(Request::TurnedOff) => Some(WaitLoss::Off),
+            Some(Request::Overdue { .. }) => Some(WaitLoss::Overdue),
             Some(Request::Missed { .. }) => Some(WaitLoss::Missed),
             Some(Request::Open { .. }) => {
                 let reachable = self.covers_session(&orchestrator, sender) && check_reply(&orchestrator, sender).is_ok();
@@ -4753,6 +4757,10 @@ pub(crate) mod tests {
         f.records.update(ORCH, |o| o.paused = false).unwrap();
         f.toolbox.requests().drop_for(ORCH);
         assert!(refusal(&from, ORCH).contains("Send one"));
+        f.toolbox.message_from_session(&from, &session_params(ORCH, "c2")).unwrap();
+        f.toolbox.requests().expire((f.toolbox.clock)() + REPLY_LIMIT);
+        assert!(refusal(&from, ORCH).contains("30 minutes"));
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::Overdue));
     }
 
     #[test]

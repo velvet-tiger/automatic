@@ -1127,7 +1127,7 @@ export type SessionWait =
   | { on: "orchestrator"; orchestratorId: string; name: string; since: string; reason?: string | null };
 
 /** Why an awaited reply can no longer come. Mirrors `WaitLoss` in `agent_sessions/waiting.rs`. */
-export type WaitLoss = "paused" | "wasPaused" | "deleted" | "cannotReply" | "off" | "missed" | "restarted";
+export type WaitLoss = "paused" | "wasPaused" | "deleted" | "cannotReply" | "off" | "missed" | "overdue" | "restarted";
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
 export type SessionActivity = "question" | "needsApproval" | "working" | "waiting";
@@ -1702,6 +1702,8 @@ function waitLossText(name: string, loss: WaitLoss): string {
       return `${name} may not message this session`;
     case "off":
       return `Orchestrators were turned off before ${name} replied`;
+    case "overdue":
+      return `${name} has not replied for 30 minutes`;
     case "missed":
       return `A message from ${name} could not be delivered`;
     case "restarted":
