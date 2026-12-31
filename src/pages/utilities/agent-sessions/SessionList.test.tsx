@@ -471,6 +471,10 @@ describe("SessionList pauses", () => {
 });
 
 describe("SessionList holds", () => {
+  afterEach(() => {
+    act(() => setUi2(false));
+  });
+
   beforeEach(() => {
     resetInvokeMock();
     localStorage.clear();
@@ -668,8 +672,34 @@ describe("SessionList holds", () => {
     ]);
     await screen.findByText("Fix the build");
     expect(screen.getByText("Working")).toBeTruthy();
-    expect(screen.queryByText("Waiting")).toBeNull();
+    expect(screen.queryByText("Your turn")).toBeNull();
     expect(screen.getByText("Waiting on background task ·")).toBeTruthy();
+  });
+
+  it.each([false, true])("lists sessions that wait on an orchestrator apart from the user's turn (UI 2.0: %s)", async (ui2) => {
+    setUi2(ui2);
+    const wait = { on: "orchestrator", orchestratorId: "o", name: "Test Manager", since: "2026-12-07T00:00:00Z" } as const;
+    const idle = { running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" } as const;
+    const { container } = renderList([
+      session({ ...idle, id: "s-asked", title: "Asked", wait }),
+      session({ ...idle, id: "s-lost", title: "Lost", wait, waitLost: "paused" }),
+      session({ ...idle, id: "s-says", title: "Says why", wait: { on: "user", reason: "Waiting for your merges to land" } }),
+    ]);
+    await screen.findByText("Asked");
+    // UI 2.0 headings carry no tone. The dots do.
+    expect(screen.getByText("Your turn").className.includes("text-success")).toBe(!ui2);
+    expect(screen.getByText("Waiting on others").className.includes("text-on-others")).toBe(!ui2);
+    const row = (id: string) => container.querySelector(`[data-session-row="${id}"]`)!;
+    const shown = (id: string) => [
+      row(id).querySelector("[data-session-state]")?.getAttribute("data-session-state"),
+      row(id).querySelector("[data-session-wait]")?.textContent,
+    ];
+    expect(shown("s-asked")).toEqual(["onOthers", "Waiting on Test Manager"]);
+    expect(shown("s-lost")).toEqual(["waiting", "Test Manager is paused"]);
+    expect(shown("s-says")).toEqual(["waiting", "Agent: “Waiting for your merges to land”"]);
+    // Your turn comes first, and the wait on others after it.
+    const order = [...container.querySelectorAll("[data-session-row]")].map((r) => r.getAttribute("data-session-row"));
+    expect(order).toEqual(["s-lost", "s-says", "s-asked"]);
   });
 
   it("colours the On hold heading and keeps the row free of visible On hold text", async () => {

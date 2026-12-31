@@ -58,6 +58,6 @@ mod tests {
         assert!(paused_after(Some(&PromptOrigin::Pause)));
         assert!(!paused_after(None), "the user's own message");
         assert!(!paused_after(Some(&PromptOrigin::Automatic)), "the restart message");
-        assert!(!paused_after(Some(&PromptOrigin::Orchestrator { name: "Dispatcher".into() })));
+        assert!(!paused_after(Some(&PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() })));
     }
 }

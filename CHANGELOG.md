@@ -12,6 +12,8 @@ All notable changes to Automatic are documented here.
 - Tools > Usage shows how much of each Claude Code and Codex plan you have used, with its pace and reset times. It covers every plan you added, and it starts no session.
 - Scripts keeps each project's commands in one list and runs them in the terminal. It finds npm scripts, make targets and similar on its own, and you can add your own or hide any. Sessions have a Scripts chip, and agents can read the list. It is off by default. Turn it on in Settings > Plugins.
 - The Merge button's menu in the Next Step bar has Merge and archive. It merges the branch in the background, then archives the chat. After a conflict or a failed merge the chat stays open.
+- The session list shows who a waiting session waits for. Your turn holds the sessions that need your next message. Waiting on others holds the ones that asked an orchestrator, such as a Test Manager, and wait for its reply. The row names the orchestrator and how long ago the session asked. When the orchestrator can no longer reply, for example because you paused it, the session goes back to Your turn and says why.
+- An agent can say what its session waits for, such as a decision it needs from you. The session list shows it as the agent's words.
 - Screenshots and other images you attach to a session message show a preview, in the message box and in the chat. Each file you sent has a download button that saves a copy.
 
 ### Changed

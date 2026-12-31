@@ -142,6 +142,15 @@ impl RequestHost for FakeHost {
         self.messaged.lock().unwrap().push((asker, params));
         Box::pin(async { Ok("Queued".into()) })
     }
+
+    fn awaited(&self, _asker: String, orchestrator_id: String) -> Pending<'_, Awaited> {
+        Box::pin(async move {
+            match orchestrator_id.as_str() {
+                "o1" => Ok(Awaited { orchestrator_id, name: "Test Manager".into(), since: "t1".into() }),
+                _ => Err("Send one with message_orchestrator first".into()),
+            }
+        })
+    }
 }
 
 pub(in crate::agent_sessions) fn book() -> (Arc<FakeHost>, Arc<RequestBook>) {
@@ -762,7 +771,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_seven_tools_and_none_can_approve() {
+async fn the_endpoint_serves_eight_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -771,9 +780,9 @@ async fn the_endpoint_serves_seven_tools_and_none_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 7, "{}", listed);
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 8, "{}", listed);
     assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
-    assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\""));
+    assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\"") && listed.contains("\"set_waiting\""));
 
     let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_session","arguments":{
         "title":"Fix the cart","prompt":"Fix it","reason":"Unrelated"}}});
@@ -819,6 +828,72 @@ async fn an_orchestrator_message_is_sent_as_the_tokens_session_whatever_the_argu
     let messaged = host.messaged.lock().unwrap();
     assert_eq!(messaged.len(), 1);
     assert_eq!((messaged[0].0.as_str(), messaged[0].1.orchestrator_id.as_str()), (ASKER, "o1"));
+    drop(messaged);
+    let call = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"set_waiting","arguments":{
+        "on":"user","reason":"Pick a colour","session_id":"other"}}});
+    let (_, _, set) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(set.contains("waits for the user"), "{}", set);
+    assert_eq!(host.events.lock().unwrap().keys().collect::<Vec<_>>(), [ASKER]);
+}
+
+fn waiting(on: WaitingOn, orchestrator_id: Option<&str>, reason: &str) -> SetWaitingParams {
+    SetWaitingParams { on, orchestrator_id: orchestrator_id.map(str::to_string), reason: reason.into() }
+}
+
+#[tokio::test]
+async fn an_agent_says_what_its_session_waits_for() {
+    let (host, book) = book();
+    book.set_waiting(ASKER, waiting(WaitingOn::User, None, " Pick a colour ")).await.unwrap();
+    assert!(book.set_waiting(ASKER, waiting(WaitingOn::Orchestrator, Some("o1"), "Second in the queue")).await.unwrap().contains("Test Manager"));
+    let recorded = host.events.lock().unwrap().get(ASKER).cloned().unwrap();
+    assert_eq!(
+        recorded,
+        [
+            SessionEvent::WaitChanged { wait: SessionWait::User { reason: "Pick a colour".into() } },
+            SessionEvent::WaitChanged {
+                wait: SessionWait::Orchestrator {
+                    orchestrator_id: "o1".into(),
+                    name: "Test Manager".into(),
+                    since: "t1".into(),
+                    reason: Some("Second in the queue".into()),
+                }
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_wait_that_is_wrong_or_hides_text_is_refused_and_not_recorded() {
+    let (host, book) = book();
+    let long = "x".repeat(REASON_CHARS + 1);
+    for (params, why) in [
+        (waiting(WaitingOn::User, Some("o1"), "r"), "only when"),
+        (waiting(WaitingOn::Orchestrator, None, "r"), "orchestrator_id"),
+        (waiting(WaitingOn::Orchestrator, Some("o2"), "r"), "Send one"),
+        (waiting(WaitingOn::User, None, ""), "`reason`"),
+        (waiting(WaitingOn::User, None, "a\nb"), "`reason`"),
+        (waiting(WaitingOn::User, None, "a\u{202E}b"), "`reason`"),
+        (waiting(WaitingOn::User, None, "\u{2800}"), "`reason`"),
+        (waiting(WaitingOn::User, None, &long), "80 characters"),
+    ] {
+        let refusal = book.set_waiting(ASKER, params.clone()).await.unwrap_err();
+        assert!(refusal.contains(why), "{:?}: {}", params, refusal);
+    }
+    assert!(host.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_can_change_its_wait_only_so_often() {
+    let (host, book) = book();
+    let ask = || book.set_waiting(ASKER, waiting(WaitingOn::User, None, "Pick a colour"));
+    for _ in 0..MAX_WAIT_CHANGES {
+        ask().await.unwrap();
+    }
+    assert!(ask().await.unwrap_err().contains("30 times"));
+    assert_eq!(host.events.lock().unwrap()[ASKER].len(), MAX_WAIT_CHANGES, "a refused change is not recorded");
+    let now = Instant::now();
+    assert!(book.count_wait_change("other", now).is_ok(), "each session has its own limit");
+    assert!(book.count_wait_change(ASKER, now + WAIT_WINDOW).is_ok(), "old changes stop counting");
 }
 
 #[tokio::test]

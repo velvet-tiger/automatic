@@ -220,6 +220,8 @@ mod starting {
     use super::*;
     use crate::agent_sessions::session_requests::Timing;
     use crate::agent_sessions::transcript::Recorder;
+    use crate::agent_sessions::session_requests::{SetWaitingParams, WaitingOn};
+    use crate::agent_sessions::waiting::WaitLoss;
     use sessions_cmd::PromptStatus;
     use std::collections::{HashMap, HashSet};
     use std::sync::Mutex;
@@ -419,24 +421,73 @@ mod starting {
         use crate::orchestrators::tools::tests::{fixture_with, FakeControl, ORCH};
         let f = fixture();
         assert!(f.book.orchestrators(ASKER).await.unwrap_err().contains("turned off"));
+        // The router reads this too, and drops the messages while it is off.
+        let mut settings = crate::core::read_settings().unwrap();
+        (settings.agent_sessions_enabled, settings.orchestrators_enabled) = (true, true);
+        crate::core::write_settings(&settings).unwrap();
 
         let control = Arc::new(FakeControl::with_projects(&["shop-key"]));
         let running = Hub::default().start(control, Arc::new(|_: &str| {})).await.unwrap();
         let mut orchestrator = fixture_with(FakeControl::default(), Preset::TestManager).records.load(ORCH).unwrap();
         orchestrator.scope = Scope::Project { key: "shop-key".into() };
+        orchestrator.policy.act_on_user_sessions.allow = true;
+        orchestrator.policy.send_message.allow = true;
         running.records.insert(&orchestrator).unwrap();
         *f.sessions.service.lock().unwrap() = Some(Arc::clone(&running));
 
         assert!(f.book.orchestrators(ASKER).await.unwrap().contains(ORCH));
-        let message = || SessionMessageParams { orchestrator_id: ORCH.into(), text: "Run the tests".into(), client_id: "c1".into() };
-        assert!(f.book.message_orchestrator(ASKER, message()).await.unwrap().contains("Queued"));
-        assert!(f.book.message_orchestrator(ASKER, message()).await.unwrap().contains("already sent"));
+        let message_as = |client: &str| SessionMessageParams { orchestrator_id: ORCH.into(), text: "Run the tests".into(), client_id: client.into() };
+        let message = || message_as("c1");
+        // The clean-up at the service's start holds the orchestrator's lock
+        // for a moment, and the refusal then says to try again.
+        let send = |client: &'static str| {
+            let book = Arc::clone(&f.book);
+            async move {
+                loop {
+                    match book.message_orchestrator(ASKER, message_as(client)).await {
+                        Err(e) if e.contains("Try again later with the same client_id") => tokio::time::sleep(Duration::from_millis(10)).await,
+                        settled => return settled.unwrap(),
+                    }
+                }
+            }
+        };
+        let waits = || -> Vec<SessionEvent> {
+            saved_events(ASKER).unwrap().into_iter().filter(|e| matches!(e, SessionEvent::WaitChanged { .. })).collect()
+        };
+        let set_mode = |mode: PermissionMode| {
+            let store = TranscriptStore::default_location().unwrap();
+            let record = store.load_record(ASKER).unwrap();
+            store.save_record(&SessionRecord { permission_mode: mode, ..record }).unwrap();
+        };
+        set_mode(PermissionMode::AllowAll);
+        assert!(send("c0").await.contains("Queued"));
+        assert_eq!(waits(), [], "no reply can reach a session in Allow all, so it does not wait for one");
+        set_mode(PermissionMode::Ask);
+        assert!(send("c1").await.contains("Queued"));
+        assert!(send("c1").await.contains("already sent"));
         let ledger = running.ledgers.read(ORCH).unwrap();
-        assert_eq!(ledger.session_messages.len(), 1);
+        assert_eq!(ledger.session_messages.len(), 2);
         assert_eq!(ledger.session_messages[0].session_id, ASKER);
+        let waits = waits();
+        assert!(
+            matches!(&waits[..], [SessionEvent::WaitChanged { wait: SessionWait::Orchestrator { orchestrator_id, reason: None, .. } }] if orchestrator_id == ORCH),
+            "the message starts one wait, and its repeat none: {:?}",
+            waits
+        );
 
         let store = TranscriptStore::default_location().unwrap();
         let record = store.load_record(ASKER).unwrap();
+        let loss = |service: Option<&Running>| crate::commands::agent_sessions::wait_loss(&record, service);
+        assert!(record.wait.is_some());
+        assert_eq!(loss(Some(&running)), None);
+        assert_eq!(loss(None), Some(WaitLoss::Restarted), "without the service, nothing holds the message");
+        assert_eq!(crate::commands::agent_sessions::wait_loss(&SessionRecord { wait: None, ..record.clone() }, None), None);
+        let again = SetWaitingParams { on: WaitingOn::Orchestrator, orchestrator_id: Some(ORCH.into()), reason: "Second in the queue".into() };
+        assert!(f.book.set_waiting(ASKER, again).await.unwrap().contains("Triage"));
+        assert!(matches!(store.load_record(ASKER).unwrap().wait, Some(SessionWait::Orchestrator { reason: Some(r), .. }) if r == "Second in the queue"));
+        running.set_enabled(false);
+        assert_eq!(loss(Some(&running)), Some(WaitLoss::Off));
+
         store.save_record(&SessionRecord { archived: true, ..record }).unwrap();
         assert!(f.book.orchestrators(ASKER).await.unwrap_err().contains("archived"));
         assert!(f.book.message_orchestrator(ASKER, message()).await.unwrap_err().contains("archived"));

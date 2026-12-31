@@ -221,6 +221,10 @@ pub struct SessionRecord {
     /// as `None`.
     #[serde(default)]
     pub complete_override: Option<bool>,
+    /// What the session waits for between turns, when it is more than the
+    /// user's next message. `None` in records saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<super::waiting::SessionWait>,
     /// The repositories the session works on, for a project folder that
     /// holds several and is not one. Empty for any other session, and in
     /// records saved before it existed; `worktree_branch` and the fields
@@ -687,6 +691,7 @@ impl SessionRecord {
             dirty_at_start: None,
             work_state: None,
             complete_override: None,
+            wait: None,
             repositories: Vec::new(),
         }
     }
@@ -860,9 +865,22 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
                 held_by: None,
                 hold_reason: None,
                 held_with: None,
+                wait: super::waiting::after_prompt(record.wait.as_ref(), origin.as_ref()),
                 ..record.clone()
             })
         }
+        SessionEvent::TurnStarted => {
+            let wait = super::waiting::after_turn_started(record.wait.as_ref());
+            (wait != record.wait).then(|| SessionRecord { wait, ..record.clone() })
+        }
+        SessionEvent::TurnEnded { stop, .. } => {
+            let wait = super::waiting::after_turn_ended(record.wait.as_ref(), *stop);
+            (wait != record.wait).then(|| SessionRecord { wait, ..record.clone() })
+        }
+        SessionEvent::WaitChanged { wait } if record.wait.as_ref() != Some(wait) => Some(SessionRecord {
+            wait: Some(wait.clone()),
+            ..record.clone()
+        }),
         // Resume is the other way the user picks a held session up. What
         // the hold cut off stays until the agent is told.
         SessionEvent::Resumed if record.on_hold => Some(record.released()),
@@ -1106,6 +1124,7 @@ mod tests {
             dirty_at_start: None,
             work_state: None,
             complete_override: None,
+            wait: None,
             repositories: Vec::new(),
         }
     }
@@ -1375,6 +1394,36 @@ mod tests {
         assert_eq!(updated_record(&after, &mark, "now"), None);
         let cleared = updated_record(&after, &SessionEvent::CompleteMarked { complete: None }, "now").unwrap();
         assert_eq!(cleared.complete_override, None);
+    }
+
+    #[test]
+    fn a_wait_starts_from_its_event_and_ends_with_the_reply_or_the_next_turn() {
+        use super::super::{events::TurnStop, waiting::SessionWait};
+        let asked = SessionWait::Orchestrator { orchestrator_id: "o1".into(), name: "Test Manager".into(), since: "t1".into(), reason: None };
+        let event = SessionEvent::WaitChanged { wait: asked.clone() };
+        let waits = updated_record(&record(), &event, "now").unwrap();
+        assert_eq!(waits.wait, Some(asked.clone()));
+        assert_eq!(updated_record(&waits, &event, "now"), None, "nothing to save twice");
+        assert_eq!(updated_record(&waits, &SessionEvent::TurnStarted, "now"), None, "a turn leaves the wait");
+        let prompt = |origin| SessionEvent::UserPrompt { text: "hi".into(), attachments: Vec::new(), origin };
+        assert_eq!(updated_record(&waits, &prompt(None), "now").unwrap().wait, Some(asked), "the user's message leaves it");
+        let reply = PromptOrigin::Orchestrator { id: Some("o1".into()), name: "Renamed".into() };
+        assert_eq!(updated_record(&waits, &prompt(Some(reply)), "now").unwrap().wait, None);
+
+        let ended = |stop| SessionEvent::TurnEnded { stop, message: None };
+        assert_eq!(updated_record(&waits, &ended(TurnStop::Completed), "now"), None);
+        assert_eq!(updated_record(&waits, &ended(TurnStop::Failed), "now").unwrap().wait, None, "the user looks at the failure");
+
+        let says = SessionRecord { wait: Some(SessionWait::User { reason: "Pick a colour".into() }), ..record() };
+        assert_eq!(updated_record(&says, &SessionEvent::TurnStarted, "now").unwrap().wait, None);
+        assert_eq!(updated_record(&record(), &SessionEvent::TurnStarted, "now"), None, "most turns save nothing");
+    }
+
+    #[test]
+    fn a_record_saved_before_waits_existed_loads_without_one() {
+        let json = serde_json::to_value(record()).unwrap();
+        assert!(json.get("wait").is_none(), "none is left out");
+        assert_eq!(serde_json::from_value::<SessionRecord>(json).unwrap().wait, None);
     }
 
     #[test]

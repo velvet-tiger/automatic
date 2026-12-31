@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
 import { AGENT_SESSION_EVENT, type SessionSummary } from "../../../lib/agentSessions";
+import { ORCHESTRATOR_CHANGED_EVENT } from "../../../lib/orchestrators";
 import { useSessionList } from "./useSessionList";
 
 const session = (id: string): SessionSummary => ({
@@ -58,5 +59,17 @@ describe("useSessionList when many list changes arrive at once", () => {
     });
     await waitFor(() => expect(reads.count - before).toBe(2));
     await waitFor(() => expect(result.current.sessions?.map((s) => s.id)).toEqual([`s-${reads.count}`]));
+  });
+
+  it("reads the list again when an orchestrator changes, since it may no longer reply", async () => {
+    const reads = { count: 0 };
+    mockInvoke({ agent_session_list: () => [session(`s-${(reads.count += 1)}`)] });
+    const { result } = renderHook(() => useSessionList(true));
+    await waitFor(() => expect(result.current.sessions).toHaveLength(1));
+    const before = reads.count;
+    const subscription = vi.mocked(listen).mock.calls.filter(([name]) => name === ORCHESTRATOR_CHANGED_EVENT).pop()!;
+    const handler = subscription[1] as (event: { event: string; id: number; payload: unknown }) => void;
+    await act(async () => handler({ event: ORCHESTRATOR_CHANGED_EVENT, id: 1, payload: "o1" }));
+    await waitFor(() => expect(reads.count).toBe(before + 1));
   });
 });

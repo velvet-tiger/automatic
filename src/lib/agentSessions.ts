@@ -36,6 +36,10 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   // The list groups by the work state and the complete mark, so a change to either moves a session.
   "workStateChanged",
   "completeMarked",
+  // What an idle session waits for decides its group.
+  "waitChanged",
+  // An orchestrator may not message a session in Allow all, so the mode can end a wait.
+  "modeChanged",
   // Archiving or unarchiving moves a session in or out of Archived.
   "archiveChanged",
   // The repositories a session works on come from its record.
@@ -54,7 +58,7 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "workTypeDeclined",
   // The list groups by project.
   "projectMoved",
-  // A Waiting session with open background tasks says so in the list.
+  // A session that waits with open background tasks says so in the list.
   "backgroundTasksChanged",
   // A retry that waits is work, so Pause shows for it.
   "retryScheduled",
@@ -673,7 +677,7 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
  */
 export type PromptOrigin =
   | { kind: "engine"; message?: EngineMessage }
-  | { kind: "orchestrator"; name: string }
+  | { kind: "orchestrator"; id?: string; name: string }
   | { kind: "automatic" }
   | { kind: "mergeQueue" }
   | { kind: "pause" }
@@ -905,6 +909,9 @@ export type SessionEvent =
   /** The user marked the session complete or not, or cleared the mark.
    * Null follows the detected state again. Not shown in the chat. */
   | { type: "completeMarked"; complete: boolean | null }
+  /** The session messaged an orchestrator, or its agent said what it waits
+   * for. The list shows it. Not shown in the chat. */
+  | { type: "waitChanged"; wait: SessionWait }
   /** The number of open background tasks that are not subagents changed. */
   | { type: "backgroundTasksChanged"; count: number; tasks?: { id: string; description: string }[] }
   /** Plan limits or context use. A null field did not change. */
@@ -1101,7 +1108,26 @@ export interface SessionSummary {
   workState?: NextStepState | null;
   /** The user's complete mark: true, or false for not complete. Null or missing follows the work state. */
   completeOverride?: boolean | null;
+  /** What the session waits for between turns, when Automatic or its agent
+   * said more than "the user's next message". Null or missing otherwise. */
+  wait?: SessionWait | null;
+  /** Why the orchestrator's reply in `wait` can no longer come. Null or
+   * missing when it still can. */
+  waitLost?: WaitLoss | null;
 }
+
+/**
+ * What a session waits for between turns. Mirrors `SessionWait` in
+ * `agent_sessions/waiting.rs`. "user": the agent said why it needs the user.
+ * "orchestrator": the session messaged one at `since` and awaits its reply.
+ * A reason is in the agent's words.
+ */
+export type SessionWait =
+  | { on: "user"; reason: string }
+  | { on: "orchestrator"; orchestratorId: string; name: string; since: string; reason?: string | null };
+
+/** Why an awaited reply can no longer come. Mirrors `WaitLoss` in `agent_sessions/waiting.rs`. */
+export type WaitLoss = "paused" | "wasPaused" | "deleted" | "cannotReply" | "off" | "missed" | "restarted";
 
 /** What a running session is doing. Mirrors `SessionActivity` in `activity.rs`. */
 export type SessionActivity = "question" | "needsApproval" | "working" | "waiting";
@@ -1135,8 +1161,10 @@ export interface SessionGroups {
   needsYou: SessionSummary[];
   /** Running a turn, or going on by itself without the user (see `sessionState`). */
   working: SessionSummary[];
-  /** Running and waiting for the user's next message. */
+  /** Running and waiting for the user's next message. Shown as Your turn. */
   waiting: SessionSummary[];
+  /** Running and waiting for an orchestrator's reply. */
+  onOthers: SessionSummary[];
   /** Held by the user, whether or not it is running. */
   onHold: SessionSummary[];
   /** Paused by the user, whether or not it is running, with nothing open for the user. */
@@ -1153,22 +1181,33 @@ export function awaitedTasks(session: SessionSummary): number {
 }
 
 /** What a running session is doing. The session list and the project column both rank by it. */
-export type SessionState = "needsYou" | "waiting" | "working";
+export type SessionState = "needsYou" | "waiting" | "working" | "onOthers";
+
+/** The orchestrator wait of a session whose reply can still come, or null. */
+function liveOrchestratorWait(session: SessionSummary): Extract<SessionWait, { on: "orchestrator" }> | null {
+  return session.wait?.on === "orchestrator" && !session.waitLost ? session.wait : null;
+}
 
 /**
  * The state of a running session, or null when the session has ended. Work
  * that waits on review or a merge (see `isStagedWork`) is working: its
  * orchestrator moves it on, not the user. So is a session that waits on a
  * background task: the agent goes on by itself when it ends. A session that
- * only left a server running waits for the user. Every dot, count
- * and grouping reads the state from here, so they agree. `worker_counts` in
- * `commands/orchestrators.rs` follows the same rule.
+ * only left a server running waits for the user. One that awaits an
+ * orchestrator's reply waits on others, until the reply can no longer come.
+ * An agent that says it needs the user is believed, also while a background
+ * task or a request to an orchestrator is open. Every dot, count and grouping
+ * reads the state from here, so they agree. `worker_counts` in
+ * `commands/orchestrators.rs` follows the same rule for the workers of
+ * orchestrators, which never have a wait.
  */
 export function sessionState(session: SessionSummary): SessionState | null {
   if (!session.running) return null;
   if (session.activity === "question" || session.activity === "needsApproval") return "needsYou";
-  if (session.activity === "working" || awaitedTasks(session) > 0 || isStagedWork(session)) return "working";
-  return "waiting";
+  if (session.activity === "working") return "working";
+  if (session.wait?.on === "user") return "waiting";
+  if (awaitedTasks(session) > 0 || isStagedWork(session)) return "working";
+  return liveOrchestratorWait(session) !== null ? "onOthers" : "waiting";
 }
 
 /**
@@ -1318,7 +1357,7 @@ export function isCompleteSession(session: SessionSummary): boolean {
  * Earlier. Each group keeps the order it was given.
  */
 export function groupSessions(sessions: SessionSummary[]): SessionGroups {
-  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onHold: [], paused: [], complete: [], earlier: [] };
+  const groups: SessionGroups = { needsYou: [], working: [], waiting: [], onOthers: [], onHold: [], paused: [], complete: [], earlier: [] };
   for (const session of sessions) {
     if (session.onHold === true) {
       groups.onHold.push(session);
@@ -1369,6 +1408,7 @@ export interface SessionCounts {
   needsYou: number;
   working: number;
   waiting: number;
+  onOthers: number;
   /** Every session, running or not, held or archived. */
   total: number;
 }
@@ -1378,7 +1418,7 @@ export interface SessionCounts {
  * the state counts, because the user set it aside. It still counts in `total`.
  */
 export function countSessions(sessions: readonly SessionSummary[]): SessionCounts {
-  const counts: SessionCounts = { needsYou: 0, working: 0, waiting: 0, total: sessions.length };
+  const counts: SessionCounts = { needsYou: 0, working: 0, waiting: 0, onOthers: 0, total: sessions.length };
   for (const session of sessions) {
     if (isSetAside(session)) continue;
     const state = sessionState(session);
@@ -1388,7 +1428,7 @@ export function countSessions(sessions: readonly SessionSummary[]): SessionCount
 }
 
 /** The running states, most urgent first. */
-const URGENCY_ORDER: readonly SessionState[] = ["needsYou", "waiting", "working"];
+const URGENCY_ORDER: readonly SessionState[] = ["needsYou", "waiting", "working", "onOthers"];
 
 /**
  * The most urgent of `states`, or null when none is set. A project or a
@@ -1409,8 +1449,9 @@ export function isArchivedSession(session: SessionSummary): boolean {
 /** The groups in the order the session lists show them, with their titles. */
 export const SESSION_GROUPS: readonly { key: keyof SessionGroups; title: string }[] = [
   { key: "needsYou", title: "Needs you" },
-  { key: "waiting", title: "Waiting" },
+  { key: "waiting", title: "Your turn" },
   { key: "working", title: "Working" },
+  { key: "onOthers", title: "Waiting on others" },
   { key: "paused", title: "Paused" },
   { key: "onHold", title: "On hold" },
   { key: "complete", title: "Complete" },
@@ -1471,7 +1512,8 @@ export interface ProjectSessionGroup {
 
 /**
  * Sort sessions into one group per project. Projects with a session that
- * needs the user come first, then waiting, then working, then the rest.
+ * needs the user come first, then the user's turn, then working, then
+ * waiting on others, then the rest.
  * Ties sort by name. Each group keeps the order the sessions were given.
  */
 export function groupSessionsByProject(
@@ -1645,6 +1687,50 @@ export function backgroundTasksLabel(session: SessionSummary): string | null {
       : `${session.backgroundTasks} background tasks running`;
   }
   return awaited === 1 ? "Waiting on background task" : `Waiting on ${awaited} background tasks`;
+}
+
+/** Why the reply from orchestrator `name` can no longer come, for a session row. */
+function waitLossText(name: string, loss: WaitLoss): string {
+  switch (loss) {
+    case "paused":
+      return `${name} is paused`;
+    case "wasPaused":
+      return `${name} was paused before it replied`;
+    case "deleted":
+      return `${name} was deleted`;
+    case "cannotReply":
+      return `${name} may not message this session`;
+    case "off":
+      return `Orchestrators were turned off before ${name} replied`;
+    case "missed":
+      return `A message from ${name} could not be delivered`;
+    case "restarted":
+      return `Automatic restarted before ${name} replied`;
+  }
+}
+
+/** An agent's own words on a session row, marked so they cannot pass as Automatic's or the orchestrator's. */
+function agentWords(text: string): string {
+  return `Agent: “${text}”`;
+}
+
+/**
+ * What a session between turns waits for, or null when that is only the
+ * user's next message: the orchestrator it asked, why that reply can no
+ * longer come, or the agent's own reason for needing the user.
+ */
+export function waitLabel(session: SessionSummary): string | null {
+  const wait = session.wait ?? null;
+  if (!session.running || session.activity !== "waiting" || wait === null) return null;
+  if (wait.on === "user") return agentWords(wait.reason);
+  if (session.waitLost) return waitLossText(wait.name, session.waitLost);
+  return wait.reason ? `Waiting on ${wait.name}. ${agentWords(wait.reason)}` : `Waiting on ${wait.name}`;
+}
+
+/** Since when a session has been in its state between turns: when it asked the orchestrator it waits on, else when its turn ended. */
+export function waitingSince(session: SessionSummary): string | null {
+  if (!session.running || session.activity !== "waiting") return null;
+  return sessionState(session) === "onOthers" ? (liveOrchestratorWait(session)?.since ?? null) : session.activitySince;
 }
 
 /** What a model's effort values set. Mirrors `EffortKind` in `agent_sessions/choice.rs`. */
@@ -4032,8 +4118,9 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "backgroundTasksChanged":
     case "workStateChanged":
     case "completeMarked":
-      // The title, the background tasks, the work state and the complete
-      // mark live in the session list, not in the conversation.
+    case "waitChanged":
+      // The title, the background tasks, the work state, the complete
+      // mark and the wait live in the session list, not in the conversation.
       return view;
     case "usageUpdated": {
       const before = view.usage ?? { plan: null, limits: [], context: null };

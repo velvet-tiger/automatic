@@ -153,7 +153,10 @@ then send to its id with `message_orchestrator`.
 they stop working.
 - The message goes at once. Do not wait or poll. A reply may arrive later as a message here. If \
 your next step needs it, end your turn.
-- If the orchestrator is not listed or refuses the message, tell the user.";
+- If the orchestrator is not listed or refuses the message, tell the user.
+- The session list then shows this session as waiting for the orchestrator until it replies. When \
+that is wrong, call `set_waiting` last in your turn: `user` if you need the user first or \
+cancelled the request, `orchestrator` if it replied but its result is still to come.";
 
 /// The most uncommitted files listed by name. The rest are counted.
 pub const MAX_LISTED_FILES: usize = 20;
@@ -681,7 +684,7 @@ mod tests {
     #[test]
     fn only_a_session_that_can_message_orchestrators_is_told_how() {
         let with = session_instructions(&SessionFacts { can_request_sessions: true, orchestrators_on: true, ..SessionFacts::default() });
-        for essential in ["## Orchestrators", "`list_orchestrators`", "`message_orchestrator`", "`run-18`", "Do not wait or poll", "end your turn"] {
+        for essential in ["## Orchestrators", "`list_orchestrators`", "`message_orchestrator`", "`run-18`", "Do not wait or poll", "end your turn", "`set_waiting`"] {
             assert!(with.contains(essential), "{}", essential);
         }
         for (can_request_sessions, orchestrators_on) in [(true, false), (false, true), (false, false)] {
@@ -698,7 +701,7 @@ mod tests {
         // sessions, moving this one, its work type and orchestrators; growing it should be a choice,
         // not a side effect.
         let text = session_instructions(&all_facts(MAX_LISTED_FILES));
-        assert!(text.chars().count() < 6_850, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 7_126, "{} characters", text.chars().count());
     }
 
     #[test]
@@ -726,7 +729,7 @@ mod tests {
         let text = session_instructions(&facts);
         // Well under Windows' 32,767-character command line, should the
         // text ever go back on one.
-        assert!(text.chars().count() < 13_200, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 13_476, "{} characters", text.chars().count());
     }
 
     fn repository(name: &str, branch: Option<&str>) -> RepositoryFacts {
