@@ -69,6 +69,7 @@
   --color-success-text: var(--success-text);
   --color-danger-text: var(--danger-text);
   --color-on-hold: var(--on-hold);
+  --color-on-others: var(--on-others);
   --color-paused: var(--paused);
   --color-danger: var(--danger);
   --color-danger-hover: var(--danger-hover);
@@ -183,6 +184,7 @@
   --success-active: #16a34a;
   --warning: #f59e0b;
   --on-hold: #38bdf8;
+  --on-others: #94a3b8;
   --warning-hover: #fbbf24;
   --danger: #ef4444;
   --danger-hover: #f87171;
@@ -257,6 +259,7 @@
   --success-active: #737373;
   --warning: #a3a3a3;
   --on-hold: #38bdf8;
+  --on-others: #a78bfa;
   --warning-hover: #d4d4d4;
   --danger: #737373;
   --danger-hover: #a3a3a3;
@@ -488,6 +491,7 @@
   --success-active: #059669;
   --warning: #f59e0b;
   --on-hold: #0369a1;
+  --on-others: #64748b;
   --warning-hover: #fbbf24;
   --danger: #ef4444;
   --danger-hover: #f87171;
@@ -607,6 +611,7 @@
   --success-active: #166534;
   --warning: #a16207;
   --on-hold: #0369a1;
+  --on-others: #64748b;
   --warning-hover: #ca8a04;
   --danger: #b91c1c;
   --danger-hover: #dc2626;
@@ -675,6 +680,7 @@
   --success-active: #3a3a3a;
   --warning: #5a5a5a;
   --on-hold: #0369a1;
+  --on-others: #6d28d9;
   --warning-hover: #8a8a8a;
   --danger: #3a3a3a;
   --danger-hover: #5a5a5a;
@@ -733,6 +739,7 @@
   --success-active: #14532d;
   --warning: #92400e;      /* Amber-800 — 7.5:1 on white */
   --on-hold: #075985;
+  --on-others: #475569;
   --warning-hover: #78350f;
   --danger: #9f1239;       /* Rose-900 — 9.1:1 on white */
   --danger-hover: #881337;
@@ -808,6 +815,7 @@
   --success-active: #16a34a;
   --warning: #f59e0b;
   --on-hold: #0369a1;
+  --on-others: #64748b;
   --warning-hover: #fbbf24;
   --danger: #ef4444;
   --danger-hover: #f87171;

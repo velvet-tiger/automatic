@@ -311,7 +311,7 @@ describe("OrchestratorList", () => {
     // orchestrator's items add no Needs you group and no rows.
     const headings = [...container.querySelectorAll("p")]
       .map((p) => p.textContent)
-      .filter((t) => ["Needs you", "Working", "Waiting", "On hold", "Complete", "Earlier"].includes(t ?? ""));
+      .filter((t) => ["Needs you", "Your turn", "Working", "Waiting on others", "On hold", "Complete", "Earlier"].includes(t ?? ""));
     expect(headings).toEqual(["Working"]);
     fireEvent.click(screen.getByText("Question helper"));
     expect(screen.getByTestId("pane").textContent).toBe("orch-1");

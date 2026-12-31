@@ -45,6 +45,7 @@ use crate::agent_sessions::folder_git::ShownFolder;
 use crate::agent_sessions::trust::{differing_settings_files, FolderTrust, TrustStore};
 use super::session_sets::StartSet;
 use crate::orchestrators::control::WorktreeProblem;
+use crate::agent_sessions::waiting::{SessionWait, WaitLoss};
 use crate::agent_sessions::work_types::{ChosenWorkType, WorkType, WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::AgentKind;
 use crate::orchestrators::control::RunAccess;
@@ -98,6 +99,9 @@ pub struct SessionSummary {
     /// or a merge, or was merged. `None` otherwise, and whenever the
     /// orchestrator service is not running.
     work_stage: Option<WorkStatus>,
+    /// Why the orchestrator's reply the record waits for can no longer
+    /// come. `None` when it still can, and when it waits for none.
+    wait_lost: Option<WaitLoss>,
 }
 
 impl SessionSummary {
@@ -115,6 +119,7 @@ impl SessionSummary {
             activity_since: activity.map(|a| a.since),
             record,
             work_stage: None,
+            wait_lost: None,
         }
     }
 }
@@ -2301,10 +2306,28 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>, hub: State
     tauri::async_runtime::spawn_blocking(move || {
         let records = store.list_records()?;
         let stages = work_stages(&records, &live, running.as_deref().map(|r| move |w: &[_]| r.session_stages(w)));
-        Ok(summaries(records, live, &stages))
+        let mut listed = summaries(records, live, &stages);
+        for summary in listed.iter_mut().filter(|s| s.running) {
+            summary.wait_lost = wait_loss(&summary.record, running.as_deref());
+        }
+        Ok(listed)
     })
     .await
     .map_err(|e| format!("could not list the sessions: {}", e))?
+}
+
+/// Why the orchestrator's reply `record` waits for can no longer come, for
+/// the session list. `service` is the orchestrator service while it runs:
+/// without it, nothing holds the message. `None` when the reply can come,
+/// and for a session that waits for none. Blocks.
+pub(super) fn wait_loss(record: &SessionRecord, service: Option<&crate::orchestrators::Running>) -> Option<WaitLoss> {
+    let Some(SessionWait::Orchestrator { orchestrator_id, .. }) = &record.wait else { return None };
+    let Some(service) = service else { return Some(WaitLoss::Restarted) };
+    match super::session_requests::sender_of(record.clone()) {
+        Ok(sender) => service.wait_loss(&sender, orchestrator_id),
+        // Its project left Automatic, so no orchestrator reaches it.
+        Err(_) => Some(WaitLoss::CannotReply),
+    }
 }
 
 /// Each worker's stage for the session list, by session id, from

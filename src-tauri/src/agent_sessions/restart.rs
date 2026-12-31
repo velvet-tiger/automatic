@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn a_restart_keeps_the_origin_of_the_message_it_restarts() {
-        let origin = PromptOrigin::Orchestrator { name: "Dispatcher".into() };
+        let origin = PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() };
         let brief = SessionEvent::UserPrompt { text: "Fix it".into(), attachments: vec![], origin: Some(origin.clone()) };
         assert_eq!(restartable_origin(&saved(vec![brief, restarted(true)])), Some(origin));
         assert_eq!(restartable_origin(&saved(vec![prompt("two"), restarted(true)])), None);

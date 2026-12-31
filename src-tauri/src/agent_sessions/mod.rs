@@ -33,6 +33,8 @@
 //! - [`attachments`] copies the files the user attaches to a message.
 //! - [`next_step`] reads what a session's work needs next, for the Next
 //!   Step bar.
+//! - [`waiting`] is what a session waits for between turns: the user, or an
+//!   orchestrator's reply.
 //! - [`rail`] serves the Context Rail: project docs to attach, and the git
 //!   state of a session's worktree.
 //! - [`changes`] lists the files a session changed and their diffs, for
@@ -98,6 +100,7 @@ pub mod setup;
 pub mod transcript;
 pub mod trust;
 pub mod usage;
+pub mod waiting;
 pub mod work_type_requests;
 pub mod work_types;
 

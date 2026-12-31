@@ -25,10 +25,11 @@ use crate::agent_sessions::session_requests::{
 };
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
+use crate::agent_sessions::waiting::SessionWait;
 use crate::agent_sessions::work_type_requests::{check_unchanged, requested, types_text, WorkTypeParams};
 use crate::agent_sessions::work_types::{WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::{attachments, setup, AgentKind};
-use crate::orchestrators::tools::{SessionMessageParams, SessionSender};
+use crate::orchestrators::tools::{Awaited, SessionMessageParams, SessionSender};
 use crate::orchestrators::{Hub, Running};
 use crate::sync::{UntrackedFiles, WorktreeRemoval};
 
@@ -370,9 +371,27 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
 
     fn message_orchestrator(&self, asker: String, params: SessionMessageParams) -> Pending<'_, String> {
         Box::pin(async move {
+            let session = asker.clone();
             let sender = blocking(move || session_sender(&asker)).await?;
             let running = self.sessions.orchestrators().await?;
-            blocking(move || running.message_from_session(&sender, &params)).await
+            let sent = blocking(move || running.message_from_session(&sender, &params)).await?;
+            if let Some(Awaited { orchestrator_id, name, since }) = sent.awaited {
+                let wait = SessionWait::Orchestrator { orchestrator_id, name, since, reason: None };
+                // The message went either way, and an error would make the
+                // agent send it again.
+                if let Err(e) = self.sessions.record(session.clone(), SessionEvent::WaitChanged { wait }).await {
+                    eprintln!("[automatic] could not save what agent session {} waits for: {}", session, e);
+                }
+            }
+            Ok(sent.text)
+        })
+    }
+
+    fn awaited(&self, asker: String, orchestrator_id: String) -> Pending<'_, Awaited> {
+        Box::pin(async move {
+            let sender = blocking(move || session_sender(&asker)).await?;
+            let running = self.sessions.orchestrators().await?;
+            blocking(move || running.awaited_by_session(&sender, &orchestrator_id)).await
         })
     }
 
@@ -680,7 +699,11 @@ fn refuse_work_type(record: &SessionRecord) -> Result<(), String> {
 /// project. Refuses runs, workers and archived sessions, and a project that
 /// is not registered. Blocks.
 fn session_sender(id: &str) -> Result<SessionSender, String> {
-    let record = TranscriptStore::default_location()?.load_record(id)?;
+    sender_of(TranscriptStore::default_location()?.load_record(id)?)
+}
+
+/// [`session_sender`] for a record already read. Blocks.
+pub(super) fn sender_of(record: SessionRecord) -> Result<SessionSender, String> {
     if !may_request_sessions(&record) {
         return Err("An orchestrator directs this session, so it cannot list or message orchestrators here".into());
     }

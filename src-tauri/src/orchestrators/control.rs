@@ -215,6 +215,20 @@ pub struct WorktreeProblem {
     pub problem: String,
 }
 
+/// The orchestrator a message to a session comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageSender {
+    pub id: String,
+    /// Its name, which the session's chat shows.
+    pub name: String,
+}
+
+impl MessageSender {
+    pub fn of(orchestrator: &super::record::Orchestrator) -> Self {
+        Self { id: orchestrator.id.clone(), name: orchestrator.name.clone() }
+    }
+}
+
 /// What orchestrators may do to sessions. Every method that takes a session
 /// id acts on workers only; the tools check scope before they call.
 pub trait SessionControl: Send + Sync {
@@ -239,9 +253,9 @@ pub trait SessionControl: Send + Sync {
     /// Start a worker, send it `prompt`, and return its session id. Refused
     /// in a folder the user has not trusted.
     fn start_worker(&self, start: WorkerStart) -> Pending<'_, String>;
-    /// Send a running worker a message from orchestrator `from` (its name),
-    /// steering the worker if it is mid-turn.
-    fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()>;
+    /// Send a running worker a message from orchestrator `from`, steering
+    /// the worker if it is mid-turn.
+    fn send(&self, session_id: String, text: String, from: MessageSender) -> Pending<'_, ()>;
     /// Answer an open question in a running worker.
     fn answer(&self, session_id: &str, request_id: &str, answers: Answers, from: &str) -> Result<(), String>;
     /// Where worker `session_id`'s work is in git. Blocks on git.

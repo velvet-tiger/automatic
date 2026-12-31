@@ -42,16 +42,18 @@ use crate::agent_sessions::events::{check_answers, is_format_or_separator, Orche
 use crate::agent_sessions::hold::{continue_prompt, HoldReason};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::transcript::TITLE_CHARS;
+use crate::agent_sessions::waiting::WaitLoss;
 use crate::agent_sessions::AgentKind;
 
 use super::checks::CHECK_LIMIT;
-use super::control::{ScopeProject, SessionControl, WorkerInfo, WorkerStart, WorktreeProblem};
+use super::control::{MessageSender, ScopeProject, SessionControl, WorkerInfo, WorkerStart, WorktreeProblem};
 use super::endpoint::Grant;
 use super::ledger::{AnswerOption, Decision, LedgerStore, NoteAuthor, PendingAction, SessionMessageReceipt, Stage, ToolTimeout, WorkItem};
 use super::policy::{self, MessageOrigin, Recipient, Refusal, StartLoad};
 use super::engine::{Checked, ConflictRef, Engine, Outcome, Refused, StageMove};
 use super::record::{Orchestrator, OrchestratorStore};
 use super::repo::Repo;
+use super::requests::{OpenRequests, Request, REPLY_LIMIT};
 use super::work::WorkStore;
 use super::work_list::{self, WorkStatus};
 use super::untrusted::fence;
@@ -104,6 +106,8 @@ pub struct Toolbox {
     /// Calls that timed out and still run, by orchestrator id and tool.
     /// See [`OrchestratorMcp::limited`].
     timed_out: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// The messages from ordinary sessions that could still get a reply.
+    requests: Arc<OpenRequests>,
 }
 
 /// Hears a stage move the engine made.
@@ -122,6 +126,24 @@ pub struct PeerMessage {
     pub text: String,
     /// RFC 3339.
     pub at: String,
+}
+
+/// An orchestrator whose reply a session waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Awaited {
+    pub orchestrator_id: String,
+    pub name: String,
+    /// When the message it answers went, as RFC 3339.
+    pub since: String,
+}
+
+/// What became of a session's message to an orchestrator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentMessage {
+    /// What the session's agent hears.
+    pub text: String,
+    /// The orchestrator, when the message went now and a reply can come.
+    pub awaited: Option<Awaited>,
 }
 
 /// An ordinary session that lists or messages orchestrators, as the app
@@ -402,8 +424,9 @@ pub async fn deliver(
         let failed = match ready {
             Err(reason) => Some(reason),
             Ok(text) => {
+                let sender = MessageSender { id: message.orchestrator_id.clone(), name: message.from.clone() };
                 control.notice(&message.session_id, acted(&message.from, OrchestratorAction::Sent, None));
-                match control.send(message.session_id.clone(), text, message.from.clone()).await {
+                match control.send(message.session_id.clone(), text, sender).await {
                     Ok(()) => None,
                     Err(e) => {
                         control.notice(&message.session_id, SessionEvent::Error { message: format!("The orchestrator's message did not arrive: {}", e) });
@@ -590,7 +613,13 @@ impl Toolbox {
             slot_wait_sink,
             pause_locks: PauseLocks::default(),
             timed_out: Default::default(),
+            requests: Arc::default(),
         }
+    }
+
+    /// The messages from ordinary sessions that could still get a reply.
+    pub fn requests(&self) -> Arc<OpenRequests> {
+        Arc::clone(&self.requests)
     }
 
     /// Orchestrator `id`'s pause lock. See [`PauseLocks`].
@@ -639,7 +668,7 @@ impl Toolbox {
         };
         let failed = match why_not {
             Some(reason) => Some(reason),
-            None => self.control.send(worker.id.clone(), text.clone(), name.clone()).await.err(),
+            None => self.control.send(worker.id.clone(), text.clone(), MessageSender::of(orchestrator)).await.err(),
         };
         if let Some(reason) = failed {
             eprintln!("[automatic] did not tell session {} to carry on after its hold: {}", worker.id, reason);
@@ -1783,11 +1812,22 @@ impl Toolbox {
         Ok(session_id)
     }
 
-    /// `orch_send`: message a worker this orchestrator started, or any
-    /// session in its scope with `act_on_user_sessions` on. A repeated
-    /// client id sends nothing: the id is reserved before the message goes,
-    /// and freed again only if it fails.
+    /// `orch_send`: message a session, and note whether it arrived, because
+    /// the session may wait for it. See [`Self::send_checked`].
     pub async fn send(self: &Arc<Self>, grant: &Grant, params: SendParams) -> Result<String, String> {
+        let session_id = params.session_id.clone();
+        let sent = self.send_checked(grant, params).await;
+        if self.requests.answered(&grant.orchestrator_id, &session_id, sent.is_ok(), (self.clock)()) {
+            (self.on_change)(&grant.orchestrator_id);
+        }
+        sent
+    }
+
+    /// Message a worker this orchestrator started, or any session in its
+    /// scope with `act_on_user_sessions` on. A repeated client id sends
+    /// nothing: the id is reserved before the message goes, and freed again
+    /// only if it fails.
+    async fn send_checked(self: &Arc<Self>, grant: &Grant, params: SendParams) -> Result<String, String> {
         let lock = self.pause_lock(&grant.orchestrator_id);
         let _acting = lock.read().await;
         let scope = self.acting_scope_a(grant, &params.reason).await?;
@@ -1858,7 +1898,7 @@ impl Toolbox {
             return Ok(format!("Message {} was already sent. Nothing was sent again.", client_id));
         }
         self.control.notice(&worker.id, acted(&scope.orchestrator.name, OrchestratorAction::Sent, None));
-        if let Err(e) = self.control.send(worker.id.clone(), text, scope.orchestrator.name.clone()).await {
+        if let Err(e) = self.control.send(worker.id.clone(), text, MessageSender::of(&scope.orchestrator)).await {
             self.control.notice(&worker.id, SessionEvent::Error { message: format!("The orchestrator's message did not arrive: {}", e) });
             let freed = client_id.to_string();
             self.decide_a(id, "orch_send", Some(&worker.id), &params.reason, &format!("failed: {}", e), move |l| l.forget_client_id(&freed))
@@ -2079,7 +2119,7 @@ impl Toolbox {
     /// orchestrator is paused and past the hourly limits. The client id is
     /// reserved in the recipient's ledger before the message goes, and
     /// freed again only if it fails, so a repeat sends nothing. Blocks.
-    pub fn message_from_session(&self, sender: &SessionSender, params: &SessionMessageParams) -> Result<String, String> {
+    pub fn message_from_session(&self, sender: &SessionSender, params: &SessionMessageParams) -> Result<SentMessage, String> {
         let text = session_message_text(&params.text)?.to_string();
         let client_id = session_client_id(&params.client_id)?;
         let to = super::record::canonical_id(&params.orchestrator_id)
@@ -2128,17 +2168,75 @@ impl Toolbox {
         })?;
         match reserved {
             Reserved::Done => {}
-            Reserved::Seen => return Ok(format!("Message {} was already sent. Nothing was sent again.", client_id)),
+            Reserved::Seen => {
+                let text = format!("Message {} was already sent. Nothing was sent again.", client_id);
+                return Ok(SentMessage { text, awaited: None });
+            }
             Reserved::Refused(refusal) => return Err(format!("{} Nothing was sent. Do not keep trying. Tell the user if it matters.", refusal.message)),
         }
-        let message = SessionMessage { session_id: sender.session_id.clone(), title, to: to.clone(), text, at };
+        let message = SessionMessage { session_id: sender.session_id.clone(), title, to: to.clone(), text, at: at.clone() };
         let arrived = (self.message_sink)(RoutedMessage::Session(message));
         if let Err(e) = &arrived {
             self.undo_received(&to, &received, e, |l| l.forget_session_message(&sender.session_id, client_id));
         }
         (self.on_change)(&to);
         arrived.map_err(|e| format!("Could not send the message: {}", e))?;
-        Ok(queued_text(&recipient, sender))
+        // Still under the pause lock, so a pause that comes next drops it.
+        self.requests.open(&to, &sender.session_id, now);
+        let can_reply = check_reply(&recipient, sender);
+        Ok(SentMessage {
+            text: queued_text(&recipient, &can_reply),
+            awaited: can_reply.is_ok().then(|| Awaited { orchestrator_id: to, name: recipient.name, since: at }),
+        })
+    }
+
+    /// The orchestrator session `sender` says it waits for, with
+    /// `set_waiting`. Refused when nothing would end the wait: the session
+    /// may not reach the orchestrator, or sent it nothing it could still
+    /// answer. Blocks.
+    pub fn awaited_by_session(&self, sender: &SessionSender, orchestrator_id: &str) -> Result<Awaited, String> {
+        let id = super::record::canonical_id(orchestrator_id)
+            .map_err(|_| "`orchestrator_id` must be an id from list_orchestrators, not a name".to_string())?;
+        let orchestrator = self.session_recipient(sender, &id)?;
+        let name = &orchestrator.name;
+        if orchestrator.paused {
+            return Err(format!("The user paused the orchestrator {:?}, so no reply can come. Only the user can resume it.", name));
+        }
+        if check_reply(&orchestrator, sender).is_err() {
+            return Err(format!("The orchestrator {:?} may not message this session, so no reply can come.", name));
+        }
+        match self.requests.of(&id, &sender.session_id) {
+            Some(Request::Open { since, .. }) => Ok(Awaited { orchestrator_id: id, name: orchestrator.name, since }),
+            Some(Request::Overdue { .. }) => {
+                Err(format!("The orchestrator {:?} has not written for {} minutes, so the session shows as the user's turn.", name, REPLY_LIMIT.num_minutes()))
+            }
+            Some(Request::Missed { .. }) => {
+                Err(format!("A message from the orchestrator {:?} could not be delivered here. Ask it again with message_orchestrator.", name))
+            }
+            Some(Request::Paused | Request::TurnedOff) | None => {
+                Err(format!("The orchestrator {:?} has no message from this session to answer. Send one with message_orchestrator first.", name))
+            }
+        }
+    }
+
+    /// Why the reply session `sender` waits for from orchestrator `id` can
+    /// no longer come, or `None` when it still can. Blocks.
+    pub fn wait_loss(&self, sender: &SessionSender, id: &str) -> Option<WaitLoss> {
+        let Ok(orchestrator) = self.records.load(id) else { return Some(WaitLoss::Deleted) };
+        if orchestrator.paused {
+            return Some(WaitLoss::Paused);
+        }
+        match self.requests.of(id, &sender.session_id) {
+            None => Some(WaitLoss::Restarted),
+            Some(Request::Paused) => Some(WaitLoss::WasPaused),
+            Some(Request::TurnedOff) => Some(WaitLoss::Off),
+            Some(Request::Overdue { .. }) => Some(WaitLoss::Overdue),
+            Some(Request::Missed { .. }) => Some(WaitLoss::Missed),
+            Some(Request::Open { .. }) => {
+                let reachable = self.covers_session(&orchestrator, sender) && check_reply(&orchestrator, sender).is_ok();
+                (!reachable).then_some(WaitLoss::CannotReply)
+            }
+        }
     }
 
     /// `orch_note`: set a note, or remove it when `text` is absent. The
@@ -2397,10 +2495,16 @@ fn session_client_id(value: &str) -> Result<&str, String> {
     Ok(value)
 }
 
+/// Whether `orchestrator` may message ordinary session `sender`, by its own
+/// policy and the session's mode.
+fn check_reply(orchestrator: &Orchestrator, sender: &SessionSender) -> Result<(), Refusal> {
+    policy::check_send(&orchestrator.policy, policy::Target { started_by_me: false, mode: sender.mode })
+}
+
 /// What session `sender` hears once its message to `recipient` is queued:
 /// how a reply reaches it, or why none can. The session must not wait.
-fn queued_text(recipient: &Orchestrator, sender: &SessionSender) -> String {
-    let reply = match policy::check_send(&recipient.policy, policy::Target { started_by_me: false, mode: sender.mode }) {
+fn queued_text(recipient: &Orchestrator, can_reply: &Result<(), Refusal>) -> String {
+    let reply = match can_reply {
         Ok(()) => "If it replies, the reply arrives here later as a message that starts a new turn.",
         Err(refusal) if refusal.rule == policy::TARGET_MODE_RULE => {
             "No reply can arrive here, because this session runs in Allow all and orchestrators may not message such a session."
@@ -2839,7 +2943,7 @@ pub fn recent_blocks(events: &[SessionEvent], limit: usize) -> Vec<String> {
         let block = match event {
             SessionEvent::UserPrompt { text, origin, .. } => {
                 let who = match origin {
-                    Some(crate::agent_sessions::events::PromptOrigin::Orchestrator { name }) => format!("Orchestrator {}", name),
+                    Some(crate::agent_sessions::events::PromptOrigin::Orchestrator { name, .. }) => format!("Orchestrator {}", name),
                     Some(crate::agent_sessions::events::PromptOrigin::Engine { .. }
                         | crate::agent_sessions::events::PromptOrigin::Automatic
                         | crate::agent_sessions::events::PromptOrigin::MergeQueue
@@ -3533,7 +3637,7 @@ pub(crate) mod tests {
         /// What the engine recorded beside each run message.
         pub run_details: Mutex<Vec<crate::agent_sessions::events::EngineMessage>>,
         /// The orchestrator named as the sender of each worker message.
-        pub senders: Mutex<Vec<String>>,
+        pub senders: Mutex<Vec<MessageSender>>,
         pub stopped_runs: Mutex<Vec<String>>,
         pub fail_runs: Mutex<bool>,
         pub fail_run_messages: Mutex<bool>,
@@ -3686,7 +3790,7 @@ pub(crate) mod tests {
                 Ok(id)
             })
         }
-        fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()> {
+        fn send(&self, session_id: String, text: String, from: MessageSender) -> Pending<'_, ()> {
             Box::pin(async move {
                 // A message the agent takes clears what a hold cut off.
                 if let Some(w) = self.workers.lock().unwrap().iter_mut().find(|w| w.id == session_id) {
@@ -4254,7 +4358,7 @@ pub(crate) mod tests {
         let again = f.toolbox.send(&f.grant, params()).await.unwrap();
         assert!(again.contains("already sent"), "{}", again);
         assert_eq!(f.control.sent.lock().unwrap().len(), 1);
-        assert_eq!(*f.control.senders.lock().unwrap(), vec!["Triage".to_string()], "the worker hears who sent it");
+        assert_eq!(*f.control.senders.lock().unwrap(), vec![triage()], "the worker hears who sent it, by the id that ends its wait");
         let notices = f.control.notices.lock().unwrap();
         assert!(matches!(&notices[0].1, SessionEvent::OrchestratorActed { action: OrchestratorAction::Sent, orchestrator, .. } if orchestrator == "Triage"));
     }
@@ -4386,7 +4490,7 @@ pub(crate) mod tests {
             let listed: serde_json::Value = serde_json::from_str(&f.toolbox.orchestrators_for_session(&sender("s1", "p")).unwrap()).unwrap();
             assert_eq!(listed, json!([{ "id": ORCH, "name": "Triage", "preset": "testManager", "paused": false }]), "{:?}", scope);
             let sent = f.toolbox.message_from_session(&sender("s1", "p"), &session_params(ORCH, "c1")).unwrap();
-            assert!(sent.starts_with("Queued for the orchestrator \"Triage\"."), "{}", sent);
+            assert!(sent.text.starts_with("Queued for the orchestrator \"Triage\"."), "{}", sent.text);
             let messages = f.session_messages.lock().unwrap().clone();
             assert_eq!(messages.len(), 1, "{:?}", scope);
             assert_eq!((messages[0].session_id.as_str(), messages[0].title.as_deref()), ("s1", Some("Checkout")));
@@ -4445,7 +4549,7 @@ pub(crate) mod tests {
     #[test]
     fn a_repeated_session_message_sends_nothing_and_ids_are_kept_per_session() {
         let f = scoped_fixture(project_scope("p"));
-        let send = |session: &str| f.toolbox.message_from_session(&sender(session, "p"), &session_params(ORCH, "c1")).unwrap();
+        let send = |session: &str| f.toolbox.message_from_session(&sender(session, "p"), &session_params(ORCH, "c1")).unwrap().text;
         assert!(send("s1").contains("Queued"));
         assert!(send("s1").contains("already sent"));
         assert!(send("s2").contains("Queued"), "another session's id is its own");
@@ -4509,7 +4613,7 @@ pub(crate) mod tests {
         assert!(ledger.session_messages.is_empty());
         assert!(ledger.decisions[0].outcome.starts_with("failed:"), "{:?}", ledger.decisions);
         *f.router_stopped.lock().unwrap() = false;
-        assert!(send().unwrap().contains("Queued"));
+        assert!(send().unwrap().text.contains("Queued"));
     }
 
     #[test]
@@ -4528,7 +4632,7 @@ pub(crate) mod tests {
         }
         assert_eq!(f.ledgers.read(ORCH).unwrap(), Default::default());
         assert!(send(SessionMessageParams { text: "x".repeat(4_000), ..ok() }).is_ok());
-        assert!(send(session_params(&ORCH.to_uppercase(), "c1")).unwrap().contains("already sent"), "another spelling is the same recipient");
+        assert!(send(session_params(&ORCH.to_uppercase(), "c1")).unwrap().text.contains("already sent"), "another spelling is the same recipient");
     }
 
     #[test]
@@ -4555,7 +4659,7 @@ pub(crate) mod tests {
                 .unwrap()
         };
         let send = |client: &str, mode: PermissionMode| {
-            f.toolbox.message_from_session(&SessionSender { mode, ..sender("s1", "p") }, &session_params(ORCH, client)).unwrap()
+            f.toolbox.message_from_session(&SessionSender { mode, ..sender("s1", "p") }, &session_params(ORCH, client)).unwrap().text
         };
         set(true, true);
         let text = send("a", PermissionMode::Ask);
@@ -4565,6 +4669,98 @@ pub(crate) mod tests {
             set(act, allow);
             assert!(send(&format!("c{}", n), PermissionMode::Ask).contains("No reply can arrive here, because the user"));
         }
+    }
+
+    /// The fixture's orchestrator, as the sender of a message.
+    pub(crate) fn triage() -> MessageSender {
+        MessageSender { id: ORCH.into(), name: "Triage".into() }
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_cannot_arrive_ends_the_wait_until_one_does() {
+        let f = scoped_fixture(project_scope("p"));
+        let_it_reply(&f, true);
+        f.control.workers.lock().unwrap().push(WorkerInfo { running: false, ..worker("users", "p") });
+        let from = sender("users", "p");
+        f.toolbox.message_from_session(&from, &session_params(ORCH, "c1")).unwrap();
+        assert!(f.toolbox.send(&f.grant, send_params("users", "r1")).await.unwrap_err().contains("not running"));
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::Missed));
+        assert!(f.toolbox.awaited_by_session(&from, ORCH).unwrap_err().contains("could not be delivered"));
+        f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == "users").unwrap().running = true;
+        assert_eq!(f.toolbox.send(&f.grant, send_params("users", "r2")).await.unwrap(), "Sent.");
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), None, "it tried again, and more can come");
+    }
+
+    /// Let [`ORCH`] message sessions it did not start.
+    fn let_it_reply(f: &Fixture, allow: bool) {
+        f.records
+            .update(ORCH, |o| {
+                o.policy.act_on_user_sessions.allow = allow;
+                o.policy.send_message.allow = allow;
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_message_starts_a_wait_only_when_it_goes_and_a_reply_can_come() {
+        let f = scoped_fixture(project_scope("p"));
+        let from = sender("s1", "p");
+        let send = |client: &str| f.toolbox.message_from_session(&from, &session_params(ORCH, client)).unwrap().awaited;
+        let_it_reply(&f, false);
+        assert_eq!(send("c1"), None);
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::CannotReply));
+        let_it_reply(&f, true);
+        let awaited = send("c2").unwrap();
+        assert_eq!((awaited.orchestrator_id.as_str(), awaited.name.as_str()), (ORCH, "Triage"));
+        assert_eq!(send("c2"), None, "a repeat sends nothing, so it starts nothing");
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), None);
+        // What the agent says it waits for is the same message.
+        assert_eq!(f.toolbox.awaited_by_session(&from, ORCH), Ok(awaited));
+    }
+
+    #[test]
+    fn a_wait_is_lost_with_the_message_or_the_orchestrator() {
+        let f = scoped_fixture(project_scope("p"));
+        let_it_reply(&f, true);
+        let from = sender("s1", "p");
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::Restarted), "it has no message since the start");
+        f.toolbox.message_from_session(&from, &session_params(ORCH, "c1")).unwrap();
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), None);
+        assert_eq!(f.toolbox.wait_loss(&SessionSender { mode: PermissionMode::AllowAll, ..from.clone() }, ORCH), Some(WaitLoss::CannotReply));
+        assert_eq!(f.toolbox.wait_loss(&sender("s1", "elsewhere"), ORCH), Some(WaitLoss::CannotReply), "it moved out of scope");
+        f.records.update(ORCH, |o| o.paused = true).unwrap();
+        f.toolbox.requests().drop_for(ORCH);
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::Paused));
+        f.records.update(ORCH, |o| o.paused = false).unwrap();
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::WasPaused), "a resume does not bring the message back");
+        f.toolbox.message_from_session(&from, &session_params(ORCH, "c2")).unwrap();
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), None, "a new message does");
+        f.records.delete(ORCH).unwrap();
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::Deleted));
+    }
+
+    #[test]
+    fn a_session_cannot_say_it_waits_for_a_reply_that_cannot_come() {
+        let f = scoped_fixture(project_scope("p"));
+        let_it_reply(&f, true);
+        let from = sender("s1", "p");
+        let refusal = |from: &SessionSender, id: &str| f.toolbox.awaited_by_session(from, id).unwrap_err();
+        assert!(refusal(&from, "Triage").contains("not a name"));
+        assert!(refusal(&from, ORCH).contains("Send one with message_orchestrator first"));
+        f.toolbox.message_from_session(&from, &session_params(ORCH, "c1")).unwrap();
+        assert!(refusal(&sender("s2", "p"), ORCH).contains("Send one"), "another session's message is not its own");
+        let outside = refusal(&sender("s1", "elsewhere"), ORCH);
+        assert_eq!(outside, refusal(&from, "6a1b2c3d-0000-4000-8000-000000000000"), "out of scope reads as unknown");
+        assert!(refusal(&SessionSender { mode: PermissionMode::AllowAll, ..from.clone() }, ORCH).contains("may not message this session"));
+        f.records.update(ORCH, |o| o.paused = true).unwrap();
+        assert!(refusal(&from, ORCH).contains("paused"));
+        f.records.update(ORCH, |o| o.paused = false).unwrap();
+        f.toolbox.requests().drop_for(ORCH);
+        assert!(refusal(&from, ORCH).contains("Send one"));
+        f.toolbox.message_from_session(&from, &session_params(ORCH, "c2")).unwrap();
+        f.toolbox.requests().expire((f.toolbox.clock)() + REPLY_LIMIT);
+        assert!(refusal(&from, ORCH).contains("30 minutes"));
+        assert_eq!(f.toolbox.wait_loss(&from, ORCH), Some(WaitLoss::Overdue));
     }
 
     #[test]
@@ -5715,7 +5911,7 @@ pub(crate) mod tests {
         assert_eq!(sent.len(), 1, "an idle worker with a finished turn gets no prompt: {:?}", sent);
         assert_eq!(sent[0].0, "w1");
         assert!(sent[0].1.contains("You were held and resumed") && sent[0].1.contains("the turn you were working on"), "{}", sent[0].1);
-        assert_eq!(*f.control.senders.lock().unwrap(), vec!["Triage".to_string()], "the prompt is the orchestrator's, not the user's");
+        assert_eq!(*f.control.senders.lock().unwrap(), vec![triage()], "the prompt is the orchestrator's, not the user's");
         let notices = f.control.notices.lock().unwrap();
         let resumed = notices.iter().position(|(id, e)| {
             id == "w1" && matches!(e, SessionEvent::OrchestratorActed { action: OrchestratorAction::Resumed, .. })

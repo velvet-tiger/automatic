@@ -26,6 +26,7 @@ use super::control::{RunAccess, RunStart, ScopeProject, SessionControl};
 use super::endpoint::{Grant, Grants};
 use super::ledger::{Decision, LedgerStore, Stage};
 use super::policy;
+use super::requests::OpenRequests;
 use super::record::{Orchestrator, OrchestratorStore, Preset};
 use super::engine::{Engine, StageMove};
 use super::tools::{is_open_worker_of, Clock};
@@ -784,6 +785,9 @@ pub struct Router {
     /// Where looks send what they found: the time of the look and each
     /// stalled worker with its orchestrator's id.
     stalls_found: (mpsc::UnboundedSender<StallFind>, mpsc::UnboundedReceiver<StallFind>),
+    /// The messages from ordinary sessions that could still get a reply.
+    /// Shared with the tools, which open them.
+    requests: Arc<OpenRequests>,
 }
 
 /// What one look for stalled workers found: when it looked, and each
@@ -857,6 +861,7 @@ impl Router {
             stalls_checked: None,
             stall_look: None,
             stalls_found: mpsc::unbounded_channel(),
+            requests: Arc::default(),
         }
     }
 
@@ -864,6 +869,12 @@ impl Router {
     /// [`RouterConfig::stall_check`].
     pub fn with_engine(mut self, engine: Arc<Engine>) -> Self {
         self.engine = Some(engine);
+        self
+    }
+
+    /// Share the messages that could still get a reply with the tools.
+    pub fn with_requests(mut self, requests: Arc<OpenRequests>) -> Self {
+        self.requests = requests;
         self
     }
 
@@ -1132,11 +1143,18 @@ impl Router {
         }
         if !self.enabled.load(Ordering::SeqCst) {
             // The beta was turned off: end every run and drop every event.
+            for id in self.requests.drop_all() {
+                // The sessions that wait for it are the user's turn now.
+                (self.on_change)(&id);
+            }
             let ids: Vec<String> = self.states.keys().cloned().collect();
             for id in ids {
                 self.stop(&id);
             }
             return;
+        }
+        for id in self.requests.expire((self.clock)()) {
+            (self.on_change)(&id);
         }
         if let Some(snapshot) = read.snapshot {
             self.snapshot = Some(snapshot);
@@ -2663,16 +2681,29 @@ mod tests {
         let on = Arc::new(AtomicBool::new(true));
         let setting = Arc::new(AtomicBool::new(true));
         let read = Arc::clone(&setting);
-        let mut router = router.with_switch(Arc::clone(&on), Arc::new(move || Some(read.load(Ordering::SeqCst))));
+        let requests = Arc::new(OpenRequests::default());
+        let wall = chrono::DateTime::parse_from_rfc3339("2026-12-12T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        requests.open(ORCH, "s1", wall);
+        requests.open("late", "s3", wall - super::super::requests::REPLY_LIMIT);
+        let mut router = router
+            .with_switch(Arc::clone(&on), Arc::new(move || Some(read.load(Ordering::SeqCst))))
+            .with_requests(Arc::clone(&requests));
+        let announced = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::clone(&announced);
         let t0 = Instant::now();
         router.take(question_input("r1"), t0);
         router.tick(t0 + Duration::from_secs(31)).await;
         let run = f.control.runs.lock().unwrap()[0].clone();
+        assert!(matches!(requests.of("late", "s3"), Some(super::super::requests::Request::Overdue { .. })), "the tick checks the time limit");
+        router.on_change = Arc::new(move |id: &str| heard.lock().unwrap().push(id.to_string()));
+        requests.open("no-run", "s2", wall);
         setting.store(false, Ordering::SeqCst);
         router.take(question_input("r2"), t0 + Duration::from_secs(32));
         router.tick(t0 + Duration::from_secs(70)).await;
+        assert!(announced.lock().unwrap().contains(&"no-run".to_string()), "the lists are read again, also without a live run");
         assert!(!on.load(Ordering::SeqCst), "the hub hears the beta is off");
         assert!(router.live_run(ORCH).is_none());
+        assert_eq!(requests.of(ORCH, "s1"), Some(super::super::requests::Request::TurnedOff));
         assert!(grants.lookup(&run.access.token).is_none());
         router.tick(t0 + Duration::from_secs(200)).await;
         assert_eq!(f.control.runs.lock().unwrap().len(), 1, "no new run while it is off");

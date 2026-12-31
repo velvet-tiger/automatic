@@ -23,7 +23,7 @@ use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::folder_git::ShownFolder;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
-use crate::orchestrators::control::{Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart, WorktreeProblem};
+use crate::orchestrators::control::{MessageSender, Pending, RunStart, ScopeProject, SessionControl, WorkPlace, WorkerInfo, WorkerStart, WorktreeProblem};
 use crate::orchestrators::repo::Repo;
 use crate::orchestrators::work::Readiness;
 use crate::orchestrators::work_list::WorkRow;
@@ -467,7 +467,7 @@ impl SessionControl for AppControl {
                     request_id: None,
                 },
             );
-            if let Err(e) = self.prompt(&id, start.prompt, Some(worker_origin(start.orchestrator_name))).await {
+            if let Err(e) = self.prompt(&id, start.prompt, Some(worker_origin(MessageSender { id: start.orchestrator_id, name: start.orchestrator_name }))).await {
                 self.abandon(&id).await;
                 return Err(format!("The session started but did not take its brief, so it was archived: {}", e));
             }
@@ -475,7 +475,7 @@ impl SessionControl for AppControl {
         })
     }
 
-    fn send(&self, session_id: String, text: String, from: String) -> Pending<'_, ()> {
+    fn send(&self, session_id: String, text: String, from: MessageSender) -> Pending<'_, ()> {
         Box::pin(async move { self.prompt(&session_id, text, Some(worker_origin(from))).await })
     }
 
@@ -485,7 +485,7 @@ impl SessionControl for AppControl {
             request_id: request_id.to_string(),
             answers: Some(answers),
             reply: Some(reply),
-            origin: Some(PromptOrigin::Orchestrator { name: from.to_string() }),
+            origin: Some(PromptOrigin::Orchestrator { id: None, name: from.to_string() }),
         };
         self.sessions().send(session_id, command)?;
         // Callers are off the async runtime. The session answers at once, or
@@ -629,8 +629,8 @@ impl SessionControl for AppControl {
 /// The origin of a message an orchestrator sends a worker session: its brief
 /// or a message. The worker's chat shows it as the orchestrator's, not the
 /// user's.
-fn worker_origin(orchestrator_name: String) -> PromptOrigin {
-    PromptOrigin::Orchestrator { name: orchestrator_name }
+fn worker_origin(from: MessageSender) -> PromptOrigin {
+    PromptOrigin::Orchestrator { id: Some(from.id), name: from.name }
 }
 
 /// The origin of a message the engine sends an orchestrator run, with what
@@ -1217,10 +1217,13 @@ pub async fn orchestrator_update(app: AppHandle, id: String, draft: Orchestrator
     let running = running(&app).await?;
     let scope = checked_scope(draft.scope.clone())?;
     check_scope(&running, &scope)?;
-    running.records.try_update(&id, |o| {
+    let updated = running.records.try_update(&id, |o| {
         *o = o.edited(draft)?;
         Ok(())
-    })
+    })?;
+    // Whether it can still answer the sessions that wait for it can change.
+    sessions_cmd::announce_sessions_changed(&app);
+    Ok(updated)
 }
 
 /// Delete an orchestrator, and the transcripts of its runs. Its live run
@@ -1475,7 +1478,8 @@ mod tests {
         use crate::agent_sessions::events::EngineMessageKind;
         let details = EngineMessage { kind: EngineMessageKind::Events, events: vec![] };
         assert_eq!(run_origin(details.clone()), PromptOrigin::Engine { message: Some(details) });
-        assert_eq!(worker_origin("Dispatcher".into()), PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+        let sender = MessageSender { id: "o1".into(), name: "Dispatcher".into() };
+        assert_eq!(worker_origin(sender), PromptOrigin::Orchestrator { id: Some("o1".into()), name: "Dispatcher".into() });
     }
 
     #[test]

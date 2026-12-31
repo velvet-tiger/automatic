@@ -909,7 +909,7 @@ mod tests {
         let spec = LaunchSpec { paused: true, ..cat_spec(dir.path()) };
         registry.start(AgentKind::Claude, &spec, S1, Arc::new(|_: &str, _: SessionEvent| {}), quiet()).unwrap();
         let (reply, answer) = tokio::sync::oneshot::channel();
-        let origin = Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+        let origin = Some(PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() });
         registry.send(S1, SessionCommand::Prompt { text: "go on".into(), attachments: Vec::new(), reply: Some(reply), origin }).unwrap();
         assert!(answer.await.unwrap().unwrap_err().contains("paused"));
         registry.send(S1, SessionCommand::Stop).unwrap();

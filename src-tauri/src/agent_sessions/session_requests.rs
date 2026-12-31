@@ -43,7 +43,9 @@
 //! reaches only the orchestrators whose scope holds its project, and a
 //! message goes at once, with no card: it gives the orchestrator no
 //! permission, and hourly limits bound it. The rules are in
-//! [`crate::orchestrators::tools`]. The asking session comes from its token,
+//! [`crate::orchestrators::tools`]. `set_waiting` corrects what the session
+//! list says the asking session waits for (see [`super::waiting`]). The
+//! asking session comes from its token,
 //! never from the tool's arguments, and its record is read on every call,
 //! because the user can move it to another project.
 //!
@@ -60,7 +62,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use rmcp::handler::server::tool::{Extension, ToolRouter};
@@ -79,11 +81,12 @@ use super::mode::PermissionMode;
 use super::move_requests::{self, MoveSessionParams};
 use super::server_tools::{self, ServerAnswer, ServerCall, ServerLogParams, ServerParams, StartServerParams};
 use super::transcript::{is_session_id, TITLE_CHARS};
+use super::waiting::{SessionWait, REASON_CHARS};
 use super::work_type_requests::{self, WorkTypeParams};
 use super::AgentKind;
 use crate::core::{SessionChoice, SessionDefaults};
 use crate::orchestrators::endpoint::{Endpoint, Grants};
-use crate::orchestrators::tools::{one_line, shown_text, SessionMessageParams};
+use crate::orchestrators::tools::{one_line, shown_text, Awaited, SessionMessageParams};
 
 /// The MCP server's name in the agent's config.
 pub const SERVER_NAME: &str = "automatic-sessions";
@@ -594,6 +597,27 @@ fn settled_repository(place: &Place, asked: Option<&str>, worktree: bool) -> Res
     }
 }
 
+/// Who a session waits for, as its agent says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum WaitingOn {
+    User,
+    Orchestrator,
+}
+
+/// What an agent passes to `set_waiting`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SetWaitingParams {
+    /// user, or orchestrator when its reply will start your next turn.
+    pub on: WaitingOn,
+    /// The orchestrator's id, from list_orchestrators. Only with on: orchestrator.
+    #[serde(default)]
+    pub orchestrator_id: Option<String>,
+    /// What you wait for, on one line of at most 80 characters, such as
+    /// "Waiting for your two merges to land".
+    pub reason: String,
+}
+
 // ── The rules ────────────────────────────────────────────────────────────
 
 /// What [`RequestBook`] needs from the app.
@@ -636,6 +660,9 @@ pub trait RequestHost: Send + Sync {
     /// Do `call` on the dev servers of session `asker`'s project, or say
     /// what the user has to approve first.
     fn dev_servers(&self, asker: String, call: ServerCall) -> Pending<'_, ServerAnswer>;
+    /// The orchestrator with id `orchestrator_id`, when session `asker` has
+    /// a message with it that could still get a reply. Changes nothing.
+    fn awaited(&self, asker: String, orchestrator_id: String) -> Pending<'_, Awaited>;
 }
 
 /// How long an approval waits for the new session, and how often it looks.
@@ -686,8 +713,16 @@ pub struct RequestBook {
     claims: Mutex<HashMap<String, Claimant>>,
     /// The requests whose unconfirmed start is being watched, by id.
     watching: Mutex<HashSet<String>>,
+    /// When each session last changed what it waits for, within
+    /// [`WAIT_WINDOW`].
+    wait_changes: Mutex<HashMap<String, Vec<Instant>>>,
     timing: Timing,
 }
+
+/// The most times a session may change what it waits for in [`WAIT_WINDOW`].
+/// Each change is saved in its transcript and refreshes the session list.
+const MAX_WAIT_CHANGES: usize = 30;
+const WAIT_WINDOW: Duration = Duration::from_secs(60 * 60);
 
 /// Marks a request as being worked on until dropped.
 pub(crate) struct Claim<'a> {
@@ -708,7 +743,7 @@ impl RequestBook {
 
     /// [`RequestBook::new`], with its own waits.
     pub fn with_timing(host: Arc<dyn RequestHost>, timing: Timing) -> Self {
-        Self { host, asking: tokio::sync::Mutex::new(()), claims: Mutex::default(), watching: Mutex::default(), timing }
+        Self { host, asking: tokio::sync::Mutex::new(()), claims: Mutex::default(), watching: Mutex::default(), wait_changes: Mutex::default(), timing }
     }
 
     /// The orchestrators session `asker` may message, as text for its agent.
@@ -768,6 +803,49 @@ impl RequestBook {
             started,
         };
         self.host.record(asker.to_string(), closed).await
+    }
+
+    /// Record what session `asker` waits for once its turn ends, in place
+    /// of what Automatic worked out. Returns what its agent hears.
+    pub async fn set_waiting(&self, asker: &str, params: SetWaitingParams) -> Result<String, String> {
+        let reason = one_line("reason", &params.reason)?;
+        check_visible("reason", reason)?;
+        if reason.chars().count() > REASON_CHARS {
+            return Err(format!("`reason` can be at most {} characters", REASON_CHARS));
+        }
+        let reason = reason.to_string();
+        let (wait, text) = match (params.on, params.orchestrator_id) {
+            (WaitingOn::User, None) => (
+                SessionWait::User { reason },
+                "The session list shows that this session waits for the user, until your next turn starts. End your turn now.".to_string(),
+            ),
+            (WaitingOn::User, Some(_)) => return Err("Pass `orchestrator_id` only when `on` is orchestrator".into()),
+            (WaitingOn::Orchestrator, None) => return Err("`on` is orchestrator, so pass its `orchestrator_id` from list_orchestrators".into()),
+            (WaitingOn::Orchestrator, Some(id)) => {
+                let Awaited { orchestrator_id, name, since } = self.host.awaited(asker.to_string(), id).await?;
+                let text = format!("The session list shows that this session waits for {:?}, until it replies. End your turn now.", name);
+                (SessionWait::Orchestrator { orchestrator_id, name, since, reason: Some(reason) }, text)
+            }
+        };
+        self.count_wait_change(asker, Instant::now())?;
+        self.host.record(asker.to_string(), SessionEvent::WaitChanged { wait }).await?;
+        Ok(text)
+    }
+
+    /// Count one change of what session `asker` waits for at `now`, or
+    /// refuse it past the limit. Forgets changes older than the window.
+    fn count_wait_change(&self, asker: &str, now: Instant) -> Result<(), String> {
+        let mut changes = self.wait_changes.lock().unwrap();
+        changes.retain(|_, times| {
+            times.retain(|at| now.saturating_duration_since(*at) < WAIT_WINDOW);
+            !times.is_empty()
+        });
+        let times = changes.entry(asker.to_string()).or_default();
+        if times.len() >= MAX_WAIT_CHANGES {
+            return Err(format!("This session changed what it waits for {} times in the last hour. Nothing was changed. End your turn.", MAX_WAIT_CHANGES));
+        }
+        times.push(now);
+        Ok(())
     }
 
     /// Record the request session `asker` makes, for the user to answer.
@@ -1362,6 +1440,19 @@ impl SessionRequestsMcp {
         let grant = grant_of(&parts)?;
         reply(self.book.dev_servers(&grant.session_id, ServerCall::Log(params.0)).await)
     }
+
+    #[tool(
+        name = "set_waiting",
+        description = "Correct what the user's session list says THIS session waits for once your turn ends. A session that ends its turn shows as waiting for the user. One that sent message_orchestrator shows as waiting for that orchestrator until it replies, or for 30 minutes, so you do not need this tool for that. Call it last in your turn when that would be wrong. Use on: user when you need the user before anything else, also while an orchestrator still has your request, or when you cancelled that request, or when you wait for something Automatic cannot see, such as CI or a merge the user will do. Use on: orchestrator when it answered but its result is still to come, for example \"you are next in the queue\", or when the user answered your question and you wait for the orchestrator again. The reason shows on the session's row as your words. The list shows one wait per session, the latest: when you sent messages to two orchestrators and one replied, name the other here. At most 30 calls an hour. This does not send anything, start anything or ask the user anything."
+    )]
+    async fn set_waiting(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<SetWaitingParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.book.set_waiting(&grant.session_id, params.0).await)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1376,7 +1467,8 @@ impl ServerHandler for SessionRequestsMcp {
                  Nothing starts, moves or changes until the user approves it in Automatic. \
                  When the user or a rule names an orchestrator, find it with list_orchestrators and \
                  send to its id with message_orchestrator. \
-                 List, start, stop and read the project's saved dev servers with the dev_server tools.",
+                 List, start, stop and read the project's saved dev servers with the dev_server tools. \
+                 Correct what the session list says this session waits for with set_waiting.",
             )
     }
 }
