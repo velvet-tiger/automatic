@@ -78,7 +78,7 @@ function CheckoutGitActions({ git, origin, primary, extra }: { git: SessionGit; 
         <SessionTrustNotice git={git} />
       </div>
       <Actions>
-        <Act primary={primary === "commit"} onClick={ask} disabled={askBlock !== null} title={askBlock ?? "Asks the agent to commit this session's changes"}>
+        <Act asksAgent primary={primary === "commit"} onClick={ask} disabled={askBlock !== null} title={askBlock ?? "Asks the agent to commit this session's changes"}>
           Commit
         </Act>
         <Act onClick={() => toggle("commit")} disabled={blocks.commit !== null} title={blocks.commit ?? undefined} aria-expanded={open === "commit"}>

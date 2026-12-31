@@ -36,6 +36,7 @@ export function ContextsPanel({ onDone }: { onDone?: () => void }) {
             return (
               <Item key={slug} title={name} detail={detail || undefined}>
                 <Act
+                  asksAgent
                   aria-label={`Tell the agent about ${name}`}
                   onClick={() => {
                     rail.insert(contextInstruction(name, slug));

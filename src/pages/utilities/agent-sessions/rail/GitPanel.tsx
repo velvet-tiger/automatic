@@ -43,10 +43,10 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
           </List>
           {sessionGit === null ? (
             <Actions>
-              <Act onClick={askReview}>Ask the agent to review these changes</Act>
+              <Act asksAgent onClick={askReview}>Ask the agent to review these changes</Act>
             </Actions>
           ) : (
-            <SessionGitActions git={sessionGit} origin="rail" extra={<Act onClick={askReview}>Ask the agent to review</Act>} />
+            <SessionGitActions git={sessionGit} origin="rail" extra={<Act asksAgent onClick={askReview}>Ask the agent to review</Act>} />
           )}
         </>
       )}
@@ -59,11 +59,11 @@ export function GitPanel({ onDone }: { onDone?: () => void }) {
           </List>
           {sessionGit === null ? (
             <Actions>
-              <Act onClick={askReview}>Ask the agent to review these changes</Act>
+              <Act asksAgent onClick={askReview}>Ask the agent to review these changes</Act>
             </Actions>
           ) : (
             <PushFlowProvider>
-              <SessionGitActions git={sessionGit} origin="rail" extra={<Act onClick={askReview}>Ask the agent to review</Act>} />
+              <SessionGitActions git={sessionGit} origin="rail" extra={<Act asksAgent onClick={askReview}>Ask the agent to review</Act>} />
             </PushFlowProvider>
           )}
           {git.activity.commits.length > 0 && (
