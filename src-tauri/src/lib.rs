@@ -31,6 +31,7 @@ pub mod context;
 pub mod core;
 pub mod desktop_notifications;
 pub mod doc_notes;
+mod external_navigation;
 pub mod languages;
 pub mod mcp;
 mod mcp_access;
@@ -94,6 +95,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(external_navigation::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
@@ -109,6 +111,8 @@ fn run_app(other_copies: single_copy::OtherCopies) {
         .manage(window_fit::ScreenFit::default())
         .manage(commands::PendingInstallLink::default())
         .setup(|app| {
+            external_navigation::open_main_window(app.handle())?;
+
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
             // event so the React frontend can show an install dialog.
