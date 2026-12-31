@@ -3181,6 +3181,15 @@ export function resumeSession(sessionId: string): Promise<void> {
   return invoke<void>("agent_session_resume", { sessionId });
 }
 
+/**
+ * Restart a session whose chat reads as ended while its agent still runs.
+ * Resolves to whether it restarted: the backend leaves alone a session that
+ * is not running, is starting, or whose agent is busy.
+ */
+export function recoverSession(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("agent_session_recover", { sessionId });
+}
+
 /** Every saved session, most recently used first. */
 export function listSessions(): Promise<SessionSummary[]> {
   return invoke<SessionSummary[]>("agent_session_list");
