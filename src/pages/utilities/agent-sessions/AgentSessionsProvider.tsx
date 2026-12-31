@@ -491,6 +491,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     };
   }, [refreshOrchestrators, refreshSessions]);
 
+  /** Counts the chats loaded, so opening the same one again counts too. */
+  const [openings, setOpenings] = useState(0);
+
   /** Follow a session's live events, then read what was saved. */
   const loadFeed = useCallback(async (sessionId: string) => {
     openId.current = sessionId;
@@ -501,6 +504,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     try {
       const saved = await loadTranscript(sessionId);
       setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, saved) : prev));
+      setOpenings((n) => n + 1);
     } catch (e: unknown) {
       setSessionError(`Could not load the conversation: ${String(e)}`);
       setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, []) : prev));
@@ -571,9 +575,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   // The chat just opened reads as ended, but the list says its agent runs.
   // It could take no message and Resume would refuse, so restart it. The
   // backend checks again, because the list can be a moment old.
-  const openedId = feed?.loaded ? feed.sessionId : null;
   useEffect(() => {
-    if (openedId === null || !feed?.view.exited) return;
+    if (!feed?.loaded || !feed.view.exited) return;
+    const openedId = feed.sessionId;
     if (!sessions.some((s) => s.id === openedId && s.running)) return;
     recoverSession(openedId)
       .then((restarted) => (restarted ? refreshSessions() : undefined))
@@ -583,7 +587,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     // Runs once each time a chat opens; the view and list are read as they
     // are then, so an exit while the chat is open does not start a check.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openedId]);
+  }, [openings]);
 
   // Tell the backend which session the user is in while the window has
   // focus, so an orchestrator leaves that session to the user. Only while
