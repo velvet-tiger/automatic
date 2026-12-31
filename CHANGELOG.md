@@ -27,6 +27,7 @@ All notable changes to Automatic are documented here.
 
 ### Fixed
 
+- A running session you move to another project can take your next message. The chat said the session had ended, and Resume failed with "This session is already running".
 - A file chip in a session reply opens files outside the session's folder, such as a screenshot in `/tmp`. Paths on network shares outside the folder are still refused.
 - A chat no longer says it waits on background tasks when its agent only left a server running. It says how many tasks run, lists what they are, and shows the Next Step bar. A task counts as a wait until it outlasts your next message, for 10 minutes at most.
 - The Next Step bar turns green as soon as a merge finishes. It could keep offering the merge for many seconds in a busy repository.

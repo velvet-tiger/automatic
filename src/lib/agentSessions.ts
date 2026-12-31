@@ -869,8 +869,9 @@ export type SessionEvent =
    * The next message carries the conversation so far. */
   | { type: "agentChanged"; agent: AgentId; plan?: string | null; model: string | null; effort: string | null }
   /** The user moved the session to another project. It now runs in
-   * `folder`, and the next message carries the conversation so far. */
-  | { type: "projectMoved"; project: string; projectName: string; folder: string }
+   * `folder`, and the next message carries the conversation so far.
+   * `running` says it was started again there. Older transcripts lack it. */
+  | { type: "projectMoved"; project: string; projectName: string; folder: string; running?: boolean }
   /** The user renamed the session. The list shows the new title. */
   | { type: "renamed"; title: string }
   /** A model named the session. It took `title` only if it still had the
@@ -3947,12 +3948,19 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ],
       };
     }
-    case "projectMoved":
+    case "projectMoved": {
+      // A running session stops and starts again in the new folder. The CLI
+      // may not report its start until a message, so this event clears the
+      // ended state. A stopped session stays ended.
+      const restarted = event.running ?? false;
+      const last = view.entries[view.entries.length - 1];
+      const dropEnded = restarted && last?.kind === "notice" && last.text === ENDED_TEXT;
       return {
         ...view,
         moveRequest: null,
+        exited: restarted ? false : view.exited,
         entries: [
-          ...view.entries,
+          ...(dropEnded ? view.entries.slice(0, -1) : view.entries),
           {
             kind: "notice",
             topic: "project",
@@ -3960,6 +3968,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
           },
         ],
       };
+    }
     case "renamed":
     case "autoNamed":
     case "backgroundTasksChanged":

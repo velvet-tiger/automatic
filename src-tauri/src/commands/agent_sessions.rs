@@ -1448,7 +1448,7 @@ pub(super) async fn move_to_project(
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
 
-    let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone() };
+    let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone(), running };
     if running {
         sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
         launch(app, sessions, moved, None, vec![event]).await?;
