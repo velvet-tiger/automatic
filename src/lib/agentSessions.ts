@@ -666,7 +666,8 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
  * "automatic": Automatic told a session the user resumed what a hold cut off,
  * or to carry on after a pause. "pause": Automatic asked the agent to pause.
  * "session": the agent of another session wrote it, and the user approved it;
- * `title` is that session's title then.
+ * `title` is that session's title then. "workType": the user switched the work
+ * type, and Automatic sent the new instructions.
  */
 export type PromptOrigin =
   | { kind: "engine"; message?: EngineMessage }
@@ -674,7 +675,8 @@ export type PromptOrigin =
   | { kind: "automatic" }
   | { kind: "mergeQueue" }
   | { kind: "pause" }
-  | { kind: "session"; sessionId: string; title?: string | null };
+  | { kind: "session"; sessionId: string; title?: string | null }
+  | { kind: "workType"; chosen: { name: string } | null };
 
 /**
  * A new session an agent asked the user to start, with every value it will
@@ -1027,7 +1029,7 @@ export interface SessionSummary {
    * several. Missing for any other session. `worktreeBranch` is then null,
    * and each repository names its own branch. */
   repositories?: SessionRepository[];
-  /** The work type chosen at the start, with its name as it was then.
+  /** The work type chosen at the start or switched to since, with its name as it was then.
    * Missing when the type adds no instructions, and in records saved before work types existed. */
   workType?: { name: string } | null;
   running: boolean;
@@ -3418,6 +3420,11 @@ export function restartPausedSession(sessionId: string): Promise<PromptStatus> {
   return invoke<PromptStatus>("agent_session_restart_paused", { sessionId });
 }
 
+/** Switch a running session to the work type with id `workType`. Its agent is sent the new instructions. */
+export function setSessionWorkType(sessionId: string, workType: string): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_set_work_type", { sessionId, workType });
+}
+
 /** Put a saved session On hold, or take it off hold. Holding ends a running session first. */
 export function setSessionOnHold(sessionId: string, onHold: boolean): Promise<void> {
   return invoke<void>("agent_session_set_on_hold", { sessionId, onHold });
@@ -4823,6 +4830,7 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
     case "automatic":
     case "mergeQueue":
     case "pause":
+    case "workType":
       return { kind: "orchestrator", text: event.text, name: "Automatic" };
     // The user approved it, but another session's agent wrote it.
     case "session":

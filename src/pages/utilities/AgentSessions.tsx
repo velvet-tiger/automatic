@@ -18,6 +18,7 @@ import {
   saveModel,
   sendPrompt,
   restartTurn,
+  setSessionWorkType,
   PROMPT_PENDING_NOTICE,
   setChoice,
   startingChoice,
@@ -282,6 +283,15 @@ export default function AgentSessions({
         await setPaused(openSession.id, paused);
         // Restarting an ended session resumes it, which can need a review.
         if (!paused && !openSession.running) await showReview(openSession);
+      }}
+      onSetWorkType={orchestratorScope !== null ? undefined : async (workType) => {
+        setSessionError(null);
+        try {
+          if ((await setSessionWorkType(openSession.id, workType)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+        } catch (e: unknown) {
+          setSessionError(`Could not change the work type: ${String(e)}`);
+        }
+        await refreshSessions();
       }}
       onArchive={() => void setArchived(openSession.id, true, "chat")}
       onRename={(title) => void rename(openSession.id, title)}

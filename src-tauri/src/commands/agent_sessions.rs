@@ -3117,6 +3117,23 @@ pub(super) async fn send_automatic_text(
     send_prompt(sessions, session_id, command, taken, &[]).await
 }
 
+/// Switch a running session to the work type `work_type`, an id: send its
+/// agent a message with the new instructions. The session keeps the type once
+/// the agent takes the message, so a resume or another agent gets it too. A
+/// paused session refuses it, since any message would end the pause.
+#[tauri::command]
+pub async fn agent_session_set_work_type(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    work_type: String,
+) -> Result<PromptStatus, String> {
+    if load_saved_record(&session_id).await?.orchestrator_run.is_some() {
+        return Err("An orchestrator run has no work type".into());
+    }
+    let switch = blocking(move || WorkTypeStore::default_location()?.switch_to(&work_type)).await?;
+    send_automatic_text(&sessions, &session_id, &switch.message, PromptOrigin::WorkType { chosen: switch.chosen }).await
+}
+
 /// Whether a pause has something to send to the session of `record`:
 /// `Ok(false)` when it is paused already. `has_work` is
 /// [`SessionRegistry::has_work`]. Pure.

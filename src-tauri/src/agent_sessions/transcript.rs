@@ -167,7 +167,7 @@ pub struct SessionRecord {
     /// id. An orchestrator uses it so it does not start the same work twice.
     #[serde(default)]
     pub external_ref: Option<String>,
-    /// The work type the user chose, with its text as it was then, so a
+    /// The work type the user chose or last switched to, with its text as it was then, so a
     /// resume or a change of agent keeps it after the type is edited or
     /// deleted. `None` for General, and in records saved before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -820,7 +820,7 @@ impl SessionRecord {
 /// messages Automatic writes itself, such as a pause, say nothing about
 /// the work.
 pub(super) fn says_what_the_work_is(origin: Option<&PromptOrigin>) -> bool {
-    !matches!(origin, Some(PromptOrigin::Pause | PromptOrigin::Automatic | PromptOrigin::MergeQueue))
+    !matches!(origin, Some(PromptOrigin::Pause | PromptOrigin::Automatic | PromptOrigin::MergeQueue | PromptOrigin::WorkType { .. }))
 }
 
 /// The record after `event`, or `None` when the event does not change it.
@@ -848,6 +848,10 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             Some(SessionRecord {
                 title,
                 title_from_message,
+                work_type: match origin {
+                    Some(PromptOrigin::WorkType { chosen }) => chosen.clone(),
+                    _ => record.work_type.clone(),
+                },
                 paused: paused_after(origin.as_ref()),
                 updated_at: now.to_string(),
                 handover_pending: false,
@@ -1522,6 +1526,19 @@ mod tests {
         assert!(users.released_by("orch", Some(HoldReason::Pause)).is_none(), "the user took it over");
         let released = held.released_by("orch", Some(HoldReason::Pause)).unwrap();
         assert!(!released.on_hold && released.held_with.is_some(), "what was cut off stays until the agent is told");
+    }
+
+    #[test]
+    fn a_work_type_switch_is_kept_by_later_messages_and_names_no_session() {
+        let sent = |origin| SessionEvent::UserPrompt { text: "Switch".into(), attachments: vec![], origin };
+        let bug = crate::agent_sessions::work_types::ChosenWorkType { name: "Bug fix".into(), instructions: "Find it.".into() };
+        let switched = updated_record(&record(), &sent(Some(PromptOrigin::WorkType { chosen: Some(bug.clone()) })), "t").unwrap();
+        assert_eq!(switched.work_type, Some(bug.clone()));
+        assert_eq!(switched.title, None);
+        let later = updated_record(&switched, &sent(None), "t").unwrap();
+        assert_eq!(later.work_type, Some(bug));
+        let general = updated_record(&later, &sent(Some(PromptOrigin::WorkType { chosen: None })), "t").unwrap();
+        assert_eq!(general.work_type, None);
     }
 
     #[test]

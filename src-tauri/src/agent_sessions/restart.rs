@@ -32,6 +32,9 @@ fn read_turns(events: &[SavedEvent]) -> TurnState<'_> {
     let mut state = TurnState { prompt: None, origin: None, open: false, resumed_open: false };
     for saved in events {
         match &saved.event {
+            // A work type switched during a turn asks for no work, so the
+            // message to restart is still the one that turn serves.
+            SessionEvent::UserPrompt { origin: Some(PromptOrigin::WorkType { .. }), .. } if state.open && !state.resumed_open => {}
             SessionEvent::UserPrompt { text, attachments, origin } => {
                 state.prompt = Some((text.as_str(), attachments.as_slice()));
                 state.origin = origin.as_ref();
@@ -142,6 +145,14 @@ mod tests {
 
     fn prompt(text: &str) -> SessionEvent {
         SessionEvent::UserPrompt { text: text.into(), attachments: vec![], origin: None }
+    }
+
+    #[test]
+    fn a_work_type_switched_during_a_turn_leaves_the_users_message_to_restart() {
+        let switch = SessionEvent::UserPrompt { text: "Switch".into(), attachments: vec![], origin: Some(PromptOrigin::WorkType { chosen: None }) };
+        let events = saved(vec![prompt("Fix it"), SessionEvent::TurnStarted, switch, SessionEvent::ResumedAfterRestart { interrupted_turn: true }]);
+        assert_eq!(restartable_prompt(&events).map(|(text, _)| text), Some("Fix it"));
+        assert_eq!(restartable_origin(&events), None);
     }
 
     fn ended() -> SessionEvent {

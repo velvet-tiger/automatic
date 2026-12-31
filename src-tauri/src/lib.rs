@@ -752,6 +752,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_default_choice,
             agent_session_start,
             agent_session_work_types,
+            agent_session_set_work_type,
             agent_session_save_work_type,
             agent_session_delete_work_type,
             agent_session_folder_trust,

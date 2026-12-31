@@ -96,6 +96,7 @@ import SessionFileRefActions from "./SessionFileRefActions";
 import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
+import WorkTypeSelect from "./WorkTypeSelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
@@ -163,6 +164,7 @@ export default function SessionPanel({
   onResume,
   onRestartTurn,
   onSetPaused,
+  onSetWorkType,
   onArchive,
   onRename,
   aboveComposer = null,
@@ -230,6 +232,10 @@ export default function SessionPanel({
    * Settles once that is done or has failed. Undefined hides both, as for
    * an orchestrator run. */
   onSetPaused?: (paused: boolean) => Promise<void>;
+  /** Switch the session to the work type with this id, which sends its agent
+   * the new instructions. Settles once that is done or has failed. Undefined
+   * shows the type without a picker, as for an orchestrator run. */
+  onSetWorkType?: (workType: string) => Promise<void>;
   /** Archive this session, from the Next Step bar. */
   onArchive: () => void;
   /** Give this session a new name. */
@@ -459,6 +465,15 @@ export default function SessionPanel({
     setSettingPause(true);
     void onSetPaused(next).finally(() => setSettingPause(false));
   };
+  const [settingWorkType, setSettingWorkType] = useState(false);
+  const pickWorkType = (workType: string) => {
+    if (!onSetWorkType || settingWorkType) return;
+    jumpToLatest();
+    setSettingWorkType(true);
+    void onSetWorkType(workType).finally(() => setSettingWorkType(false));
+  };
+  // The switch is a message: it would end a pause, and stop a Cursor turn.
+  const canSetWorkType = (canStartTurn || canSteer) && !session.paused && !settingWorkType;
   const hasWork = turnRunning || (running && (subagentsRunning.length > 0 || session.backgroundTasks > 0 || session.retryPending === true));
   const pausable = onSetPaused !== undefined && hasWork && !session.paused && !session.onHold && !settingPause;
   const nextStepWanted =
@@ -928,7 +943,10 @@ export default function SessionPanel({
               left={
                 <>
                   <FooterLabel icon={<Folder size={13} className="shrink-0" />}>{orchestratorScope ?? projectName}</FooterLabel>
-                  {session.workType && (
+                  {onSetWorkType && (
+                    <WorkTypeSelect name={session.workType?.name ?? null} onChange={pickWorkType} disabled={!canSetWorkType} />
+                  )}
+                  {!onSetWorkType && session.workType && (
                     <FooterLabel icon={<Briefcase size={13} className="shrink-0" />} title={`Work type: ${session.workType.name}`}>
                       {session.workType.name}
                     </FooterLabel>

@@ -20,7 +20,7 @@ pub const CONTINUE_TEXT: &str = "The pause is over. Carry on from where you stop
      Do not repeat work that is already done.";
 
 /// Why a paused session takes no message from an orchestrator, its engine or
-/// the merge queue.
+/// the merge queue, and no switch of work type.
 pub const PAUSED_TEXT: &str = "The user paused this session. It takes no messages until the user restarts it.";
 
 /// What a session does with a message that arrives while it is paused.
@@ -38,7 +38,7 @@ pub enum WhilePaused {
 pub fn while_paused(origin: Option<&PromptOrigin>) -> WhilePaused {
     match origin {
         Some(PromptOrigin::Pause) => WhilePaused::AlreadyPaused,
-        Some(PromptOrigin::Orchestrator { .. } | PromptOrigin::Engine { .. } | PromptOrigin::MergeQueue) => WhilePaused::Refuse,
+        Some(PromptOrigin::Orchestrator { .. } | PromptOrigin::Engine { .. } | PromptOrigin::MergeQueue | PromptOrigin::WorkType { .. }) => WhilePaused::Refuse,
         None | Some(PromptOrigin::Automatic | PromptOrigin::Session { .. }) => WhilePaused::Send,
     }
 }

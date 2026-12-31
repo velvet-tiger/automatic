@@ -61,6 +61,10 @@ pub enum PromptOrigin {
     /// the user approved it. `title` is that session's title then.
     #[serde(rename_all = "camelCase")]
     Session { session_id: String, title: Option<String> },
+    /// The user switched the work type: Automatic's message with the new
+    /// instructions. The record takes `chosen` when the agent takes the
+    /// message, so the two cannot differ. `None`: the type adds nothing.
+    WorkType { chosen: Option<super::work_types::ChosenWorkType> },
 }
 
 /// A new session an agent asked the user to start. It holds every value the
@@ -1168,6 +1172,10 @@ mod tests {
         let saved = serde_json::to_value(&origin).unwrap();
         assert_eq!(saved, json!({ "kind": "session", "sessionId": "s0", "title": "Checkout" }));
         assert_eq!(serde_json::from_value::<PromptOrigin>(saved).unwrap(), origin);
+        let switched = PromptOrigin::WorkType { chosen: None };
+        let saved = serde_json::to_value(&switched).unwrap();
+        assert_eq!(saved, json!({ "kind": "workType", "chosen": null }));
+        assert_eq!(serde_json::from_value::<PromptOrigin>(saved).unwrap(), switched);
     }
 
     /// `src/lib/agentSessions.ts` mirrors this shape by hand.
