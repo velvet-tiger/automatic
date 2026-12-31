@@ -130,6 +130,14 @@ describe("Next Step bar", () => {
     expect(screen.getByLabelText("Message")).toHaveValue("half typed");
   });
 
+  it("marks only the buttons that message the agent", async () => {
+    renderPanel(ended);
+    const marked = (button: HTMLElement) => button.querySelector("[data-agent-mark]") !== null;
+    expect(marked(await screen.findByRole("button", { name: "Merge to main" }))).toBe(true);
+    expect(marked(screen.getByRole("button", { name: "Explain changes" }))).toBe(true);
+    expect(marked(screen.getByRole("button", { name: "Archive chat" }))).toBe(false);
+  });
+
   it("sends a squash merge from the Merge button's menu", async () => {
     const onSend = vi.fn(() => Promise.resolve(true));
     renderPanel(ended, { onSend });

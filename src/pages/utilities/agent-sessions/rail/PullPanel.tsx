@@ -54,7 +54,7 @@ export function PullPanel({ onDone }: { onDone?: () => void }) {
         {pulls.list
           .filter((pull) => pull.mergeable === "CONFLICTING")
           .map((pull) => (
-            <Act key={`${pull.repo}#${pull.number}`} onClick={() => fixConflicts(pull)}>
+            <Act key={`${pull.repo}#${pull.number}`} asksAgent onClick={() => fixConflicts(pull)}>
               Ask the agent to fix the conflicts{pulls.list.length > 1 ? ` in #${pull.number}` : ""}
             </Act>
           ))}

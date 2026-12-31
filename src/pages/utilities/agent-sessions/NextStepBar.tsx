@@ -26,6 +26,7 @@ import {
 import { fixRequest, placeText } from "./mergeQueue";
 import type { SessionMergeQueue } from "./useMergeQueue";
 import { keepNextStep, keptNextStep, startNextStepRead, subscribeNextSteps } from "./nextStepCache";
+import { AgentMark } from "./AgentMark";
 import { GitChip } from "./NoticeLine";
 import { useOptionalRail } from "./rail/RailContext";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
@@ -151,6 +152,7 @@ function SplitActionButton({
         title={describe(action)}
         className={`${ACTION_BUTTON_BASE} px-2 rounded-l-md`}
       >
+        {action.kind === "send" && <AgentMark />}
         {action.label}
       </button>
       <button
@@ -179,6 +181,7 @@ function SplitActionButton({
                 title={describe(choice)}
                 className="w-full px-3 py-1.5 text-[12px] text-left text-text-muted hover:bg-bg-sidebar hover:text-text-base focus:bg-bg-sidebar focus:text-text-base focus:outline-none transition-colors"
               >
+                {choice.kind === "send" && <AgentMark />}
                 {choice.label}
               </button>
             ))}
@@ -204,6 +207,7 @@ function ActionButton({
   }
   return (
     <button type="button" onClick={() => onRun(action)} title={describe(action)} className={ACTION_BUTTON_CLASS}>
+      {action.kind === "send" && <AgentMark />}
       {action.label}
     </button>
   );
@@ -245,6 +249,7 @@ function MergeQueueRow({ queue, onFix }: { queue: SessionMergeQueue; onFix: ((me
           {place.waiting !== null && !place.merging && <span className="min-w-0 break-words text-[11px]">{place.waiting}</span>}
           {fix !== null && onFix !== null && (
             <button type="button" onClick={() => onFix(fix)} title={`Sends: ${fix}`} className={ACTION_BUTTON_CLASS}>
+              <AgentMark />
               Fix with agent
             </button>
           )}

@@ -74,6 +74,7 @@ export function FeaturePanel({ onDone }: { onDone?: () => void }) {
           </List>
           <Actions>
             <Act
+              asksAgent
               onClick={() => {
                 rail.insert(featureInstruction(feature));
                 onDone?.();
