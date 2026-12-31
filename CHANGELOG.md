@@ -37,6 +37,7 @@ All notable changes to Automatic are documented here.
 - The Next Step bar shows on a busy computer without leaving the chat and coming back. A slow git check was thrown away each time a new one started.
 - The security check no longer blocks a skill that says "do not" in one sentence and "tell the user" in the next. It still blocks an instruction to hide something from the user.
 - Dictation keeps the words you already said when you pause. Before, the text after a pause replaced the text before it.
+- Open Link in a link's right-click menu opens your browser. It loaded the page inside Automatic's window, over the app.
 
 ## [1.55.0] - 2026-12-26
 
