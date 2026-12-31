@@ -64,6 +64,22 @@ impl RequestHost for FakeHost {
         Box::pin(async move { check_move_text(&request).map(|()| request) })
     }
 
+    fn work_types(&self, _asker: String) -> Pending<'_, String> {
+        Box::pin(async { Ok("the work types".into()) })
+    }
+
+    fn prepare_work_type(&self, _asker: String, params: WorkTypeParams) -> Pending<'_, WorkTypeRequest> {
+        let request = WorkTypeRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            name: params.work_type.to_uppercase(),
+            work_type: params.work_type,
+            summary: "S".into(),
+            current: "General".into(),
+            reason: params.reason,
+        };
+        Box::pin(async move { check_work_type_text(&request).map(|()| request) })
+    }
+
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>> {
         Box::pin(async move {
             // Lets calls that run at once interleave.
@@ -746,7 +762,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_five_tools_and_none_can_approve() {
+async fn the_endpoint_serves_seven_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -755,7 +771,7 @@ async fn the_endpoint_serves_five_tools_and_none_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 5, "{}", listed);
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 7, "{}", listed);
     assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
     assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\""));
 
@@ -770,6 +786,12 @@ async fn the_endpoint_serves_five_tools_and_none_can_approve() {
         "project":"site","reason":"It is about the site"}}});
     let (_, _, asked) = post(&access.url, &access.token, session.as_deref(), call).await;
     assert!(asked.contains("NOT moved"), "{}", asked);
+
+    assert!(listed.contains("\"list_work_types\"") && listed.contains("\"request_work_type\""));
+    let call = json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"request_work_type","arguments":{
+        "work_type":"bug-fix","reason":"It is a bug"}}});
+    let (_, _, asked) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(asked.contains("NOT changed"), "{}", asked);
 
     let (status, _, _) = post(&access.url, "wrong", session.as_deref(), json!({})).await;
     assert_eq!(status, 401);
@@ -886,5 +908,46 @@ async fn a_move_reason_that_hides_text_is_refused() {
     for reason in ["two\nlines", "a\u{202E}b", "a\u{3164}b", ""] {
         let params = MoveSessionParams { reason: reason.into(), ..to("site") };
         assert!(book.ask_move(ASKER, params).await.is_err(), "{:?}", reason);
+    }
+}
+
+// ── Requested work types ─────────────────────────────────────────────────
+
+fn change_to(work_type: &str) -> WorkTypeParams {
+    WorkTypeParams { work_type: work_type.into(), reason: "The question became a bug".into() }
+}
+
+#[tokio::test]
+async fn a_session_has_one_work_type_request_open_and_a_declined_one_is_not_repeated() {
+    let (_, book) = book();
+    let asked = book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap();
+    assert_eq!(book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap(), asked, "a retried call");
+    assert!(book.ask_work_type(ASKER, change_to("explore")).await.unwrap_err().contains("already waits"));
+
+    let claim = book.claim_work_type(ASKER, &asked).await.unwrap();
+    assert!(book.claim_work_type(ASKER, &asked).await.is_err(), "a second click");
+    book.decline_work_type(ASKER, &asked).await.unwrap();
+    drop(claim);
+    assert!(book.claim_work_type(ASKER, &asked).await.is_err(), "it is closed");
+    assert!(book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap_err().contains("declined"));
+    assert!(book.ask_work_type(ASKER, change_to("explore")).await.is_ok());
+}
+
+#[tokio::test]
+async fn only_the_work_type_the_card_showed_can_be_answered() {
+    let (_, book) = book();
+    let asked = book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap();
+    let shown = WorkTypeRequest { work_type: "small-task".into(), ..asked.clone() };
+    assert!(book.claim_work_type(ASKER, &shown).await.err().unwrap().contains("changed"));
+    assert!(book.claim_work_type("another-session", &asked).await.is_err());
+    assert!(book.claim_work_type(ASKER, &asked).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_work_type_reason_that_hides_text_is_refused() {
+    let (_, book) = book();
+    for reason in ["two\nlines", "a\u{202E}b", "a\u{3164}b", ""] {
+        let params = WorkTypeParams { reason: reason.into(), ..change_to("bug-fix") };
+        assert!(book.ask_work_type(ASKER, params).await.is_err(), "{:?}", reason);
     }
 }

@@ -35,7 +35,9 @@
 //! their orchestrator's limits, so neither gets these tools.
 //!
 //! The same endpoint serves `move_session`, which proposes to move the asking
-//! session itself. See [`super::move_requests`].
+//! session itself. See [`super::move_requests`]. It serves `list_work_types`
+//! and `request_work_type`, which asks to change the asking session's work
+//! type, the same way. See [`super::work_type_requests`].
 //!
 //! It also serves `list_orchestrators` and `message_orchestrator`. A session
 //! reaches only the orchestrators whose scope holds its project, and a
@@ -65,12 +67,14 @@ use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler
 use serde::Deserialize;
 use serde_json::json;
 
+use super::activity::OpenRequests;
 use super::choice::{ModelChoice, ModelOption};
-use super::events::{is_format_or_separator, MoveRequest, PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome};
+use super::events::{is_format_or_separator, MoveRequest, PromptOrigin, SessionEvent, SessionRequest, SessionRequestOutcome, WorkTypeRequest};
 use super::extra_mcp::{ExtraServer, SecretHeader};
 use super::mode::PermissionMode;
 use super::move_requests::{self, MoveSessionParams};
 use super::transcript::{is_session_id, TITLE_CHARS};
+use super::work_type_requests::{self, WorkTypeParams};
 use super::AgentKind;
 use crate::core::{SessionChoice, SessionDefaults};
 use crate::orchestrators::endpoint::{Endpoint, Grants};
@@ -159,6 +163,12 @@ pub fn requests_in(events: &[SessionEvent]) -> Vec<RequestState> {
 pub fn open_request_ids(events: &[SessionEvent]) -> Vec<String> {
     let sessions = requests_in(events).into_iter().filter(|r| r.outcome.is_none()).map(|r| r.request.request_id);
     sessions.chain(move_requests::open_move(events).map(|r| r.request_id.clone())).collect()
+}
+
+/// Everything in `events` that still waits for the user's answer on a card
+/// of Automatic's. Pure.
+pub fn open_requests(events: &[SessionEvent]) -> OpenRequests {
+    OpenRequests { ids: open_request_ids(events), work_type: work_type_requests::open_work_type(events).is_some() }
 }
 
 /// How far the session of an approved request has come.
@@ -403,6 +413,12 @@ pub fn check_move_text(request: &MoveRequest) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuse a work type request whose reason could hide what it says. The
+/// other texts are the user's own. Pure.
+pub fn check_work_type_text(request: &WorkTypeRequest) -> Result<(), String> {
+    one_line("reason", &request.reason).and_then(|text| check_visible("reason", text))
+}
+
 /// A private-use or unassigned character. The regex tables are Unicode 16,
 /// so the currency sign and emoji that Unicode 17 added are let through. The
 /// card draws a box for one that no installed font has.
@@ -582,6 +598,11 @@ pub trait RequestHost: Send + Sync {
     /// The move session `asker` proposes with `params`, checked. Changes
     /// nothing.
     fn prepare_move(&self, asker: String, params: MoveSessionParams) -> Pending<'_, MoveRequest>;
+    /// The work types session `asker` can ask for, as text for its agent.
+    fn work_types(&self, asker: String) -> Pending<'_, String>;
+    /// The change of work type session `asker` asks for with `params`,
+    /// checked. Changes nothing.
+    fn prepare_work_type(&self, asker: String, params: WorkTypeParams) -> Pending<'_, WorkTypeRequest>;
     /// Session `id`'s saved events, in order.
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>>;
     /// Save `event` in session `id`'s transcript, running or not.
@@ -762,6 +783,54 @@ impl RequestBook {
             request_id: request.request_id.clone(),
             project: request.project.clone(),
             project_name: request.project_name.clone(),
+        };
+        self.host.record(asker.to_string(), declined).await
+    }
+
+    /// The work types session `asker` can ask for, as text for its agent.
+    pub async fn work_types(&self, asker: &str) -> Result<String, String> {
+        self.host.work_types(asker.to_string()).await
+    }
+
+    /// Record the change of work type session `asker` asks for, for the user
+    /// to answer. Changes nothing. A session has one such request open at a
+    /// time: asking for the same type again returns it.
+    pub async fn ask_work_type(&self, asker: &str, params: WorkTypeParams) -> Result<WorkTypeRequest, String> {
+        let request = self.host.prepare_work_type(asker.to_string(), params).await?;
+        let _asking = self.asking.lock().await;
+        let events = self.host.events(asker.to_string()).await?;
+        match work_type_requests::open_work_type(&events) {
+            Some(open) if open.work_type == request.work_type => return Ok(open.clone()),
+            Some(open) => {
+                return Err(format!("A change to the work type {} already waits for the user. Wait for their answer.", open.name));
+            }
+            None => {}
+        }
+        if work_type_requests::just_declined(&events, &request.work_type) {
+            return Err(format!("The user declined the work type {}. Do not ask again. Keep to the current one.", request.name));
+        }
+        self.host.record(asker.to_string(), SessionEvent::WorkTypeRequested { request: request.clone() }).await?;
+        Ok(request)
+    }
+
+    /// Claim the work type request `shown` for the user's click, as
+    /// [`RequestBook::claim_move`] does for a move.
+    pub(crate) async fn claim_work_type(&self, asker: &str, shown: &WorkTypeRequest) -> Result<Claim<'_>, String> {
+        let claim = self.claim_for_user(&shown.request_id).await?;
+        let events = self.host.events(asker.to_string()).await?;
+        match work_type_requests::open_work_type(&events) {
+            Some(open) if open == shown => Ok(claim),
+            Some(_) => Err("The request changed after the card was shown, so nothing was done".into()),
+            None => Err("This request is closed already".into()),
+        }
+    }
+
+    /// Record that the user declined `request`.
+    pub(crate) async fn decline_work_type(&self, asker: &str, request: &WorkTypeRequest) -> Result<(), String> {
+        let declined = SessionEvent::WorkTypeDeclined {
+            request_id: request.request_id.clone(),
+            work_type: request.work_type.clone(),
+            name: request.name.clone(),
         };
         self.host.record(asker.to_string(), declined).await
     }
@@ -1125,6 +1194,31 @@ impl SessionRequestsMcp {
     }
 
     #[tool(
+        name = "list_work_types",
+        description = "List the work types the user can give this session, with what each is for, the current one, and whether a request waits for the user or was declined. A work type decides how you plan, use subagents, review and report. Call it before request_work_type. Read only."
+    )]
+    async fn list_work_types(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.book.work_types(&grant.session_id).await)
+    }
+
+    #[tool(
+        name = "request_work_type",
+        description = "Ask the user to change THIS session's work type, when the work turned out to be of another kind, such as a question that became a bug to fix. Do not use it to skip a plan, a review or another step the current type or the project asks for. It does NOT change the type: Automatic shows the user a card, and only the user can change it or decline. It returns at once. Keep to the current work type until a message says that the user changed it. If your next step needs the new type, end your turn. Do not ask again after the user declined."
+    )]
+    async fn request_work_type(
+        &self,
+        Extension(parts): Extension<http::request::Parts>,
+        params: Parameters<WorkTypeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let grant = grant_of(&parts)?;
+        reply(self.book.ask_work_type(&grant.session_id, params.0).await.map(|request| work_type_requests::asked_text(&request)))
+    }
+
+    #[tool(
         name = "list_session_requests",
         description = "List the sessions this session asked the user to start with start_session, and whether each one waits for the user, started or was declined. Read only."
     )]
@@ -1170,7 +1264,8 @@ impl ServerHandler for SessionRequestsMcp {
             .with_instructions(
                 "Ask the user to start a new agent session for separate work with start_session. \
                  Propose to move this session to another project with move_session. \
-                 Nothing starts or moves until the user approves it in Automatic. \
+                 Ask to change this session's work type with request_work_type. \
+                 Nothing starts, moves or changes until the user approves it in Automatic. \
                  When the user or a rule names an orchestrator, find it with list_orchestrators and \
                  send to its id with message_orchestrator.",
             )

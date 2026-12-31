@@ -35,7 +35,7 @@ use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::pause;
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::restart;
-use crate::agent_sessions::session_requests::{open_request_ids, SessionToolAccess};
+use crate::agent_sessions::session_requests::{open_requests, SessionToolAccess};
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::account::AgentAccount;
 use crate::agent_sessions::usage::PlanUsage;
@@ -1753,7 +1753,7 @@ async fn launch_with(
         let events = store.read_events(&record.id)?.into_iter().map(|s| s.event).collect::<Vec<_>>();
         let launch_notice = launch_notice.and_then(|message| new_launch_notice(&events, message));
         // With the notices, because a move among them closes a proposed one.
-        let open_requests = open_request_ids(&[events.as_slice(), announced.as_slice()].concat());
+        let open_requests = open_requests(&[events.as_slice(), announced.as_slice()].concat());
         let saved = store.save_launched(&record)?;
         let watch = naming::NamingWatch::for_launch(&saved, &events);
         let recorder = Recorder::new(store, saved.clone(), last_seq);
@@ -3166,11 +3166,21 @@ pub async fn agent_session_set_work_type(
     session_id: String,
     work_type: String,
 ) -> Result<PromptStatus, String> {
-    if load_saved_record(&session_id).await?.orchestrator_run.is_some() {
+    switch_work_type(&sessions, &session_id, work_type).await
+}
+
+/// [`agent_session_set_work_type`], also for a switch the user approved on
+/// the agent's request.
+pub(super) async fn switch_work_type(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    work_type: String,
+) -> Result<PromptStatus, String> {
+    if load_saved_record(session_id).await?.orchestrator_run.is_some() {
         return Err("An orchestrator run has no work type".into());
     }
     let switch = blocking(move || WorkTypeStore::default_location()?.switch_to(&work_type)).await?;
-    send_automatic_text(&sessions, &session_id, &switch.message, PromptOrigin::WorkType { chosen: switch.chosen }).await
+    send_automatic_text(sessions, session_id, &switch.message, PromptOrigin::WorkType { chosen: switch.chosen }).await
 }
 
 /// Whether a pause has something to send to the session of `record`:

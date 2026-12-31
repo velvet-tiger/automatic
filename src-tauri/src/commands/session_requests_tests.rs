@@ -169,6 +169,23 @@ fn a_move_can_name_any_open_project_and_is_checked_again() {
     assert!(check_move(&asker, &request).unwrap_err().contains("archived"));
 }
 
+#[test]
+fn an_approved_work_type_is_checked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = WorkTypeStore::at(dir.path().join("work-types.json")).list();
+    let params = WorkTypeParams { work_type: "Bug fix".into(), reason: "It is a bug".into() };
+    let request = requested(&list, None, &params, "w1".into()).unwrap();
+    let refusal = |record: SessionRecord, request: &WorkTypeRequest| check_work_type(&record, &list, request).unwrap_err();
+
+    assert!(check_work_type(&record(), &list, &request).is_ok());
+    assert!(refusal(SessionRecord { orchestrator_run: Some("o1".into()), ..record() }, &request).contains("orchestrator"));
+    assert!(refusal(SessionRecord { orchestrator_id: Some("o1".into()), ..record() }, &request).contains("orchestrator"));
+    assert!(refusal(SessionRecord { archived: true, ..record() }, &request).contains("archived"));
+    assert!(refusal(record(), &WorkTypeRequest { reason: "a\u{202E}b".into(), ..request.clone() }).contains("reason"));
+    let forged = WorkTypeRequest { work_type: "small-task".into(), ..request.clone() };
+    assert!(refusal(record(), &forged).contains("changed since"));
+}
+
 // ── Messaging orchestrators ──────────────────────────────────────────────
 
 #[test]

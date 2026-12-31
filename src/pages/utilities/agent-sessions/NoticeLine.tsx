@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import {
   AlertCircle,
   Archive,
+  Briefcase,
   CirclePlus,
   CircleSlash,
   ArrowLeftRight,
@@ -33,6 +34,7 @@ const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   model: Cpu,
   agent: ArrowLeftRight,
   project: FolderInput,
+  workType: Briefcase,
   stopped: Square,
   resumed: Play,
   ended: Power,

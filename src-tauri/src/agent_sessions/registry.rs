@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::activity::{Activity, Attention, SessionActivity};
+use super::activity::{Activity, Attention, OpenRequests, SessionActivity};
 use super::attachments;
 use super::choice::ModelChoice;
 use super::mode::PermissionMode;
@@ -544,11 +544,11 @@ impl SessionRegistry {
             .await
     }
 
-    /// Tell a session that just resumed which session requests its
+    /// Tell a session that just resumed which requests its
     /// transcript still holds open, so it shows as waiting for the user.
-    pub fn restore_session_requests(&self, session_id: &str, open: Vec<String>) {
+    pub fn restore_session_requests(&self, session_id: &str, open: OpenRequests) {
         if let Some(handle) = self.sessions.lock().unwrap().get_mut(session_id) {
-            handle.activity = handle.activity.clone().with_session_requests(open);
+            handle.activity = handle.activity.clone().with_open_requests(open);
         }
     }
 

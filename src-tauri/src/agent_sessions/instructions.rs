@@ -132,7 +132,11 @@ you asked. `list_session_requests` says whether the user started or declined it.
 
 If the user's task belongs in another project, because they opened this session in the wrong one, \
 propose a move with `move_session` before you change anything. It only asks. End your turn then: \
-the user moves the session, with this conversation, from a card.";
+the user moves the session, with this conversation, from a card.
+
+When the work turns out to be of another kind than this session's work type, such as a question \
+that became a bug to fix, ask for another type with `request_work_type`. It only asks. Keep to \
+the current type until a message says that the user changed it.";
 
 /// For a session that can message orchestrators. The tools' descriptions
 /// repeat the essentials, for the reason [`WINDOW_START_SESSION`] gives.
@@ -669,7 +673,7 @@ mod tests {
         assert!(!without.contains("start_session"));
         assert!(!without.contains("Starting other sessions"));
         let with = session_instructions(&SessionFacts { can_request_sessions: true, ..SessionFacts::default() });
-        for essential in ["## Starting other sessions", "`start_session`", "only when the user presses Start session", "list_session_requests", "stands on its own", "`move_session`"] {
+        for essential in ["## Starting other sessions", "`start_session`", "only when the user presses Start session", "list_session_requests", "stands on its own", "`move_session`", "`request_work_type`"] {
             assert!(with.contains(essential), "{}", essential);
         }
     }
@@ -691,10 +695,10 @@ mod tests {
         // The text rides in the system prompt on every turn. The budget
         // allows the fixed text, all facts, 20 short paths, the terminal
         // lines, the Git and Scripts plugin lines and the sections on starting other
-        // sessions, moving this one and orchestrators; growing it should be a choice,
+        // sessions, moving this one, its work type and orchestrators; growing it should be a choice,
         // not a side effect.
         let text = session_instructions(&all_facts(MAX_LISTED_FILES));
-        assert!(text.chars().count() < 6_549, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 6_850, "{} characters", text.chars().count());
     }
 
     #[test]
@@ -722,7 +726,7 @@ mod tests {
         let text = session_instructions(&facts);
         // Well under Windows' 32,767-character command line, should the
         // text ever go back on one.
-        assert!(text.chars().count() < 12_899, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 13_200, "{} characters", text.chars().count());
     }
 
     fn repository(name: &str, branch: Option<&str>) -> RepositoryFacts {

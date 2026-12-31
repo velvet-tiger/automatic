@@ -790,6 +790,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_answer_question,
             agent_session_answer_request,
             agent_session_answer_move,
+            agent_session_answer_work_type,
             agent_session_set_permission_mode,
             agent_session_set_choice,
             agent_session_switch_agent,

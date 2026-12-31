@@ -96,6 +96,7 @@ import SessionFileRefActions from "./SessionFileRefActions";
 import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
+import WorkTypeRequestCard from "./WorkTypeRequestCard";
 import WorkTypeSelect from "./WorkTypeSelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
@@ -473,7 +474,14 @@ export default function SessionPanel({
     void onSetWorkType(workType).finally(() => setSettingWorkType(false));
   };
   // The switch is a message: it would end a pause, and stop a Cursor turn.
-  const canSetWorkType = (canStartTurn || canSteer) && !session.paused && !settingWorkType;
+  const workTypeBlocked = !running
+    ? "Resume the session to change its work type."
+    : session.paused
+      ? "The session is paused. Restart it to change its work type."
+      : !canStartTurn && !canSteer
+        ? "You can change the work type when the agent finishes its turn."
+        : null;
+  const canSetWorkType = workTypeBlocked === null && !settingWorkType;
   const hasWork = turnRunning || (running && (subagentsRunning.length > 0 || session.backgroundTasks > 0 || session.retryPending === true));
   const pausable = onSetPaused !== undefined && hasWork && !session.paused && !session.onHold && !settingPause;
   const nextStepWanted =
@@ -584,7 +592,7 @@ export default function SessionPanel({
   // settles after the turn's end has scrolled, so it would land out of view.
   useEffect(() => {
     follow();
-  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.turnActive, nextStep]);
+  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.workTypeRequest, view.turnActive, nextStep]);
   // An error answers something the user did, and shows below the last
   // message. Out of view, their click would seem to do nothing, so it is
   // shown even when they were reading earlier text.
@@ -789,6 +797,14 @@ export default function SessionPanel({
                   request={view.moveRequest}
                   mode={mode}
                   working={view.turnActive}
+                />
+              )}
+              {view.workTypeRequest && (
+                <WorkTypeRequestCard
+                  key={view.workTypeRequest.requestId}
+                  sessionId={session.id}
+                  request={view.workTypeRequest}
+                  blocked={workTypeBlocked}
                 />
               )}
               {compacting && (

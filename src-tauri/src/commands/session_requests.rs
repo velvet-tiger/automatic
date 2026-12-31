@@ -13,16 +13,18 @@ use tauri::{AppHandle, Manager, State};
 
 use super::agent_sessions::{self as sessions_cmd, blocking};
 use super::orchestrators::{check_project_trusted, undo_worktree, worker_worktree, worktree_branch, WorkerWorktree};
-use crate::agent_sessions::events::{MoveRequest, PromptOrigin, SessionEvent, SessionRequest};
+use crate::agent_sessions::events::{MoveRequest, PromptOrigin, SessionEvent, SessionRequest, WorkTypeRequest};
 use crate::agent_sessions::move_requests::MoveSessionParams;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::session_requests::{
-    agent_and_plan, check_choice, check_move_text, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
+    agent_and_plan, check_choice, check_move_text, check_work_type_text, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
     Pending, Place, Progress, RequestBook, RequestHost, SessionToolAccess, SessionTools, StartSessionParams,
 };
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
+use crate::agent_sessions::work_type_requests::{check_unchanged, requested, types_text, WorkTypeParams};
+use crate::agent_sessions::work_types::{WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::{attachments, setup, AgentKind};
 use crate::orchestrators::tools::{SessionMessageParams, SessionSender};
 use crate::orchestrators::{Hub, Running};
@@ -125,6 +127,35 @@ pub async fn agent_session_answer_move(
     sessions_cmd::move_to_project(&app, &sessions, &hub, session_id, shown.project).await
 }
 
+/// Answer the change of work type `shown` that session `session_id`'s agent
+/// asked for, as the card showed it. `approve` switches the type as
+/// [`sessions_cmd::agent_session_set_work_type`] does, which closes the
+/// request once the agent takes the message, and returns what became of that
+/// message. When the switch is refused the request stays open. `None` after a
+/// decline. Only the card in the chat calls this.
+#[tauri::command]
+pub async fn agent_session_answer_work_type(
+    app: AppHandle,
+    requests: State<'_, SessionRequests>,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    shown: WorkTypeRequest,
+    approve: bool,
+) -> Result<Option<sessions_cmd::PromptStatus>, String> {
+    let book = requests.book(&app);
+    let _claim = book.claim_work_type(&session_id, &shown).await?;
+    if !approve {
+        return book.decline_work_type(&session_id, &shown).await.map(|()| None);
+    }
+    let (asker, request) = (session_id.clone(), shown.clone());
+    blocking(move || {
+        let record = TranscriptStore::default_location()?.load_record(&asker)?;
+        check_work_type(&record, &WorkTypeStore::default_location()?.list(), &request)
+    })
+    .await?;
+    sessions_cmd::switch_work_type(&sessions, &session_id, shown.work_type).await.map(Some)
+}
+
 /// The running sessions, as [`SessionHost`] uses them. Apart from it, so
 /// tests can put in sessions of their own.
 trait Sessions: Send + Sync {
@@ -224,6 +255,23 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
 
     fn prepare_move(&self, asker: String, params: MoveSessionParams) -> Pending<'_, MoveRequest> {
         Box::pin(blocking(move || proposed_move(&TranscriptStore::default_location()?.load_record(&asker)?, &params)))
+    }
+
+    fn work_types(&self, asker: String) -> Pending<'_, String> {
+        Box::pin(blocking(move || {
+            let record = work_type_asker(&asker)?;
+            Ok(types_text(&WorkTypeStore::default_location()?.list(), record.work_type.as_ref(), &saved_events(&asker)?))
+        }))
+    }
+
+    fn prepare_work_type(&self, asker: String, params: WorkTypeParams) -> Pending<'_, WorkTypeRequest> {
+        Box::pin(blocking(move || {
+            let record = work_type_asker(&asker)?;
+            let list = WorkTypeStore::default_location()?.list();
+            let request = requested(&list, record.work_type.as_ref(), &params, uuid::Uuid::new_v4().to_string())?;
+            check_work_type_text(&request)?;
+            Ok(request)
+        }))
     }
 
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>> {
@@ -542,6 +590,34 @@ fn check_move(record: &SessionRecord, request: &MoveRequest) -> Result<(), Strin
             "The project {} was moved or renamed since the agent asked. It is now {} in {}. Choose Not now, then move the session from its right-click menu.",
             request.project_name, now.name, now.folder
         ));
+    }
+    Ok(())
+}
+
+/// The record of session `id`, when it may ask for another work type. Blocks.
+fn work_type_asker(id: &str) -> Result<SessionRecord, String> {
+    let record = TranscriptStore::default_location()?.load_record(id)?;
+    refuse_work_type(&record)?;
+    Ok(record)
+}
+
+/// Refuse the approved `request` of `record`'s session when it could not be
+/// made now, or when its card is out of date. Its errors go to the user. Pure.
+fn check_work_type(record: &SessionRecord, list: &WorkTypeList, request: &WorkTypeRequest) -> Result<(), String> {
+    refuse_work_type(record)?;
+    check_work_type_text(request)?;
+    check_unchanged(list, record.work_type.as_ref(), request)
+}
+
+/// Why `record`'s session cannot have its work type changed, if it cannot:
+/// an orchestrator directs a run or a worker, and an archived session is
+/// done. Pure.
+fn refuse_work_type(record: &SessionRecord) -> Result<(), String> {
+    if !may_request_sessions(record) {
+        return Err("An orchestrator directs this session, so its work type cannot be changed here".into());
+    }
+    if record.archived {
+        return Err("This session is archived, so its work type cannot be changed".into());
     }
     Ok(())
 }

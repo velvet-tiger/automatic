@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::events::{BackgroundTask, SessionEvent, SubagentStatus, TurnStop};
 use super::pause::paused_after;
+use super::work_type_requests::is_switch;
 
 /// What a running session is doing now. The session list ranks Question and
 /// NeedsApproval first, then Waiting, then Working. The declaration order does not set the rank.
@@ -47,10 +48,11 @@ pub enum Attention {
 /// one is open, or a session that resumes in Waiting, stays quiet. A turn
 /// the user cancelled stays quiet too: the user is already there. Both
 /// states are the agent's own ([`Activity::agent_state`]), so an open
-/// session request hides none of this. Each session request and proposed
-/// move calls for the user by itself, whatever the agent is doing.
+/// session request hides none of this. Each session request, proposed move
+/// and work type request calls for the user by itself, whatever the agent
+/// is doing.
 pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &SessionEvent) -> Option<Attention> {
-    if matches!(event, SessionEvent::SessionRequested { .. } | SessionEvent::MoveRequested { .. }) {
+    if matches!(event, SessionEvent::SessionRequested { .. } | SessionEvent::MoveRequested { .. } | SessionEvent::WorkTypeRequested { .. }) {
         return Some(Attention::NeedsApproval);
     }
     if before == after {
@@ -97,6 +99,16 @@ impl OpenTask {
     }
 }
 
+/// What a session's transcript still holds open for the user, for a session
+/// that resumes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenRequests {
+    /// The ids of the session requests and the proposed move.
+    pub ids: Vec<String>,
+    /// The agent asked for another work type.
+    pub work_type: bool,
+}
+
 /// The open requests, turn state and running subagents of one running
 /// session.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +129,9 @@ pub struct Activity {
     /// New sessions the agent asked the user to start, and the move it
     /// proposed, by request id. They wait for the user past the end of the turn.
     session_requests: HashSet<String>,
+    /// The agent asked for another work type, and the user has not answered.
+    /// Apart from `session_requests`, because a switch closes it by no id.
+    work_type_requested: bool,
     /// A failed turn waits to be retried, so the agent carries on by itself.
     retry_pending: bool,
     /// The user paused the session, so a turn that ends is no news to them.
@@ -135,17 +150,18 @@ impl Activity {
             approvals: HashMap::new(),
             questions: HashMap::new(),
             session_requests: HashSet::new(),
+            work_type_requested: false,
             retry_pending: false,
             paused: false,
             since: now.to_string(),
         }
     }
 
-    /// This activity with `open`, the session requests the transcript
-    /// still holds open. For a session that resumes.
-    pub fn with_session_requests(self, open: impl IntoIterator<Item = String>) -> Self {
-        let session_requests = self.session_requests.iter().cloned().chain(open).collect();
-        Self { session_requests, ..self }
+    /// This activity with `open`, the requests the transcript still holds
+    /// open. For a session that resumes.
+    pub fn with_open_requests(self, open: OpenRequests) -> Self {
+        let session_requests = self.session_requests.iter().cloned().chain(open.ids).collect();
+        Self { session_requests, work_type_requested: self.work_type_requested || open.work_type, ..self }
     }
 
     /// This activity for a session that starts `paused`, such as one that
@@ -157,7 +173,7 @@ impl Activity {
     /// The most urgent thing the session is doing.
     pub fn state(&self) -> SessionActivity {
         match self.agent_state() {
-            SessionActivity::Working | SessionActivity::Waiting if !self.session_requests.is_empty() => {
+            SessionActivity::Working | SessionActivity::Waiting if !self.session_requests.is_empty() || self.work_type_requested => {
                 SessionActivity::NeedsApproval
             }
             state => state,
@@ -249,6 +265,9 @@ impl Activity {
         match event {
             SessionEvent::UserPrompt { origin, .. } => {
                 self.paused = paused_after(origin.as_ref());
+                if is_switch(event) {
+                    self.work_type_requested = false;
+                }
                 // A message that joins a running turn says nothing about a
                 // task that same turn started.
                 if !self.turn_active {
@@ -286,6 +305,8 @@ impl Activity {
             SessionEvent::MoveRequested { request } => {
                 self.session_requests.insert(request.request_id.clone());
             }
+            SessionEvent::WorkTypeRequested { .. } => self.work_type_requested = true,
+            SessionEvent::WorkTypeDeclined { .. } => self.work_type_requested = false,
             // A move by hand restarts the session, whose launch leaves the
             // proposal out.
             SessionEvent::SessionRequestClosed { request_id, .. } | SessionEvent::MoveDeclined { request_id, .. } => {
@@ -423,6 +444,31 @@ mod tests {
     }
 
     #[test]
+    fn a_work_type_request_waits_for_the_user_until_declined_or_any_switch() {
+        let request = serde_json::json!({
+            "requestId": "w1", "workType": "bug-fix", "name": "Bug fix", "summary": "S", "current": "General", "reason": "R",
+        });
+        let asked = SessionEvent::WorkTypeRequested { request: serde_json::from_value(request).unwrap() };
+        let declined = SessionEvent::WorkTypeDeclined { request_id: "w1".into(), work_type: "bug-fix".into(), name: "Bug fix".into() };
+        let sent = |origin| SessionEvent::UserPrompt { text: "T".into(), attachments: vec![], origin };
+        let switched = sent(Some(crate::agent_sessions::events::PromptOrigin::WorkType { chosen: None }));
+        for closing in [declined, switched] {
+            let open = crate::agent_sessions::session_requests::open_requests;
+            let resumed = |events: &[SessionEvent]| Activity::new("t0").with_open_requests(open(events)).state();
+            assert_eq!(resumed(&[asked.clone()]), SessionActivity::NeedsApproval);
+            assert_eq!(resumed(&[asked.clone(), closing.clone()]), SessionActivity::Waiting);
+
+            let mut activity = Activity::new("t0");
+            assert_eq!(activity.apply(&asked, "t1"), Some(Attention::NeedsApproval));
+            activity.apply(&sent(None), "t2");
+            assert_eq!(activity.state(), SessionActivity::NeedsApproval, "the user's message is no answer");
+            assert_eq!(activity.agent_state(), SessionActivity::Waiting);
+            activity.apply(&closing, "t3");
+            assert_eq!(activity.state(), SessionActivity::Waiting);
+        }
+    }
+
+    #[test]
     fn an_open_session_request_hides_no_other_call_for_the_user() {
         let ended = |stop| SessionEvent::TurnEnded { stop, message: None };
         let mut activity = Activity::new("t0");
@@ -440,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_resumed_session_waits_on_the_requests_still_open() {
-        let mut activity = Activity::new("t0").with_session_requests(["r1".to_string()]);
+        let mut activity = Activity::new("t0").with_open_requests(OpenRequests { ids: vec!["r1".into()], work_type: false });
         assert_eq!(activity.state(), SessionActivity::NeedsApproval);
         activity.apply(&session_request_closed("r1"), "t1");
         assert_eq!(activity.state(), SessionActivity::Waiting);

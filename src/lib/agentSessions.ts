@@ -50,6 +50,8 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "sessionRequestClosed",
   "moveRequested",
   "moveDeclined",
+  "workTypeRequested",
+  "workTypeDeclined",
   // The list groups by project.
   "projectMoved",
   // A Waiting session with open background tasks says so in the list.
@@ -719,6 +721,22 @@ export interface MoveRequest {
   reason: string;
 }
 
+/**
+ * A change of work type that a session's agent asked for. Mirrors
+ * `WorkTypeRequest` in `agent_sessions/events.rs`. The reason is the agent's
+ * words; the rest is the user's own work types.
+ */
+export interface WorkTypeRequest {
+  requestId: string;
+  /** The id of the type to change to. */
+  workType: string;
+  name: string;
+  summary: string;
+  /** The name of the type the session had when the agent asked. */
+  current: string;
+  reason: string;
+}
+
 /** How the user answered a session request. Mirrors `SessionRequestOutcome`. */
 export type SessionRequestOutcome =
   | { kind: "started"; sessionId: string }
@@ -856,6 +874,11 @@ export type SessionEvent =
   | { type: "moveRequested"; request: MoveRequest }
   /** The user declined a proposed move. */
   | { type: "moveDeclined"; requestId: string; project: string; projectName: string }
+  /** The agent asked to change the work type. It waits for the user until a
+   * `workTypeDeclined` or any `userPrompt` whose origin is "workType". */
+  | { type: "workTypeRequested"; request: WorkTypeRequest }
+  /** The user declined a change of work type. */
+  | { type: "workTypeDeclined"; requestId: string; workType: string; name: string }
   /** Automatic allowed an action itself, because the session runs in Allow
    * all and the agent still asked. Shown in the transcript. */
   | { type: "permissionAutoAllowed"; title: string; detail: string }
@@ -3167,6 +3190,17 @@ export function answerMoveRequest(sessionId: string, shown: MoveRequest, approve
 }
 
 /**
+ * Answer a change of work type the agent asked for, as
+ * {@link answerMoveRequest} does for a move. Rejects when the type could not
+ * change, and when the agent has not taken the new instructions yet. The
+ * request then stays open until the agent takes them.
+ */
+export async function answerWorkTypeRequest(sessionId: string, shown: WorkTypeRequest, approve: boolean): Promise<void> {
+  const status = await invoke<PromptStatus | null>("agent_session_answer_work_type", { sessionId, shown, approve });
+  if (status === "pending") throw new Error(PROMPT_PENDING_NOTICE);
+}
+
+/**
  * Move a saved session to `project` (a project key). It then runs in that
  * project's folder, and the next message carries the conversation so far.
  * A running session restarts there; a stopped one stays stopped. Refused
@@ -3532,6 +3566,7 @@ export type NoticeTopic =
   | "model"
   | "agent"
   | "project"
+  | "workType"
   | "stopped"
   | "resumed"
   | "ended"
@@ -3578,6 +3613,7 @@ const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
   model: "divider",
   agent: "divider",
   project: "divider",
+  workType: "divider",
   stopped: "divider",
   resumed: "divider",
   ended: "divider",
@@ -3771,6 +3807,9 @@ export interface SessionView {
   /** The move to another project the agent proposed. It stays open like
    * `sessionRequests`. Null: none waits. */
   moveRequest: MoveRequest | null;
+  /** The change of work type the agent asked for. It stays open like
+   * `sessionRequests`. Null: none waits. */
+  workTypeRequest: WorkTypeRequest | null;
   /** Automatic quit while a turn ran, and the user has not restarted it or
    * sent anything since. Offers to restart the turn. */
   interruptedTurn: boolean;
@@ -3797,6 +3836,7 @@ export const EMPTY_SESSION: SessionView = {
   questions: [],
   sessionRequests: [],
   moveRequest: null,
+  workTypeRequest: null,
   interruptedTurn: false,
   paused: false,
   unplacedSubagentEntries: {},
@@ -3819,6 +3859,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         interruptedTurn: false,
         paused: event.origin?.kind === "pause",
+        workTypeRequest: event.origin?.kind === "workType" ? null : view.workTypeRequest,
         entries: [
           ...view.entries,
           promptEntry(event),
@@ -3928,6 +3969,14 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         ...view,
         moveRequest: null,
         entries: [...view.entries, { kind: "notice", topic: "project", text: `You declined to move this session to ${event.projectName}.` }],
+      };
+    case "workTypeRequested":
+      return { ...view, workTypeRequest: event.request };
+    case "workTypeDeclined":
+      return {
+        ...view,
+        workTypeRequest: null,
+        entries: [...view.entries, { kind: "notice", topic: "workType", text: `You declined to change the work type to ${event.name}.` }],
       };
     case "modeChanged":
       return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };

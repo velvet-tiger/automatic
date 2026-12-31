@@ -25,6 +25,13 @@ struct TurnState<'a> {
     resumed_open: bool,
 }
 
+impl TurnState<'_> {
+    /// The message whose turn runs is a switch of the work type.
+    fn serves_a_switch(&self) -> bool {
+        self.prompt.is_some() && matches!(self.origin, Some(PromptOrigin::WorkType { .. }))
+    }
+}
+
 /// Reads the events in order. A failed turn closes its turn, and the
 /// `TurnStarted` of its retry opens it again. A backward scan would stop
 /// at the failed turn and miss the retry.
@@ -33,8 +40,10 @@ fn read_turns(events: &[SavedEvent]) -> TurnState<'_> {
     for saved in events {
         match &saved.event {
             // A work type switched during a turn asks for no work, so the
-            // message to restart is still the one that turn serves.
-            SessionEvent::UserPrompt { origin: Some(PromptOrigin::WorkType { .. }), .. } if state.open && !state.resumed_open => {}
+            // message to restart is still the one that turn serves. When that
+            // one is a switch itself, the later switch replaces it.
+            SessionEvent::UserPrompt { origin: Some(PromptOrigin::WorkType { .. }), .. }
+                if state.open && !state.resumed_open && !state.serves_a_switch() => {}
             SessionEvent::UserPrompt { text, attachments, origin } => {
                 state.prompt = Some((text.as_str(), attachments.as_slice()));
                 state.origin = origin.as_ref();
@@ -96,11 +105,16 @@ pub fn restartable_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile
 
 /// Who sent the message [`restartable_prompt`] returns, when it was not
 /// the user, so its restart is shown as theirs too. `None` for the user's
-/// own message, or when there is no turn to restart.
+/// own message, or when there is no turn to restart. The restart of a work
+/// type switch is Automatic's message: it is no new switch, so it must not
+/// set the type again or close a request the agent made since.
 pub fn restartable_origin(events: &[SavedEvent]) -> Option<PromptOrigin> {
     let state = read_turns(events);
     if state.resumed_open && state.prompt.is_some() {
-        state.origin.cloned()
+        match state.origin {
+            Some(PromptOrigin::WorkType { .. }) => Some(PromptOrigin::Automatic),
+            origin => origin.cloned(),
+        }
     } else {
         None
     }
@@ -153,6 +167,18 @@ mod tests {
         let events = saved(vec![prompt("Fix it"), SessionEvent::TurnStarted, switch, SessionEvent::ResumedAfterRestart { interrupted_turn: true }]);
         assert_eq!(restartable_prompt(&events).map(|(text, _)| text), Some("Fix it"));
         assert_eq!(restartable_origin(&events), None);
+    }
+
+    #[test]
+    fn a_restarted_switch_is_the_latest_one_and_does_not_switch_again() {
+        let switch = |text: &str| SessionEvent::UserPrompt {
+            text: text.into(),
+            attachments: vec![],
+            origin: Some(PromptOrigin::WorkType { chosen: None }),
+        };
+        let events = saved(vec![switch("To B"), SessionEvent::TurnStarted, switch("To C"), restarted(true)]);
+        assert_eq!(restartable_prompt(&events).map(|(text, _)| text), Some("To C"));
+        assert_eq!(restartable_origin(&events), Some(PromptOrigin::Automatic));
     }
 
     fn ended() -> SessionEvent {

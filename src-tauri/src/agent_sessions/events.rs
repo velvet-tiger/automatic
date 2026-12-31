@@ -126,6 +126,22 @@ pub struct MoveRequest {
     pub reason: String,
 }
 
+/// A change of work type that a session's agent asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTypeRequest {
+    pub request_id: String,
+    /// The type's id, its name and what it is for, as they were when the
+    /// agent asked. The change is refused when they differ since.
+    pub work_type: String,
+    pub name: String,
+    pub summary: String,
+    /// The name of the type the session had.
+    pub current: String,
+    /// Why, in the agent's words. Shown as theirs.
+    pub reason: String,
+}
+
 /// How the user answered a [`SessionRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -590,6 +606,14 @@ pub enum SessionEvent {
     /// The user declined a proposed move.
     #[serde(rename_all = "camelCase")]
     MoveDeclined { request_id: String, project: String, project_name: String },
+    /// The agent asked to change this session's work type. Nothing changes
+    /// until the user presses Change work type. It stays open past the
+    /// turn's end and a restart, until a [`SessionEvent::WorkTypeDeclined`]
+    /// or any message from [`PromptOrigin::WorkType`].
+    WorkTypeRequested { request: WorkTypeRequest },
+    /// The user declined a change of work type. `work_type` is its id.
+    #[serde(rename_all = "camelCase")]
+    WorkTypeDeclined { request_id: String, work_type: String, name: String },
     /// The user ran a git action on the session's work from Automatic's
     /// own git panels, not through the agent. Automatic records it so the
     /// chat shows that it happened; the CLI never sees it.
@@ -1127,7 +1151,25 @@ mod tests {
             folder: "/work/shop".into(),
             reason: "R".into(),
         };
+        let work_type_request = WorkTypeRequest {
+            request_id: "w1".into(),
+            work_type: "bug-fix".into(),
+            name: "Bug fix".into(),
+            summary: "S".into(),
+            current: "Explore".into(),
+            reason: "R".into(),
+        };
         let cases = [
+            (
+                SessionEvent::WorkTypeRequested { request: work_type_request },
+                json!({ "type": "workTypeRequested", "request": {
+                    "requestId": "w1", "workType": "bug-fix", "name": "Bug fix", "summary": "S", "current": "Explore", "reason": "R",
+                } }),
+            ),
+            (
+                SessionEvent::WorkTypeDeclined { request_id: "w1".into(), work_type: "bug-fix".into(), name: "Bug fix".into() },
+                json!({ "type": "workTypeDeclined", "requestId": "w1", "workType": "bug-fix", "name": "Bug fix" }),
+            ),
             (
                 SessionEvent::MoveRequested { request: move_request },
                 json!({ "type": "moveRequested", "request": {
