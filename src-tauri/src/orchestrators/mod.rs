@@ -1400,7 +1400,7 @@ mod tests {
         control.workers.lock().unwrap().push(tools::tests::worker("users", "p"));
         let mut s = started(control).await;
         let running = &s.running;
-        running.toolbox.requests().open(ORCH, "users", "t");
+        running.toolbox.requests().open(ORCH, "users", chrono::Utc::now());
 
         assert!(pause(running, ORCH).await.unwrap().paused);
         assert_eq!(running.toolbox.requests().of(ORCH, "users"), Some(requests::Request::Paused), "a session that asked it something is not answered");

@@ -1183,6 +1183,7 @@ describe("session groups", () => {
       deleted: "Test Manager was deleted",
       cannotReply: "Test Manager may not message this session",
       off: "Orchestrators were turned off before Test Manager replied",
+      overdue: "Test Manager has not replied for 30 minutes",
       missed: "A message from Test Manager could not be delivered",
       restarted: "Automatic restarted before Test Manager replied",
     };

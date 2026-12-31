@@ -56,6 +56,9 @@ pub enum WaitLoss {
     Off,
     /// Its message to this session could not be delivered.
     Missed,
+    /// It has not written for [`crate::orchestrators::requests::REPLY_LIMIT`].
+    /// It still can, and then its message starts a turn as always.
+    Overdue,
     /// Automatic restarted. Messages to orchestrators are kept in memory only.
     Restarted,
 }
