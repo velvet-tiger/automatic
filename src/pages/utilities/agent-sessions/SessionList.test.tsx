@@ -817,10 +817,11 @@ describe("SessionList in UI 2.0", () => {
     expect(dots[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("draws no second line for a row with nothing to say there", async () => {
+  it("keeps the second line's height in a project's list, as in View all", async () => {
     renderList([session({ running: true, activity: "working" })], {}, "key-app");
     await screen.findByText("Fix the build");
-    expect(row(FIX).querySelector("button")?.children).toHaveLength(1);
+    expect(row(FIX).querySelector("button")?.children).toHaveLength(2);
+    expect(row(FIX).querySelector("button")?.lastElementChild).toHaveClass("min-h-4");
   });
 
   it("keeps the second line's height for every row grouped by project", async () => {
@@ -833,17 +834,17 @@ describe("SessionList in UI 2.0", () => {
     expect(row(FIX).querySelector("button")?.lastElementChild).toHaveClass("min-h-4");
   });
 
-  it("still says On hold to screen readers when a held row has no second line", async () => {
+  it("still says On hold to screen readers when a held row's second line is empty", async () => {
     renderList([session({ onHold: true, running: true, activity: "working" })], {}, "key-app");
     await screen.findByText("Fix the build");
-    expect(screen.getByText("On hold", { selector: "li *" })).toHaveClass("sr-only");
+    expect(screen.getByText("On hold:", { selector: "li *" })).toHaveClass("sr-only");
     expect(row(FIX).querySelector('[data-session-state="onHold"]')).toBeInTheDocument();
   });
 
-  it("still says Paused to screen readers when a paused row has no second line", async () => {
+  it("still says Paused to screen readers when a paused row's second line is empty", async () => {
     renderList([session({ paused: true, running: true, activity: "waiting" })], {}, "key-app");
     await screen.findByText("Fix the build");
-    expect(screen.getByText("Paused", { selector: "li *" })).toHaveClass("sr-only");
+    expect(screen.getByText("Paused:", { selector: "li *" })).toHaveClass("sr-only");
     expect(row(FIX).querySelector('[data-session-state="paused"]')).toBeInTheDocument();
   });
 

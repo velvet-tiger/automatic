@@ -440,7 +440,7 @@ export default function SessionList() {
               onDone={() => setRenaming(null)}
             />,
           )}
-          <SessionStatus session={session} dot={!ui2} keepLine={byProject}>
+          <SessionStatus session={session} dot={!ui2} keepLine>
             {details(session, { showProject: ui2 && showProject, showVia, nested })}
           </SessionStatus>
         </div>
@@ -456,7 +456,7 @@ export default function SessionList() {
           }`}
         >
           {withDot(session, titleLine(session))}
-          <SessionStatus session={session} dot={!ui2} keepLine={byProject}>
+          <SessionStatus session={session} dot={!ui2} keepLine>
             {details(session, { showProject, showVia, nested })}
             {stage(session)}
           </SessionStatus>
