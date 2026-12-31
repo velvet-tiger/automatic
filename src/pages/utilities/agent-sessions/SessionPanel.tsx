@@ -1051,6 +1051,7 @@ export default function SessionPanel({
           projectName={projectName}
           agent={agent}
           args={input}
+          onArgsChange={setInput}
           canRun={canStartTurn}
           blockedReason={
             running ? "Wait for the agent to finish its turn, then run a skill." : "This session has ended."

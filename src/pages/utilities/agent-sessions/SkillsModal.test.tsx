@@ -2,6 +2,7 @@
  * The Skills list a session opens from its message box: it shows the
  * project's skills, runs one, and says why Run is off.
  */
+import { useState } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -12,19 +13,25 @@ import { GENERAL_WORK_TYPE } from "../../../lib/workTypes";
 function renderModal(props: Partial<Parameters<typeof SkillsModal>[0]> = {}) {
   const onRun = vi.fn();
   const onClose = vi.fn();
-  render(
-    <SkillsModal
-      project="proj-key"
-      projectName="Demo"
-      agent="claude"
-      args=""
-      canRun
-      blockedReason="Blocked for a reason"
-      onRun={onRun}
-      onClose={onClose}
-      {...props}
-    />,
-  );
+  // Holds the text as the session's message box does.
+  function Host() {
+    const [args, setArgs] = useState(props.args ?? "");
+    return (
+      <SkillsModal
+        project="proj-key"
+        projectName="Demo"
+        agent="claude"
+        canRun
+        blockedReason="Blocked for a reason"
+        onRun={onRun}
+        onClose={onClose}
+        {...props}
+        args={args}
+        onArgsChange={setArgs}
+      />
+    );
+  }
+  render(<Host />);
   return { onRun, onClose };
 }
 
@@ -51,6 +58,23 @@ describe("SkillsModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Run release-prep" }));
     expect(onRun).toHaveBeenCalledWith("/release-prep");
+  });
+
+  it("starts the context box with the message box's text, and sends what is typed there", async () => {
+    const { onRun } = renderModal({ args: "draft" });
+    await screen.findByText("git-commit");
+    const context = screen.getByLabelText("Context (optional)");
+    expect(context).toHaveValue("draft");
+    fireEvent.change(context, { target: { value: "only the docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run git-commit" }));
+    expect(onRun).toHaveBeenCalledWith("/git-commit only the docs");
+  });
+
+  it("keeps the context box open to edits while Run is off", async () => {
+    renderModal({ canRun: false });
+    await screen.findByText("git-commit");
+    fireEvent.change(screen.getByLabelText("Context (optional)"), { target: { value: "for later" } });
+    expect(screen.getByLabelText("Context (optional)")).toHaveValue("for later");
   });
 
   it("lists the library skills the project lacks on the Library tab, and runs one by its text", async () => {

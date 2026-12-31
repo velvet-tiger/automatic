@@ -1068,6 +1068,7 @@ export default function NewSession({
           projectName={projectName}
           agent={agent}
           args={text}
+          onArgsChange={setText}
           canRun={canSend && !busy}
           blockedReason={startBlockedReason(setup, workTypeReady, inWorktree)}
           workType={{ value: workType.id, types: workTypes.types, onChange: pickWorkType }}

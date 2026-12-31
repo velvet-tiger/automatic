@@ -19,6 +19,7 @@ All notable changes to Automatic are documented here.
 
 ### Changed
 
+- The Skills list in a session has a Context box, where you can tell a skill what to work on before you run it. It starts with the text from the message box.
 - You can switch the work type of an open session from the message box. Its agent gets a message with the new instructions. Effort and worktree stay as they are.
 - You can attach larger files to a chat message: 100 MB for each file and 250 MB in all, up from 20 MB and 50 MB. An image over 3.75 MB is no longer refused. The agent opens it from its path.
 - Terminal in the right panel opens there, not in the bottom panel. It is a plain shell in your home folder, whatever project or session is open.
