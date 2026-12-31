@@ -266,7 +266,7 @@ export default function SessionPanel({
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
-  const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
+  const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest, stopFollowing } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
   // A session that moved project or switched agent has no CLI session yet;
   // Resume starts a new one, and the next message hands over.
@@ -1018,7 +1018,7 @@ export default function SessionPanel({
           changes={orchestratorScope === null ? { sessionId: session.id, projectKey: session.project, agent: session.agent, repositories: session.repositories, turnActive: turnRunning } : null}
           subagents={sidebarSubagents(view.entries)}
           onShowSubagent={(id) => {
-            if (conversationRef.current) revealSubagent(conversationRef.current, id);
+            if (conversationRef.current && revealSubagent(conversationRef.current, id)) stopFollowing();
           }}
         >
           <PinnedPanels />
