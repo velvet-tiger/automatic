@@ -92,6 +92,7 @@ pub mod session;
 pub mod session_git;
 pub mod session_merge_queue;
 pub mod set_merge;
+pub mod server_tools;
 pub mod session_requests;
 pub mod setup;
 pub mod transcript;

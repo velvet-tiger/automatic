@@ -243,8 +243,7 @@ describe("ServersPanel", () => {
     await waitFor(() => expect(calls("start_dev_server")).toEqual([["start_dev_server", { project: PROJECT_KEY, id: "s2" }]]));
 
     fireEvent.click(screen.getByRole("button", { name: "Restart Vite" }));
-    await waitFor(() => expect(calls("stop_dev_server")).toEqual([["stop_dev_server", { id: "s1" }]]));
-    await waitFor(() => expect(calls("start_dev_server")).toHaveLength(2));
+    await waitFor(() => expect(calls("restart_dev_server")).toEqual([["restart_dev_server", { project: PROJECT_KEY, id: "s1" }]]));
 
     fireEvent.click(screen.getByRole("button", { name: "Open Vite" }));
     await waitFor(() => expect(openUrl).toHaveBeenCalledWith("http://localhost:1420/"));
@@ -254,6 +253,12 @@ describe("ServersPanel", () => {
     expect(spies.insert).toHaveBeenCalledWith(
       'The dev server "Web" logged this:\n\n```\nstarting\nError: DATABASE_URL is not set\n```',
     );
+  });
+
+  it("says when a server runs in a session's worktree", async () => {
+    await mockRail({ list_dev_server_statuses: [{ ...vite, checkout: "/work/app/.automatic/worktrees/session-1" }] });
+    renderInRail(<ServersPanel />);
+    expect(await screen.findByText("localhost:1420 in worktree session-1")).toBeInTheDocument();
   });
 });
 

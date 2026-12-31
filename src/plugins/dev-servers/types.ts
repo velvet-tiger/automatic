@@ -136,21 +136,28 @@ export function serverDisplayName(server: { name: string; package_manager: Packa
 }
 
 /**
- * The muted detail line under a server's name: command line, subdirectory
- * and pid, joined by " — ". The command is left out when the shown name
+ * The muted detail line under a server's name: command line, subdirectory,
+ * worktree and pid, joined by " — ". The command is left out when the shown name
  * already is the command (a nameless server), so it does not show twice.
  * `name` is the name as shown, i.e. after `serverDisplayName`.
  */
 export function describeServerDetails(
-  server: { name: string; package_manager: PackageManager; script: string; subdirectory: string },
+  server: { name: string; package_manager: PackageManager; script: string; subdirectory: string; checkout?: string | null },
   pid?: number | null
 ): string {
   const command = describeServerCommand(server);
   const parts: string[] = [];
   if (server.name.trim() !== command.trim()) parts.push(command);
   if (server.subdirectory) parts.push(server.subdirectory);
+  const worktree = serverWorktree(server.checkout);
+  if (pid && worktree) parts.push(`worktree ${worktree}`);
   if (pid) parts.push(`pid ${pid}`);
   return parts.join(" — ");
+}
+
+/** The name of the session worktree in a server's `checkout`, or null for the project folder. */
+export function serverWorktree(checkout: string | null | undefined): string | null {
+  return checkout?.match(/[\\/]\.automatic[\\/]worktrees[\\/](.+)$/)?.[1] ?? null;
 }
 
 export interface ServerConfig {
@@ -176,6 +183,8 @@ export interface DevServerStatus {
   running: boolean;
   pid?: number | null;
   started_at?: string | null;
+  /** The checkout it was last started in: the project folder or a session's worktree. */
+  checkout?: string | null;
   /** When the server was configured (RFC 3339). Absent for old configs. */
   created_at?: string | null;
   exit_code?: number | null;

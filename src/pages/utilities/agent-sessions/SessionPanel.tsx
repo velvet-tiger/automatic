@@ -96,6 +96,7 @@ import SessionFileRefActions from "./SessionFileRefActions";
 import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
+import ServerStartCard from "./ServerStartCard";
 import WorkTypeRequestCard from "./WorkTypeRequestCard";
 import WorkTypeSelect from "./WorkTypeSelect";
 import { useFileDrop } from "./useFileDrop";
@@ -592,7 +593,7 @@ export default function SessionPanel({
   // settles after the turn's end has scrolled, so it would land out of view.
   useEffect(() => {
     follow();
-  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.workTypeRequest, view.turnActive, nextStep]);
+  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.workTypeRequest, view.serverStarts, view.turnActive, nextStep]);
   // An error answers something the user did, and shows below the last
   // message. Out of view, their click would seem to do nothing, so it is
   // shown even when they were reading earlier text.
@@ -807,6 +808,9 @@ export default function SessionPanel({
                   blocked={workTypeBlocked}
                 />
               )}
+              {view.serverStarts.map((request) => (
+                <ServerStartCard key={request.requestId} sessionId={session.id} request={request} />
+              ))}
               {compacting && (
                 <p className="flex items-center gap-2 text-[13px] text-text-muted">
                   <Loader2 size={13} className="animate-spin" />

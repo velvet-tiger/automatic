@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::types::{DevServerStatus, LogLine, PackageManager, ScriptSuggestion, ServerConfig};
-use super::{detect, process, registry, suggestions};
+use super::{detect, process, registry, suggestions, Checkout};
 use crate::node_runtime::{self, NodeSelection};
 
 fn resolve_dir(project_dir: &str, subdirectory: Option<&str>) -> PathBuf {
@@ -31,7 +31,7 @@ fn with_local_key(status: DevServerStatus) -> Result<DevServerStatus, String> {
         .ok_or_else(|| "Dev server status vanished while its key was looked up".to_string())
 }
 
-fn project_directory(project: &str) -> Result<String, String> {
+pub(crate) fn project_directory(project: &str) -> Result<String, String> {
     let raw = crate::core::read_project(project)?;
     let parsed: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Corrupt project '{}': {}", project, e))?;
@@ -96,12 +96,36 @@ pub async fn start_dev_server(project: String, id: String) -> Result<DevServerSt
     let project = crate::core::project_store_local_key(&project)?;
     tokio::task::spawn_blocking(move || {
         let config = registry::find_config(&project, &id)?;
-        let directory = project_directory(&project)?;
-        let node = select_node(&directory, &config)?;
-        with_local_key(process::start(&project, &directory, &config, &node)?)
+        start_in(&project, &config, Checkout::from(project_directory(&project)?.as_str()))
     })
     .await
     .map_err(|e| format!("start_dev_server task join error: {e}"))?
+}
+
+/// Stop a server and start it again in the checkout it ran in, so one an
+/// agent started in its worktree stays there. When that worktree is gone,
+/// it starts in the project folder.
+#[tauri::command]
+pub async fn restart_dev_server(project: String, id: String) -> Result<DevServerStatus, String> {
+    let project = crate::core::project_store_local_key(&project)?;
+    tokio::task::spawn_blocking(move || {
+        let config = registry::find_config(&project, &id)?;
+        let checkout = match process::checkout_of(&id).filter(|checkout| checkout.root().is_dir()) {
+            Some(checkout) => checkout,
+            None => Checkout::from(project_directory(&project)?.as_str()),
+        };
+        process::stop(&id)?;
+        start_in(&project, &config, checkout)
+    })
+    .await
+    .map_err(|e| format!("restart_dev_server task join error: {e}"))?
+}
+
+/// Start `config`, a server of the project with the store key `project`, in
+/// `checkout`. Blocks for a few seconds, see [`process::start`].
+pub(crate) fn start_in(project: &str, config: &ServerConfig, checkout: Checkout) -> Result<DevServerStatus, String> {
+    let node = select_node(&checkout, config)?;
+    with_local_key(process::start(project, checkout, config, &node)?)
 }
 
 /// The Node to run a server with. Only consults nvm when the user has turned
@@ -109,7 +133,7 @@ pub async fn start_dev_server(project: String, id: String) -> Result<DevServerSt
 ///
 /// Settings that cannot be read count as nvm off, so a damaged settings file
 /// does not stop servers from starting. The app's banner reports the file.
-fn select_node(project_dir: &str, config: &ServerConfig) -> Result<NodeSelection, String> {
+fn select_node(checkout: &Checkout, config: &ServerConfig) -> Result<NodeSelection, String> {
     let nvm_enabled = match crate::core::read_settings() {
         Ok(settings) => settings.nvm_enabled,
         Err(e) => {
@@ -117,15 +141,15 @@ fn select_node(project_dir: &str, config: &ServerConfig) -> Result<NodeSelection
             false
         }
     };
-    if !nvm_enabled || project_dir.trim().is_empty() {
+    if !nvm_enabled || checkout.root().as_os_str().is_empty() {
         return Ok(NodeSelection::NotRequested);
     }
-    let working_dir = resolve_dir(project_dir, Some(&config.subdirectory));
+    let working_dir = checkout.folder_for(&config.subdirectory)?;
     let selected = node_runtime::default_nvm_dir()
         .ok_or_else(|| {
             "Could not find the home directory to locate nvm. Set NVM_DIR before starting Automatic.".to_string()
         })
-        .and_then(|nvm_dir| node_runtime::select_node(&working_dir, Path::new(project_dir), &nvm_dir));
+        .and_then(|nvm_dir| node_runtime::select_node(&working_dir, checkout.root(), &nvm_dir));
     node_for_runner(config.package_manager, selected)
 }
 
@@ -239,7 +263,7 @@ mod tests {
             settings.nvm_enabled = true;
             crate::core::write_settings(&settings).unwrap();
 
-            let dir = project.path().to_str().unwrap();
+            let dir = &Checkout::from(project.path().to_str().unwrap());
             let make = ServerConfig { package_manager: PackageManager::Make, ..sample() };
             assert!(matches!(select_node(dir, &make), Ok(NodeSelection::Unavailable(_))));
             assert!(select_node(dir, &sample()).is_err());

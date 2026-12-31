@@ -25,6 +25,7 @@ use std::os::unix::process::CommandExt;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
+use super::checkout::Checkout;
 use super::registry;
 use crate::node_runtime::NodeSelection;
 use super::types::{DevServerStatus, LogLine, LogStream, ServerConfig};
@@ -70,6 +71,10 @@ struct RunningServer {
     /// server's displayed script/directory/port stays accurate even if the
     /// persisted config is edited afterwards.
     config: ServerConfig,
+    /// The copy of the project it runs in, so a restart keeps it there.
+    checkout: Checkout,
+    /// The folder the process was started in.
+    working_dir: PathBuf,
     child: Child,
     pid: u32,
     started_at: String,
@@ -310,6 +315,7 @@ fn status_from_config(project: &str, config: &ServerConfig) -> DevServerStatus {
         running: false,
         pid: None,
         started_at: None,
+        checkout: None,
         created_at: non_empty(&config.created_at),
         exit_code: None,
         urls: Vec::new(),
@@ -335,6 +341,7 @@ fn status_from_running(id: &str, running: &mut RunningServer) -> DevServerStatus
         running: is_running,
         pid: if is_running { Some(running.pid) } else { None },
         started_at: Some(running.started_at.clone()),
+        checkout: Some(running.checkout.root().to_string_lossy().into_owned()),
         created_at: non_empty(&running.config.created_at),
         exit_code: exit_status.and_then(|s| s.code()),
         urls: running.urls.lock().unwrap().clone(),
@@ -342,7 +349,7 @@ fn status_from_running(id: &str, running: &mut RunningServer) -> DevServerStatus
     }
 }
 
-/// Start a configured server, using the Node chosen in `node` (see
+/// Start a configured server in `checkout`, using the Node chosen in `node` (see
 /// `node_runtime`). Fails if it is already running, if the
 /// package manager binary cannot be found on `$PATH`, if the resolved
 /// working directory does not exist, or if a port is configured and
@@ -356,31 +363,28 @@ fn status_from_running(id: &str, running: &mut RunningServer) -> DevServerStatus
 /// UI thread.
 pub fn start(
     project: &str,
-    project_dir: &str,
+    checkout: impl Into<Checkout>,
     config: &ServerConfig,
     node: &NodeSelection,
 ) -> Result<DevServerStatus, String> {
-    start_with_grace(project, project_dir, config, node, START_GRACE)
+    start_with_grace(project, checkout, config, node, START_GRACE)
 }
 
 /// `start` with an explicit watch window, so tests can exercise the
 /// early-crash and late-crash paths without waiting the full default.
 fn start_with_grace(
     project: &str,
-    project_dir: &str,
+    checkout: impl Into<Checkout>,
     config: &ServerConfig,
     node: &NodeSelection,
     grace: Duration,
 ) -> Result<DevServerStatus, String> {
-    if project_dir.trim().is_empty() {
+    let checkout = checkout.into();
+    if checkout.root().to_string_lossy().trim().is_empty() {
         return Err("This project has no directory set".into());
     }
 
-    let working_dir = if config.subdirectory.trim().is_empty() {
-        PathBuf::from(project_dir)
-    } else {
-        PathBuf::from(project_dir).join(&config.subdirectory)
-    };
+    let working_dir = checkout.folder_for(&config.subdirectory)?;
     if !working_dir.is_dir() {
         return Err(format!("Directory '{}' does not exist", working_dir.display()));
     }
@@ -396,7 +400,7 @@ fn start_with_grace(
     let mut map = processes().lock().unwrap();
     if let Some(existing) = map.get_mut(&config.id) {
         if matches!(existing.child.try_wait(), Ok(None)) {
-            return Err(format!("'{}' is already running", config.display_name()));
+            return Err(format!("'{}' is already running in {}", config.display_name(), existing.checkout.root().display()));
         }
     }
 
@@ -466,6 +470,8 @@ fn start_with_grace(
     let running = RunningServer {
         project: project.to_string(),
         config: config.clone(),
+        checkout,
+        working_dir,
         child,
         pid,
         started_at: chrono::Utc::now().to_rfc3339(),
@@ -628,6 +634,33 @@ pub fn stop(id: &str) -> Result<DevServerStatus, String> {
     }
 
     Ok(status_from_running(id, running))
+}
+
+/// The checkout the server `id` was last started in, if it was.
+pub fn checkout_of(id: &str) -> Option<Checkout> {
+    processes().lock().unwrap().get(id).map(|running| running.checkout.clone())
+}
+
+/// Stop every server running in `folder` or a folder inside it, before
+/// `folder` is removed. Returns the names of the ones it stopped.
+pub fn stop_inside(folder: &Path) -> Vec<String> {
+    // Paths are compared with links resolved, as on macOS `/tmp` is a link.
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder = canonical(folder);
+    let mut map = processes().lock().unwrap();
+    let mut stopped = Vec::new();
+    for running in map.values_mut() {
+        if canonical(&running.working_dir).starts_with(&folder) && matches!(running.child.try_wait(), Ok(None)) {
+            terminate_and_wait(&mut running.child, running.pid);
+            stopped.push(running.config.display_name());
+        }
+    }
+    stopped
+}
+
+/// A log line without terminal colour codes.
+pub fn plain_line(text: &str) -> String {
+    ANSI_ESCAPE_RE.replace_all(text, "").into_owned()
 }
 
 /// Statuses for a set of configs known to belong to `project` (its store
@@ -1196,6 +1229,8 @@ mod tests {
             RunningServer {
                 project: "vel-160-old".to_string(),
                 config: config.clone(),
+                checkout: Checkout::from("/work"),
+                working_dir: PathBuf::from("/work"),
                 child,
                 pid,
                 started_at: String::new(),
@@ -1230,6 +1265,8 @@ mod tests {
             RunningServer {
                 project: "identity-legacy-name".to_string(),
                 config: config.clone(),
+                checkout: Checkout::from("/work"),
+                working_dir: PathBuf::from("/work"),
                 child,
                 pid,
                 started_at: String::new(),
@@ -1583,5 +1620,38 @@ mod tests {
             .output()
             .map(|o| !o.stdout.is_empty())
             .unwrap_or(false)
+    }
+
+    /// A server started in a worktree says so, and is stopped before its
+    /// folder goes, while one elsewhere keeps running.
+    #[cfg(unix)]
+    #[test]
+    fn servers_inside_a_folder_are_stopped_and_others_are_not() {
+        let command = |id: &str| ServerConfig {
+            id: id.to_string(),
+            package_manager: PackageManager::Command,
+            script: "sleep 30".to_string(),
+            ..config_created_at("")
+        };
+        let (inside, outside) = (command("test-stop-inside"), command("test-stop-outside"));
+        let (worktree, other) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+        let root = |dir: &TempDir| dir.path().to_str().unwrap().to_string();
+        for (config, dir) in [(&inside, &worktree), (&outside, &other)] {
+            let status =
+                start_with_grace("p", root(dir).as_str(), config, &NodeSelection::NotRequested, Duration::from_millis(100)).unwrap();
+            assert_eq!(status.checkout, Some(root(dir)));
+        }
+        let again = start("p", root(&other).as_str(), &inside, &NodeSelection::NotRequested).unwrap_err();
+        assert!(again.contains(&root(&worktree)), "it names where the server runs: {again}");
+        assert_eq!(checkout_of(&inside.id), Some(Checkout::from(root(&worktree).as_str())));
+
+        assert_eq!(stop_inside(worktree.path()), ["dev"]);
+        assert!(stop_inside(worktree.path()).is_empty(), "a repeat stops nothing");
+        let running = |config: &ServerConfig| list_statuses("p", &[], std::slice::from_ref(config))[0].running;
+        assert!(!running(&inside) && running(&outside));
+
+        stop(&outside.id).unwrap();
+        forget(&inside.id).unwrap();
+        forget(&outside.id).unwrap();
     }
 }

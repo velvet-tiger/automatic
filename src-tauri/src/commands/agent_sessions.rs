@@ -1941,6 +1941,8 @@ struct LaunchReads {
     git_plugin: bool,
     /// The Scripts plugin is on.
     scripts_plugin: bool,
+    /// The Dev Servers plugin is on.
+    servers_plugin: bool,
 }
 
 /// What the agent is told about `record` when it launches. Reads the
@@ -1987,6 +1989,9 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
     let scripts_plugin = crate::core::is_app_plugin_enabled(crate::plugins::scripts::PLUGIN_ID)
         .map_err(|e| log("the Scripts plugin setting", e))
         .unwrap_or(false);
+    let servers_plugin = crate::core::is_app_plugin_enabled(crate::plugins::dev_servers::PLUGIN_ID)
+        .map_err(|e| log("the Dev Servers plugin setting", e))
+        .unwrap_or(false);
     LaunchReads {
         project_name,
         main_checkout,
@@ -1997,6 +2002,7 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
         orchestrators_on,
         git_plugin,
         scripts_plugin,
+        servers_plugin,
     }
 }
 
@@ -2056,6 +2062,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
             || (record.runs_in_set() && reads.archive_setting_on),
         git_plugin: reads.git_plugin,
         scripts_plugin: reads.scripts_plugin,
+        servers_plugin: reads.servers_plugin,
         // Known only once the launch has the tools; see `launch_spec_for`.
         can_request_sessions: false,
         orchestrators_on: reads.orchestrators_on,
@@ -2605,6 +2612,10 @@ pub(super) fn remove_checkout_of(
     let parsed: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", record.project, e))?;
     let folder = PathBuf::from(&record.folder);
+    // A dev server an agent started here would keep running with no code.
+    if !in_use() {
+        crate::plugins::dev_servers::process::stop_inside(&folder);
+    }
     let mut removal =
         crate::sync::undo_session_worktree(&parsed, &folder, branch, record.worktree_start_branch.as_deref(), at_start, in_use, remember);
     let folder_gone = matches!(
@@ -4561,6 +4572,7 @@ esac
             orchestrators_on: true,
             git_plugin: true,
             scripts_plugin: true,
+            servers_plugin: true,
         }
     }
 
@@ -4591,6 +4603,7 @@ esac
                 archive_removes_worktree: true,
                 git_plugin: true,
                 scripts_plugin: true,
+                servers_plugin: true,
                 can_request_sessions: false,
                 orchestrators_on: true,
             }

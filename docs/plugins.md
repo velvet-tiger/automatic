@@ -314,6 +314,18 @@ Scripts (`src-tauri/src/plugins/scripts/`, `src/plugins/scripts/`) lists the com
 
 **Agents** read the list with the `automatic_list_scripts` MCP tool. It leaves out hidden scripts, covers only the folder's own project, runs nothing, and is refused while the plugin is off. Scripts run with the terminal's Node, not the version chosen by "Use nvm for Dev Servers".
 
+## Dev Servers: agent sessions
+
+An agent session can use the project's saved servers through the `automatic-sessions` MCP server: `list_dev_servers`, `start_dev_server`, `stop_dev_server` and `read_dev_server_log`. That server runs inside the app, where the processes are tracked. The `automatic` server is a separate process and cannot see them.
+
+- A saved server often runs a script from the checkout, such as `npm run dev`, and the agent can edit that file. So a start asks the user with a card in the chat, in every permission mode except Allow all. The card shows the command and folder, and the start is refused when either changed since.
+- Stopping a server and reading its log need no approval. An agent cannot add or edit a server.
+- Start and stop are refused in the Plan and Read only modes. Orchestrator runs and their workers do not get the tools.
+- A server starts in the session's worktree by default, or in the main checkout when the agent asks. Each saved server runs once at a time.
+- Restart keeps a server in the checkout it ran in. Removing a session's worktree first stops the servers running in it.
+
+The app's side is `src-tauri/src/commands/session_servers.rs`.
+
 ## Dev Servers: Node version selection
 
 Dev Servers run `npm`, `pnpm` or `yarn` directly, with the `PATH` captured once at startup by `src-tauri/src/path_env.rs`. That `PATH` comes from the user's login shell in their home directory. It does not follow a project's `.nvmrc`.

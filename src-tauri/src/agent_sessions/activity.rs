@@ -48,11 +48,11 @@ pub enum Attention {
 /// one is open, or a session that resumes in Waiting, stays quiet. A turn
 /// the user cancelled stays quiet too: the user is already there. Both
 /// states are the agent's own ([`Activity::agent_state`]), so an open
-/// session request hides none of this. Each session request, proposed move
-/// and work type request calls for the user by itself, whatever the agent
+/// session request hides none of this. Each session request, proposed move,
+/// work type request and server start request calls for the user by itself, whatever the agent
 /// is doing.
 pub fn attention_for(before: SessionActivity, after: SessionActivity, event: &SessionEvent) -> Option<Attention> {
-    if matches!(event, SessionEvent::SessionRequested { .. } | SessionEvent::MoveRequested { .. } | SessionEvent::WorkTypeRequested { .. }) {
+    if matches!(event, SessionEvent::SessionRequested { .. } | SessionEvent::MoveRequested { .. } | SessionEvent::WorkTypeRequested { .. } | SessionEvent::ServerStartRequested { .. }) {
         return Some(Attention::NeedsApproval);
     }
     if before == after {
@@ -103,7 +103,8 @@ impl OpenTask {
 /// that resumes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpenRequests {
-    /// The ids of the session requests and the proposed move.
+    /// The ids of the session requests, the proposed move and the dev
+    /// servers to start.
     pub ids: Vec<String>,
     /// The agent asked for another work type.
     pub work_type: bool,
@@ -126,8 +127,8 @@ pub struct Activity {
     /// that asked. `None`: the main agent asked.
     approvals: HashMap<String, Option<String>>,
     questions: HashMap<String, Option<String>>,
-    /// New sessions the agent asked the user to start, and the move it
-    /// proposed, by request id. They wait for the user past the end of the turn.
+    /// New sessions and dev servers the agent asked the user to start, and
+    /// the move it proposed, by request id. They wait for the user past the end of the turn.
     session_requests: HashSet<String>,
     /// The agent asked for another work type, and the user has not answered.
     /// Apart from `session_requests`, because a switch closes it by no id.
@@ -305,11 +306,16 @@ impl Activity {
             SessionEvent::MoveRequested { request } => {
                 self.session_requests.insert(request.request_id.clone());
             }
+            SessionEvent::ServerStartRequested { request } => {
+                self.session_requests.insert(request.request_id.clone());
+            }
             SessionEvent::WorkTypeRequested { .. } => self.work_type_requested = true,
             SessionEvent::WorkTypeDeclined { .. } => self.work_type_requested = false,
             // A move by hand restarts the session, whose launch leaves the
             // proposal out.
-            SessionEvent::SessionRequestClosed { request_id, .. } | SessionEvent::MoveDeclined { request_id, .. } => {
+            SessionEvent::SessionRequestClosed { request_id, .. }
+            | SessionEvent::MoveDeclined { request_id, .. }
+            | SessionEvent::ServerStartClosed { request_id, .. } => {
                 self.session_requests.remove(request_id);
             }
             SessionEvent::PermissionResolved { request_id } => {

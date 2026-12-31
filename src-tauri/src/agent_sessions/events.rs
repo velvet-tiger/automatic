@@ -142,6 +142,23 @@ pub struct WorkTypeRequest {
     pub reason: String,
 }
 
+/// A saved dev server that a session's agent asked to start. The start is
+/// refused when it would no longer run what the card showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStartRequest {
+    pub request_id: String,
+    /// The saved server's id, and its name and command when asked.
+    pub server_id: String,
+    pub name: String,
+    pub command: String,
+    /// The code it runs, and the folder the command runs in.
+    pub checkout: super::server_tools::ServerCheckout,
+    pub folder: String,
+    /// Why, in the agent's words. Shown as theirs.
+    pub reason: String,
+}
+
 /// How the user answered a [`SessionRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -614,6 +631,14 @@ pub enum SessionEvent {
     /// The user declined a change of work type. `work_type` is its id.
     #[serde(rename_all = "camelCase")]
     WorkTypeDeclined { request_id: String, work_type: String, name: String },
+    /// The agent asked to start a saved dev server. Nothing starts until the
+    /// user presses Start server. It stays open past the turn's end and a
+    /// restart, until a [`SessionEvent::ServerStartClosed`].
+    ServerStartRequested { request: ServerStartRequest },
+    /// The user answered a request to start a dev server. `started`: it
+    /// runs. `false`: they declined.
+    #[serde(rename_all = "camelCase")]
+    ServerStartClosed { request_id: String, server_id: String, name: String, started: bool },
     /// The user ran a git action on the session's work from Automatic's
     /// own git panels, not through the agent. Automatic records it so the
     /// chat shows that it happened; the CLI never sees it.
@@ -1159,7 +1184,27 @@ mod tests {
             current: "Explore".into(),
             reason: "R".into(),
         };
+        let server_request = ServerStartRequest {
+            request_id: "d1".into(),
+            server_id: "web-id".into(),
+            name: "web".into(),
+            command: "npm run dev".into(),
+            checkout: crate::agent_sessions::server_tools::ServerCheckout::Session,
+            folder: "/work/shop".into(),
+            reason: "R".into(),
+        };
         let cases = [
+            (
+                SessionEvent::ServerStartRequested { request: server_request },
+                json!({ "type": "serverStartRequested", "request": {
+                    "requestId": "d1", "serverId": "web-id", "name": "web", "command": "npm run dev",
+                    "checkout": "session", "folder": "/work/shop", "reason": "R",
+                } }),
+            ),
+            (
+                SessionEvent::ServerStartClosed { request_id: "d1".into(), server_id: "web-id".into(), name: "web".into(), started: true },
+                json!({ "type": "serverStartClosed", "requestId": "d1", "serverId": "web-id", "name": "web", "started": true }),
+            ),
             (
                 SessionEvent::WorkTypeRequested { request: work_type_request },
                 json!({ "type": "workTypeRequested", "request": {

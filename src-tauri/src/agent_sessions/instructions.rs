@@ -105,9 +105,20 @@ commands, or a push of another branch, as ```bash blocks.";
 /// For a session whose project has the Scripts plugin on. It follows
 /// [`WINDOW_TAIL`], whose bash block rule it builds on.
 const WINDOW_SCRIPTS: &str = "\
-- The Scripts plugin is on. When the user asks what they can run, or needs a build, test or similar \
-command, call `automatic_list_scripts` and offer those, each as a ```bash block. If a script's `folder` \
-is not the session folder, start its command with a `cd` there.";
+- The Scripts plugin is on. Call `automatic_list_scripts` before you ask the user to run, test or \
+check anything, and when they ask what they can run. When your work is ready to try, offer the \
+script that shows it. Give each command as a ```bash block, never only in your text. If a script's \
+`folder` is not the session folder, start its command with a `cd` there.";
+
+/// For a session with the dev server tools whose project can have servers.
+/// The tools' descriptions repeat the essentials, for the reason
+/// [`WINDOW_START_SESSION`] gives.
+const WINDOW_SERVERS: &str = "\
+- The Dev Servers plugin is on. Use the `automatic-sessions` tools `list_dev_servers`, \
+`start_dev_server`, `stop_dev_server` and `read_dev_server_log` for the servers the user saved, not \
+your own shell. Unless the session is in Allow all, a start only asks the user. If you need the \
+server, end your turn: a message says when it runs. A server starts with this session's code unless you pass \
+`main` as the `checkout`. Stop only a server you started, or one the user asks you to stop.";
 
 /// For a session with the `start_session` tool. Essentials are repeated in
 /// the tool's own description, because Claude keeps its first launch's
@@ -226,6 +237,9 @@ pub struct SessionFacts {
     pub git_plugin: bool,
     /// The Scripts plugin was on when the session launched.
     pub scripts_plugin: bool,
+    /// The Dev Servers plugin was on when the session launched. Its line
+    /// needs the tools too.
+    pub servers_plugin: bool,
     /// The session has the tools of the `automatic-sessions` server, such as
     /// `start_session`.
     pub can_request_sessions: bool,
@@ -274,6 +288,9 @@ pub fn window_behaviour(facts: &SessionFacts) -> String {
     }
     if facts.scripts_plugin {
         parts.push(WINDOW_SCRIPTS);
+    }
+    if facts.servers_plugin && facts.can_request_sessions {
+        parts.push(WINDOW_SERVERS);
     }
     let mut sections = vec![parts.join("\n")];
     if facts.can_request_sessions {
@@ -483,6 +500,7 @@ mod tests {
             archive_removes_worktree: true,
             git_plugin: true,
             scripts_plugin: true,
+            servers_plugin: true,
             can_request_sessions: true,
             orchestrators_on: true,
         }
@@ -524,6 +542,14 @@ mod tests {
         assert!(!session_instructions(&facts).contains("automatic_list_scripts"), "the tool refuses while the plugin is off");
     }
 
+    #[test]
+    fn the_servers_line_needs_the_plugin_and_the_tools() {
+        for (servers_plugin, can_request_sessions) in [(true, true), (true, false), (false, true)] {
+            let text = session_instructions(&SessionFacts { servers_plugin, can_request_sessions, ..all_facts(0) });
+            assert_eq!(text.contains("`start_dev_server`"), servers_plugin && can_request_sessions);
+        }
+    }
+
     /// The card reads these exact words (`GIT_TASKS` in `sessionGitLogic.ts`).
     #[test]
     fn the_git_line_names_the_card_words() {
@@ -557,7 +583,7 @@ mod tests {
     fn every_fact_is_rendered_after_the_fixed_text() {
         let text = session_instructions(&all_facts(2));
         assert!(text.starts_with(SESSION_INSTRUCTIONS));
-        assert!(text.ends_with(&format!("{WINDOW_TAIL}\n{WINDOW_GIT}\n{WINDOW_SCRIPTS}\n\n{WINDOW_START_SESSION}\n\n{WINDOW_ORCHESTRATORS}")));
+        assert!(text.ends_with(&format!("{WINDOW_TAIL}\n{WINDOW_GIT}\n{WINDOW_SCRIPTS}\n{WINDOW_SERVERS}\n\n{WINDOW_START_SESSION}\n\n{WINDOW_ORCHESTRATORS}")));
         for part in [
             "The project is \"Web shop\". Automatic manages it.",
             "when you leave out the `project` argument.",
@@ -629,6 +655,7 @@ mod tests {
             archive_removes_worktree: false,
             git_plugin: false,
             scripts_plugin: false,
+            servers_plugin: false,
             can_request_sessions: false,
             orchestrators_on: false,
         };
@@ -694,11 +721,11 @@ mod tests {
     fn the_text_with_every_fact_stays_short() {
         // The text rides in the system prompt on every turn. The budget
         // allows the fixed text, all facts, 20 short paths, the terminal
-        // lines, the Git and Scripts plugin lines and the sections on starting other
+        // lines, the Git, Scripts and Dev Servers plugin lines and the sections on starting other
         // sessions, moving this one, its work type and orchestrators; growing it should be a choice,
         // not a side effect.
         let text = session_instructions(&all_facts(MAX_LISTED_FILES));
-        assert!(text.chars().count() < 6_850, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 7_600, "{} characters", text.chars().count());
     }
 
     #[test]
@@ -720,13 +747,14 @@ mod tests {
             archive_removes_worktree: true,
             git_plugin: true,
             scripts_plugin: true,
+            servers_plugin: true,
             can_request_sessions: true,
             orchestrators_on: true,
         };
         let text = session_instructions(&facts);
         // Well under Windows' 32,767-character command line, should the
         // text ever go back on one.
-        assert!(text.chars().count() < 13_200, "{} characters", text.chars().count());
+        assert!(text.chars().count() < 13_950, "{} characters", text.chars().count());
     }
 
     fn repository(name: &str, branch: Option<&str>) -> RepositoryFacts {

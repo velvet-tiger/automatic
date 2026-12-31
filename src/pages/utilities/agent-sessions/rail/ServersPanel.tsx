@@ -5,6 +5,7 @@ import { logLinesBlock, LOG_LINES_TO_ADD, serverFailed } from "../../../../lib/c
 import {
   formatServerUrlLabel,
   serverDisplayName,
+  serverWorktree,
   type DevServerStatus,
   type LogLine,
 } from "../../../../plugins/dev-servers/types";
@@ -30,17 +31,15 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
   if (rail.servers.status === "loading") return <Muted>Loading the dev servers</Muted>;
   if (rail.servers.status === "failed") return <Note tone="error">Could not read the dev servers: {rail.servers.error}</Note>;
 
-  const run = async (status: DevServerStatus, steps: ("stop" | "start")[]) => {
+  const run = async (status: DevServerStatus, step: "start" | "stop" | "restart") => {
     setBusy(status.id);
     setError(null);
     try {
-      for (const step of steps) {
-        if (step === "stop") await invoke("stop_dev_server", { id: status.id });
-        else await invoke("start_dev_server", { project: rail.projectKey, id: status.id });
-      }
+      if (step === "stop") await invoke("stop_dev_server", { id: status.id });
+      else await invoke(`${step}_dev_server`, { project: rail.projectKey, id: status.id });
       await rail.reloadServers();
     } catch (e: unknown) {
-      setError(`Could not ${steps.length > 1 ? "restart" : steps[0]} ${serverDisplayName(status)}: ${checkErrorText(e)}`);
+      setError(`Could not ${step} ${serverDisplayName(status)}: ${checkErrorText(e)}`);
     } finally {
       setBusy(null);
     }
@@ -67,11 +66,11 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
                   )}
                   {status.running ? (
                     <>
-                      <Act aria-label={`Restart ${name}`} disabled={busy !== null} onClick={() => void run(status, ["stop", "start"])}>Restart</Act>
-                      <Act aria-label={`Stop ${name}`} disabled={busy !== null} onClick={() => void run(status, ["stop"])}>Stop</Act>
+                      <Act aria-label={`Restart ${name}`} disabled={busy !== null} onClick={() => void run(status, "restart")}>Restart</Act>
+                      <Act aria-label={`Stop ${name}`} disabled={busy !== null} onClick={() => void run(status, "stop")}>Stop</Act>
                     </>
                   ) : (
-                    <Act aria-label={`Start ${name}`} disabled={busy !== null} onClick={() => void run(status, ["start"])}>Start</Act>
+                    <Act aria-label={`Start ${name}`} disabled={busy !== null} onClick={() => void run(status, "start")}>Start</Act>
                   )}
                 </Item>
                 {failed && <FailedLog status={status} name={name} onDone={onDone} />}
@@ -91,7 +90,11 @@ export function ServersPanel({ onDone }: { onDone?: () => void }) {
 /** The muted line under a server: its URL, its crash line, or how it stopped. */
 function serverDetail(status: DevServerStatus, url: string | null): string {
   if (status.running && status.last_error) return status.last_error;
-  if (status.running) return url ? formatServerUrlLabel(url) : "Running";
+  if (status.running) {
+    const worktree = serverWorktree(status.checkout);
+    const where = url ? formatServerUrlLabel(url) : "Running";
+    return worktree ? `${where} in worktree ${worktree}` : where;
+  }
   if (status.exit_code !== undefined && status.exit_code !== null) return `Exited with code ${status.exit_code}`;
   return "Stopped";
 }

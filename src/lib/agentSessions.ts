@@ -52,6 +52,8 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "moveDeclined",
   "workTypeRequested",
   "workTypeDeclined",
+  "serverStartRequested",
+  "serverStartClosed",
   // The list groups by project.
   "projectMoved",
   // A Waiting session with open background tasks says so in the list.
@@ -737,6 +739,23 @@ export interface WorkTypeRequest {
   reason: string;
 }
 
+/**
+ * A saved dev server that a session's agent asked to start. Mirrors
+ * `ServerStartRequest` in `agent_sessions/events.rs`. The reason is the
+ * agent's words; the rest is the user's own server.
+ */
+export interface ServerStartRequest {
+  requestId: string;
+  serverId: string;
+  name: string;
+  command: string;
+  /** "session": the session's own code. "main": the project's main checkout. */
+  checkout: "session" | "main";
+  /** The folder the command runs in. */
+  folder: string;
+  reason: string;
+}
+
 /** How the user answered a session request. Mirrors `SessionRequestOutcome`. */
 export type SessionRequestOutcome =
   | { kind: "started"; sessionId: string }
@@ -879,6 +898,10 @@ export type SessionEvent =
   | { type: "workTypeRequested"; request: WorkTypeRequest }
   /** The user declined a change of work type. */
   | { type: "workTypeDeclined"; requestId: string; workType: string; name: string }
+  /** The agent asked to start a dev server. It waits for the user until its `serverStartClosed`. */
+  | { type: "serverStartRequested"; request: ServerStartRequest }
+  /** The user started the server, or declined. */
+  | { type: "serverStartClosed"; requestId: string; serverId: string; name: string; started: boolean }
   /** Automatic allowed an action itself, because the session runs in Allow
    * all and the agent still asked. Shown in the transcript. */
   | { type: "permissionAutoAllowed"; title: string; detail: string }
@@ -3200,6 +3223,11 @@ export async function answerWorkTypeRequest(sessionId: string, shown: WorkTypeRe
   if (status === "pending") throw new Error(PROMPT_PENDING_NOTICE);
 }
 
+/** Start the dev server `shown` that a session's agent asked for, or decline it. Rejects with why it did not start. */
+export function answerServerStart(sessionId: string, shown: ServerStartRequest, approve: boolean): Promise<void> {
+  return invoke<void>("agent_session_answer_server_start", { sessionId, shown, approve });
+}
+
 /**
  * Move a saved session to `project` (a project key). It then runs in that
  * project's folder, and the next message carries the conversation so far.
@@ -3567,6 +3595,7 @@ export type NoticeTopic =
   | "agent"
   | "project"
   | "workType"
+  | "server"
   | "stopped"
   | "resumed"
   | "ended"
@@ -3622,6 +3651,7 @@ const NOTICE_LAYOUT: Record<NoticeTopic, NoticeLayout> = {
   orchestrator: "divider",
   archive: "divider",
   sessionStarted: "card",
+  server: "divider",
   sessionDeclined: "divider",
   sessionKept: "card",
 };
@@ -3810,6 +3840,8 @@ export interface SessionView {
   /** The change of work type the agent asked for. It stays open like
    * `sessionRequests`. Null: none waits. */
   workTypeRequest: WorkTypeRequest | null;
+  /** The dev servers the agent asked to start. They stay open like `sessionRequests`. */
+  serverStarts: ServerStartRequest[];
   /** Automatic quit while a turn ran, and the user has not restarted it or
    * sent anything since. Offers to restart the turn. */
   interruptedTurn: boolean;
@@ -3837,6 +3869,7 @@ export const EMPTY_SESSION: SessionView = {
   sessionRequests: [],
   moveRequest: null,
   workTypeRequest: null,
+  serverStarts: [],
   interruptedTurn: false,
   paused: false,
   unplacedSubagentEntries: {},
@@ -3978,6 +4011,16 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
         workTypeRequest: null,
         entries: [...view.entries, { kind: "notice", topic: "workType", text: `You declined to change the work type to ${event.name}.` }],
       };
+    case "serverStartRequested":
+      return { ...view, serverStarts: [...view.serverStarts, event.request] };
+    case "serverStartClosed": {
+      const text = event.started ? `You started the dev server ${event.name}.` : `You declined to start the dev server ${event.name}.`;
+      return {
+        ...view,
+        serverStarts: view.serverStarts.filter((request) => request.requestId !== event.requestId),
+        entries: [...view.entries, { kind: "notice", topic: "server", text }],
+      };
+    }
     case "modeChanged":
       return { ...view, mode: event.mode, entries: [...view.entries, modeNotice(event.mode, event.nextTurn)] };
     case "choiceChanged": {

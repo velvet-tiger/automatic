@@ -13,10 +13,12 @@ use tauri::{AppHandle, Manager, State};
 
 use super::agent_sessions::{self as sessions_cmd, blocking};
 use super::orchestrators::{check_project_trusted, undo_worktree, worker_worktree, worktree_branch, WorkerWorktree};
-use crate::agent_sessions::events::{MoveRequest, PromptOrigin, SessionEvent, SessionRequest, WorkTypeRequest};
+use crate::agent_sessions::activity::SessionActivity;
+use crate::agent_sessions::events::{MoveRequest, PromptOrigin, ServerStartRequest, SessionEvent, SessionRequest, WorkTypeRequest};
 use crate::agent_sessions::move_requests::MoveSessionParams;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
+use crate::agent_sessions::server_tools::{started_message, ServerAnswer, ServerCall};
 use crate::agent_sessions::session_requests::{
     agent_and_plan, check_choice, check_move_text, check_work_type_text, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
     Pending, Place, Progress, RequestBook, RequestHost, SessionToolAccess, SessionTools, StartSessionParams,
@@ -154,6 +156,53 @@ pub async fn agent_session_answer_work_type(
     })
     .await?;
     sessions_cmd::switch_work_type(&sessions, &session_id, shown.work_type).await.map(Some)
+}
+
+/// Answer the server start `shown` that session `session_id`'s agent asked
+/// for, as the card showed it. `approve` starts the server, closes the
+/// request and tells the agent. When the start fails the request stays open.
+/// Only the card in the chat calls this.
+#[tauri::command]
+pub async fn agent_session_answer_server_start(
+    app: AppHandle,
+    requests: State<'_, SessionRequests>,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    shown: ServerStartRequest,
+    approve: bool,
+) -> Result<(), String> {
+    let book = requests.book(&app);
+    let _claim = book.claim_server_start(&session_id, &shown).await?;
+    if !approve {
+        return book.close_server_start(&session_id, &shown, false).await;
+    }
+    let (asker, request) = (session_id.clone(), shown.clone());
+    let (record, status) = blocking(move || {
+        let record = TranscriptStore::default_location()?.load_record(&asker)?;
+        let status = super::session_servers::start_approved(&record, &request)?;
+        Ok((record, status))
+    })
+    .await?;
+    book.close_server_start(&session_id, &shown, true).await?;
+    if takes_server_news(&record, sessions.agent_activity(&session_id)) {
+        let (text, origin) = started_message(&shown.name, &status);
+        // The server runs, so a message that fails must not read as a failed start.
+        if let Err(e) = sessions_cmd::send_automatic_text(&sessions, &session_id, &text, origin).await {
+            eprintln!("[automatic] could not tell session {} that its dev server started: {}", session_id, e);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `record`'s session, doing `activity` (`None`: it is not running),
+/// gets a message that its server started. A message would end a pause or a
+/// hold, and would stop a Cursor turn. Pure.
+fn takes_server_news(record: &SessionRecord, activity: Option<SessionActivity>) -> bool {
+    let free = match activity {
+        None => false,
+        Some(activity) => record.agent != AgentKind::Cursor || activity == SessionActivity::Waiting,
+    };
+    free && !record.paused && !record.on_hold
 }
 
 /// The running sessions, as [`SessionHost`] uses them. Apart from it, so
@@ -325,6 +374,10 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
             let running = self.sessions.orchestrators().await?;
             blocking(move || running.message_from_session(&sender, &params)).await
         })
+    }
+
+    fn dev_servers(&self, asker: String, call: ServerCall) -> Pending<'_, ServerAnswer> {
+        Box::pin(blocking(move || super::session_servers::answer(&TranscriptStore::default_location()?.load_record(&asker)?, &call)))
     }
 }
 

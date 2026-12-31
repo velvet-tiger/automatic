@@ -22,6 +22,18 @@ fn settled(params: &StartSessionParams, agent: AgentKind, defaults: &SessionDefa
     settle(params, agent, None, defaults, place, uuid::Uuid::new_v4().to_string())
 }
 
+fn server_start(params: &StartServerParams) -> ServerStartRequest {
+    ServerStartRequest {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        server_id: params.server.clone(),
+        name: params.server.clone(),
+        command: "npm run dev".into(),
+        checkout: params.checkout,
+        folder: "/work/shop".into(),
+        reason: params.reason.clone(),
+    }
+}
+
 /// A host that keeps events in memory and records what it started.
 #[derive(Default)]
 pub(in crate::agent_sessions) struct FakeHost {
@@ -45,6 +57,10 @@ pub(in crate::agent_sessions) struct FakeHost {
     /// Who listed the orchestrators, and who sent which message.
     listed_for: Mutex<Vec<String>>,
     messaged: Mutex<Vec<(String, SessionMessageParams)>>,
+    /// Who used the dev servers, and how.
+    served: Mutex<Vec<(String, ServerCall)>>,
+    /// Server starts need the user's approval.
+    servers_ask: Mutex<bool>,
 }
 
 impl RequestHost for FakeHost {
@@ -141,6 +157,15 @@ impl RequestHost for FakeHost {
     fn message_orchestrator(&self, asker: String, params: SessionMessageParams) -> Pending<'_, String> {
         self.messaged.lock().unwrap().push((asker, params));
         Box::pin(async { Ok("Queued".into()) })
+    }
+
+    fn dev_servers(&self, asker: String, call: ServerCall) -> Pending<'_, ServerAnswer> {
+        let answer = match &call {
+            ServerCall::Start(params) if *self.servers_ask.lock().unwrap() => ServerAnswer::Ask(server_start(params)),
+            _ => ServerAnswer::Done("the servers".into()),
+        };
+        self.served.lock().unwrap().push((asker, call));
+        Box::pin(async { Ok(answer) })
     }
 }
 
@@ -762,7 +787,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_seven_tools_and_none_can_approve() {
+async fn the_endpoint_serves_eleven_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -771,7 +796,7 @@ async fn the_endpoint_serves_seven_tools_and_none_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 7, "{}", listed);
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 11, "{}", listed);
     assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
     assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\""));
 
@@ -819,6 +844,67 @@ async fn an_orchestrator_message_is_sent_as_the_tokens_session_whatever_the_argu
     let messaged = host.messaged.lock().unwrap();
     assert_eq!(messaged.len(), 1);
     assert_eq!((messaged[0].0.as_str(), messaged[0].1.orchestrator_id.as_str()), (ASKER, "o1"));
+}
+
+#[tokio::test]
+async fn the_dev_server_tools_act_as_the_tokens_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, book) = book();
+    let tools = SessionTools::default();
+    let access = tools.access(book, &dir.path().join("agent-sessions").join("mcp"), ASKER).await.unwrap();
+    let session = open_mcp(&access.url, &access.token).await;
+    for (name, arguments) in [
+        ("list_dev_servers", json!({"session_id":"other"})),
+        ("start_dev_server", json!({"server":"web","checkout":"main","reason":"R","session_id":"other"})),
+        ("start_dev_server", json!({"server":"web","reason":"R"})),
+        ("stop_dev_server", json!({"server":"web"})),
+        ("read_dev_server_log", json!({"server":"web","lines":5})),
+    ] {
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let (_, _, answer) = post(&access.url, &access.token, session.as_deref(), call).await;
+        assert!(answer.contains("the servers"), "{name}: {answer}");
+    }
+    use super::super::server_tools::ServerCheckout;
+    let start = |checkout| ServerCall::Start(StartServerParams { server: "web".into(), checkout, reason: "R".into() });
+    let expected = [
+        ServerCall::List,
+        start(ServerCheckout::Main),
+        start(ServerCheckout::Session),
+        ServerCall::Stop(ServerParams { server: "web".into() }),
+        ServerCall::Log(ServerLogParams { server: "web".into(), lines: Some(5) }),
+    ]
+    .map(|call| (ASKER.to_string(), call));
+    assert_eq!(*host.served.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_server_start_waits_for_the_user_and_only_what_was_shown_can_be_approved() {
+    let (host, book) = book();
+    *host.servers_ask.lock().unwrap() = true;
+    let ask = |server: &str, reason: &str| {
+        book.dev_servers(ASKER, ServerCall::Start(StartServerParams { server: server.into(), checkout: Default::default(), reason: reason.into() }))
+    };
+    let events = || host.events.lock().unwrap().get(ASKER).cloned().unwrap_or_default();
+    assert!(ask("web", "").await.is_err(), "a reason is needed");
+    assert!(ask("web", "To check the page").await.unwrap().contains("NOT started"));
+    assert!(ask("web", "Again").await.unwrap().contains("NOT started"));
+    let shown = server_tools::open_starts(&events()).into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(shown.len(), 1, "a repeat returns the open request");
+    assert_eq!(open_request_ids(&events()), [shown[0].request_id.clone()]);
+
+    let forged = ServerStartRequest { command: "npm test".into(), ..shown[0].clone() };
+    assert!(book.claim_server_start(ASKER, &forged).await.err().unwrap().contains("changed"));
+    let claim = book.claim_server_start(ASKER, &shown[0]).await.unwrap();
+    assert!(book.claim_server_start(ASKER, &shown[0]).await.err().unwrap().contains("being answered"));
+    book.close_server_start(ASKER, &shown[0], false).await.unwrap();
+    drop(claim);
+    assert!(book.claim_server_start(ASKER, &shown[0]).await.err().unwrap().contains("closed already"));
+    assert!(ask("web", "Please").await.unwrap_err().contains("declined"));
+
+    for server in ["a", "b", "c"] {
+        ask(server, "R").await.unwrap();
+    }
+    assert!(ask("d", "R").await.unwrap_err().contains("already wait"));
 }
 
 #[tokio::test]

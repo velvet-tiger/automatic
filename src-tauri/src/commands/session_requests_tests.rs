@@ -213,6 +213,80 @@ fn a_sender_is_read_from_its_record_on_every_call() {
     assert!(saved(&|r| r.orchestrator_run = Some("o1".into())).unwrap_err().contains("orchestrator directs"));
 }
 
+// ── Dev servers ──────────────────────────────────────────────────────────
+
+#[cfg(unix)]
+#[test]
+fn a_session_runs_only_its_own_projects_saved_servers() {
+    use super::super::session_servers::{answer as answer_call, start_approved};
+    use crate::agent_sessions::server_tools::{ServerAnswer, ServerCheckout, ServerParams, StartServerParams};
+    use crate::plugins::dev_servers::{process, registry, PackageManager, ServerConfig, PLUGIN_ID};
+
+    let answer = |record: &SessionRecord, call: &ServerCall| {
+        answer_call(record, call).map(|answer| match answer {
+            ServerAnswer::Done(text) => text,
+            ServerAnswer::Ask(request) => panic!("it asked: {request:?}"),
+        })
+    };
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (shop, folder) = registered(dir.path(), "shop", &[]);
+    let (site, _) = registered(dir.path(), "site", &[]);
+    let server = |name: &str| ServerConfig {
+        id: String::new(),
+        name: name.into(),
+        package_manager: PackageManager::Command,
+        script: "echo http://localhost:4391; sleep 30".into(),
+        subdirectory: String::new(),
+        port: None,
+        created_at: String::new(),
+    };
+    let web = registry::save_config(&shop, server("web")).unwrap();
+    let foreign = registry::save_config(&site, server("foreign")).unwrap();
+    let asker = asker_in(&shop, &folder);
+    let start = |server: &str| ServerCall::Start(StartServerParams { server: server.into(), checkout: ServerCheckout::Session, reason: "R".into() });
+    let stop = ServerCall::Stop(ServerParams { server: "web".into() });
+
+    assert!(answer(&asker, &ServerCall::List).unwrap_err().contains("plugin is off"));
+    crate::core::set_app_plugin_enabled(PLUGIN_ID, true).unwrap();
+    let listed = answer(&asker, &ServerCall::List).unwrap();
+    assert!(listed.contains("\"web\"") && !listed.contains("foreign"), "{listed}");
+    assert!(answer(&asker, &start(&foreign.id)).unwrap_err().contains("no saved dev server"));
+    let planning = SessionRecord { permission_mode: PermissionMode::Plan, ..asker.clone() };
+    assert!(answer(&planning, &start("web")).unwrap_err().contains("permission mode"));
+    let worker = SessionRecord { orchestrator_id: Some("o1".into()), ..asker.clone() };
+    assert!(answer(&worker, &ServerCall::List).unwrap_err().contains("orchestrator"));
+    let archived = SessionRecord { archived: true, ..asker.clone() };
+    assert!(answer(&archived, &ServerCall::List).unwrap_err().contains("archived"));
+
+    let started = answer(&asker, &start("web")).unwrap();
+    assert!(started.contains("\"running\":true") && started.contains("http://localhost:4391/"), "{started}");
+    assert_eq!(answer(&asker, &start("web")).unwrap(), started, "a repeat changes nothing");
+    assert!(answer(&asker, &stop).unwrap().contains("\"running\":false"));
+
+    // Outside Allow all, the same call starts nothing until the user agrees.
+    let asking = SessionRecord { permission_mode: PermissionMode::AcceptEdits, ..asker.clone() };
+    let ServerAnswer::Ask(request) = answer_call(&asking, &start("web")).unwrap() else { panic!("it did not ask") };
+    assert!(answer(&asking, &ServerCall::List).unwrap().contains("\"running\":false"));
+    let edited = registry::save_config(&shop, ServerConfig { script: "sleep 31".into(), ..web.clone() }).unwrap();
+    assert!(start_approved(&asking, &request).unwrap_err().contains("changed since"));
+    registry::save_config(&shop, ServerConfig { script: web.script.clone(), ..edited }).unwrap();
+    assert!(start_approved(&asking, &request).unwrap().contains("\"running\":true"));
+    assert!(answer(&asking, &stop).unwrap().contains("\"running\":false"), "a stop needs no approval");
+    process::forget(&web.id).unwrap();
+}
+
+#[test]
+fn a_started_server_is_announced_only_to_a_session_that_can_take_it() {
+    use SessionActivity::{Waiting, Working};
+    assert!(takes_server_news(&record(), Some(Waiting)) && takes_server_news(&record(), Some(Working)));
+    assert!(!takes_server_news(&record(), None), "it is not running");
+    assert!(!takes_server_news(&SessionRecord { paused: true, ..record() }, Some(Waiting)));
+    assert!(!takes_server_news(&SessionRecord { on_hold: true, ..record() }, Some(Waiting)));
+    let cursor = SessionRecord { agent: AgentKind::Cursor, ..record() };
+    assert!(takes_server_news(&cursor, Some(Waiting)) && !takes_server_news(&cursor, Some(Working)));
+}
+
 // ── Starting in a real repository ────────────────────────────────────────
 
 #[cfg(unix)]

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import {
+  ServerCog,
   AlertCircle,
   Archive,
   Briefcase,
@@ -43,6 +44,7 @@ const TOPIC_ICON: Record<NoticeTopic, LucideIcon> = {
   orchestrator: Workflow,
   archive: Archive,
   sessionStarted: CirclePlus,
+  server: ServerCog,
   sessionDeclined: CircleSlash,
   sessionKept: CircleSlash,
 };

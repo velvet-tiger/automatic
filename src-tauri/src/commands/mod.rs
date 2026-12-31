@@ -39,6 +39,7 @@ mod remote_sources;
 mod rules;
 mod session_merge_queue;
 mod session_requests;
+mod session_servers;
 mod session_sets;
 mod settings;
 mod skill_store;
