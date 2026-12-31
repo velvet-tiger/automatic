@@ -2341,6 +2341,20 @@ describe("plans", () => {
     ]);
   });
 
+  it("shows a moved session as running only when it was started again", () => {
+    const ended = applyEvent(EMPTY_SESSION, { type: "exited", code: 0, requested: true });
+    const move = { type: "projectMoved", project: "k1", projectName: "Shop", folder: "/work/shop" } as const;
+
+    const restarted = applyEvent(ended, { ...move, running: true });
+    expect(restarted.exited).toBe(false);
+    expect(restarted.entries).toHaveLength(1);
+
+    for (const stopped of [applyEvent(ended, { ...move, running: false }), applyEvent(ended, move)]) {
+      expect(stopped.exited).toBe(true);
+      expect(stopped.entries).toHaveLength(2);
+    }
+  });
+
   it("keeps the plan a switch moved to", () => {
     const view = applyEvent(EMPTY_SESSION, { type: "agentChanged", agent: "claude", plan: WORK, model: null, effort: null });
     expect(view.agentPlan).toBe(WORK);

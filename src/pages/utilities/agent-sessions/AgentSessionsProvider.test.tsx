@@ -111,6 +111,50 @@ describe("AgentSessionsProvider when the open project changes", () => {
   });
 });
 
+describe("AgentSessionsProvider when an opened chat reads as ended", () => {
+  beforeEach(() => {
+    resetInvokeMock();
+    state = null;
+  });
+
+  const ended = [{ seq: 1, event: { type: "exited", code: 0, requested: true } }];
+  const recoveries = () => invokeMock.mock.calls.filter(([cmd]) => cmd === "agent_session_recover");
+
+  async function openWith(running: boolean, transcript: unknown[]) {
+    mount([]);
+    mockInvoke({
+      agent_session_list_agents: [],
+      agent_session_list: [{ ...session("s-app", "key-app"), running }],
+      agent_session_transcript: transcript,
+      agent_session_recover: true,
+      get_project_summaries: [],
+    });
+    await act(async () => {
+      await state!.refreshSessions();
+    });
+    await waitFor(() => expect(state!.sessions).toHaveLength(1));
+    await openSession("s-app");
+  }
+
+  it("restarts it when its agent still runs, each time it is opened", async () => {
+    await openWith(true, ended);
+    await waitFor(() => expect(recoveries()).toHaveLength(1));
+    expect(recoveries()[0][1]).toEqual({ sessionId: "s-app" });
+    await openSession("s-app");
+    await waitFor(() => expect(recoveries()).toHaveLength(2));
+  });
+
+  it("leaves a session alone that has ended", async () => {
+    await openWith(false, ended);
+    expect(recoveries()).toHaveLength(0);
+  });
+
+  it("leaves a running session alone when its chat does not read as ended", async () => {
+    await openWith(true, []);
+    expect(recoveries()).toHaveLength(0);
+  });
+});
+
 describe("AgentSessionsProvider when the backend changes the list", () => {
   beforeEach(() => {
     resetInvokeMock();

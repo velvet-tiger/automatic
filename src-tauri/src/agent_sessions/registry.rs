@@ -190,6 +190,17 @@ impl SessionRegistry {
         StartingMark { starting: Arc::clone(&self.starting), session_id: session_id.to_string() }
     }
 
+    /// [`SessionRegistry::mark_starting`], or `None` when a start of the
+    /// session is already being prepared.
+    pub fn try_mark_starting(&self, session_id: &str) -> Option<StartingMark> {
+        let mut starting = self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if starting.contains_key(session_id) {
+            return None;
+        }
+        starting.insert(session_id.to_string(), 1);
+        Some(StartingMark { starting: Arc::clone(&self.starting), session_id: session_id.to_string() })
+    }
+
     /// Whether session `session_id` is running or being started. Starting is
     /// read first: a session leaves it only once it runs or failed to.
     pub fn is_in_use(&self, session_id: &str) -> bool {
@@ -712,6 +723,17 @@ mod tests {
 
     fn resumed_after_restart() -> SessionEvent {
         SessionEvent::ResumedAfterRestart { interrupted_turn: true }
+    }
+
+    #[test]
+    fn only_one_exclusive_start_of_a_session_is_marked_at_a_time() {
+        let registry = SessionRegistry::default();
+        let first = registry.try_mark_starting("a");
+        assert!(first.is_some() && registry.is_in_use("a"));
+        assert!(registry.try_mark_starting("a").is_none());
+        assert!(registry.try_mark_starting("b").is_some());
+        drop(first);
+        assert!(registry.try_mark_starting("a").is_some());
     }
 
     #[test]

@@ -82,7 +82,7 @@ mod tests {
     }
 
     fn moved() -> SessionEvent {
-        SessionEvent::ProjectMoved { project: "docs-key".into(), project_name: "Docs".into(), folder: "/work/docs".into() }
+        SessionEvent::ProjectMoved { project: "docs-key".into(), project_name: "Docs".into(), folder: "/work/docs".into(), running: true }
     }
 
     #[test]

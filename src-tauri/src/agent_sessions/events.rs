@@ -442,12 +442,16 @@ pub enum SessionEvent {
     /// The user moved the session to another project. It now runs in
     /// `folder`, that project's folder, with a new CLI session; the user's
     /// next message carries the conversation over as text. `project_name`
-    /// is the project's name when it moved, for the chat to show.
+    /// is the project's name when it moved, for the chat to show. `running`
+    /// says the session was started again there. A stopped session stays
+    /// stopped. Transcripts from before the field have it false.
     #[serde(rename_all = "camelCase")]
     ProjectMoved {
         project: String,
         project_name: String,
         folder: String,
+        #[serde(default)]
+        running: bool,
     },
     /// The user renamed the session. Automatic makes this event itself; the
     /// CLI never sees it. It goes through the session so the record the
@@ -1300,8 +1304,8 @@ mod tests {
                 json!({ "type": "agentChanged", "agent": "claude", "plan": "0123456789abcdef0123456789abcdef", "model": null, "effort": null }),
             ),
             (
-                SessionEvent::ProjectMoved { project: "k1".into(), project_name: "Shop".into(), folder: "/work/shop".into() },
-                json!({ "type": "projectMoved", "project": "k1", "projectName": "Shop", "folder": "/work/shop" }),
+                SessionEvent::ProjectMoved { project: "k1".into(), project_name: "Shop".into(), folder: "/work/shop".into(), running: true },
+                json!({ "type": "projectMoved", "project": "k1", "projectName": "Shop", "folder": "/work/shop", "running": true }),
             ),
             (
                 SessionEvent::Renamed { title: "Fix the build".into() },

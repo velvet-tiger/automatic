@@ -1046,6 +1046,48 @@ pub async fn agent_session_resume(
     resume_saved(&app, &sessions, session_id).await
 }
 
+/// Restart a session whose chat reads as ended while its agent still runs.
+/// The page calls this when the user opens such a chat, which can take no
+/// message and cannot be resumed. Returns whether it restarted.
+///
+/// Leaves the session alone when it is not running, when it is being
+/// started, which can look the same for a moment, and when its agent works
+/// or waits for an answer, so no work is lost.
+#[tauri::command]
+pub async fn agent_session_recover(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+) -> Result<bool, String> {
+    let Some(_starting) = sessions.try_mark_starting(&session_id) else {
+        return Ok(false);
+    };
+    if sessions.agent_activity(&session_id) != Some(SessionActivity::Waiting) {
+        return Ok(false);
+    }
+    // Checked before the stop, so a session that cannot start again runs on.
+    let record = load_saved_record(&session_id).await?;
+    if record.orchestrator_run.is_some() {
+        return Ok(false);
+    }
+    cli_session_to_resume(&record)?;
+    eprintln!("[automatic] agent session {} runs but its chat reads as ended; restarting it", session_id);
+    sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+    resume_saved(&app, &sessions, session_id).await?;
+    Ok(true)
+}
+
+/// The CLI session a start of the saved `record` continues. `None` for one
+/// that moved project or switched agent: a new CLI session starts, and the
+/// next message hands over. An error when there is nothing to continue. Pure.
+fn cli_session_to_resume(record: &SessionRecord) -> Result<Option<String>, String> {
+    match (&record.agent_session_id, record.handover_pending) {
+        (Some(resume), _) => Ok(Some(resume.clone())),
+        (None, true) => Ok(None),
+        (None, false) => Err("This session ended before the agent started, so there is nothing to resume".into()),
+    }
+}
+
 /// [`agent_session_resume`], for any caller in the app.
 async fn resume_saved(app: &AppHandle, sessions: &SessionRegistry, session_id: String) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
@@ -1053,13 +1095,7 @@ async fn resume_saved(app: &AppHandle, sessions: &SessionRegistry, session_id: S
     let _starting = sessions.mark_starting(&session_id);
     let record = store.load_for_start(&session_id)?;
     refuse_orchestrator_run(&record)?;
-    // A session that moved project or switched agent has no CLI session
-    // to resume: a new one starts, and the next message hands over.
-    let resume = match (record.agent_session_id.clone(), record.handover_pending) {
-        (Some(resume), _) => Some(resume),
-        (None, true) => None,
-        (None, false) => return Err("This session ended before the agent started, so there is nothing to resume".into()),
-    };
+    let resume = cli_session_to_resume(&record)?;
     let mut notices = vec![SessionEvent::Resumed];
     let (mut record, unarchived) = unarchived_for_resume(record);
     let was_archived = unarchived.is_some();
@@ -1448,7 +1484,7 @@ pub(super) async fn move_to_project(
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
 
-    let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone() };
+    let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone(), running };
     if running {
         sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
         launch(app, sessions, moved, None, vec![event]).await?;
@@ -1587,15 +1623,15 @@ pub async fn resume_live_sessions(app: AppHandle) {
         }
         let interrupted_turn = turn_was_open(&store, &id).await;
         let notice = SessionEvent::ResumedAfterRestart { interrupted_turn };
-        let result = match record.agent_session_id.clone() {
+        let result = match cli_session_to_resume(&record) {
             // Resume makes a removed worktree again. At startup it is left
             // alone, since it was most likely removed on purpose.
-            Some(_) if (record.worktree_branch.is_some() || record.runs_in_set()) && worktree_gone(Path::new(&record.folder)) => Err(format!(
+            Ok(_) if (record.worktree_branch.is_some() || record.runs_in_set()) && worktree_gone(Path::new(&record.folder)) => Err(format!(
                 "its worktree {} was removed. Resume the session to make the worktree again",
                 record.folder
             )),
-            Some(resume) => launch(&app, &sessions, record.clone(), Some(resume), vec![notice]).await,
-            None => Err("The session ended before the agent started, so it could not resume".into()),
+            Ok(resume) => launch(&app, &sessions, record.clone(), resume, vec![notice]).await,
+            Err(e) => Err(e),
         };
         if let Err(message) = result {
             eprintln!("[automatic] could not resume agent session {}: {}", id, message);
@@ -1684,6 +1720,9 @@ async fn launch_with(
     run: Option<(RunAccess, Vec<String>)>,
 ) -> Result<(), String> {
     let record = SessionRecord { live: true, ..record };
+    // Held until the notices below are recorded: before them the session
+    // runs while its transcript still reads as ended.
+    let _starting = sessions.mark_starting(&record.id);
     if sessions.is_running(&record.id) {
         return Err("This session is already running".into());
     }
@@ -4363,6 +4402,16 @@ esac
             dirty_at_start: None,
             repositories: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_moved_or_switched_session_starts_without_a_cli_session_to_resume() {
+        let saved = SessionRecord { agent_session_id: Some("cli-1".into()), handover_pending: false, ..claude_record() };
+        assert_eq!(cli_session_to_resume(&saved), Ok(Some("cli-1".into())));
+        assert_eq!(cli_session_to_resume(&moved_record(&saved, "shop-key", &move_target())), Ok(None));
+        assert_eq!(cli_session_to_resume(&switched_record(&saved, AgentKind::Codex, None, &ModelChoice::default())), Ok(None));
+        let never_started = SessionRecord { agent_session_id: None, ..saved };
+        assert!(cli_session_to_resume(&never_started).is_err());
     }
 
     #[test]

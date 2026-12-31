@@ -795,6 +795,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_switch_agent,
             agent_session_move_project,
             agent_session_resume,
+            agent_session_recover,
             agent_session_list,
             agent_session_transcript,
             agent_session_set_archived,

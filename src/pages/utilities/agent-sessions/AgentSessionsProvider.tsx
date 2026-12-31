@@ -23,6 +23,7 @@ import {
   canStopTurn,
   pauseSession,
   PROMPT_PENDING_NOTICE,
+  recoverSession,
   restartPausedSession,
   SESSIONS_CHANGED_EVENT,
   sessionsForProjects,
@@ -566,6 +567,23 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setOrchestratorsError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orchestratorsOn]);
+
+  // The chat just opened reads as ended, but the list says its agent runs.
+  // It could take no message and Resume would refuse, so restart it. The
+  // backend checks again, because the list can be a moment old.
+  const openedId = feed?.loaded ? feed.sessionId : null;
+  useEffect(() => {
+    if (openedId === null || !feed?.view.exited) return;
+    if (!sessions.some((s) => s.id === openedId && s.running)) return;
+    recoverSession(openedId)
+      .then((restarted) => (restarted ? refreshSessions() : undefined))
+      .catch((e: unknown) => {
+        if (openId.current === openedId) setSessionError(`Could not restart the session: ${String(e)}`);
+      });
+    // Runs once each time a chat opens; the view and list are read as they
+    // are then, so an exit while the chat is open does not start a check.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openedId]);
 
   // Tell the backend which session the user is in while the window has
   // focus, so an orchestrator leaves that session to the user. Only while
