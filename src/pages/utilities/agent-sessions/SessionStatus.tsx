@@ -5,6 +5,8 @@ import {
   isPaused,
   pauseLabel,
   sessionDotState,
+  waitingSince,
+  waitLabel,
   whenLabel,
   type SessionSummary,
 } from "../../../lib/agentSessions";
@@ -24,8 +26,11 @@ import SessionDot from "./SessionDot";
  * - Needs you: an amber dot and "Question" or "Approval needed".
  * - Working: a pulsing blue dot. Between turns with a background task still
  *   awaited, also "Waiting on background task" and when the last turn ended.
- * - Waiting: a green dot and when the last turn ended. With a server left
- *   running, also "1 background task running".
+ * - Your turn: a green dot and when the last turn ended. With a server left
+ *   running, also "1 background task running". When the agent gave a reason,
+ *   or the orchestrator it asked can no longer reply, that comes last.
+ * - Waiting on others: its own dot, "Waiting on" the orchestrator, and when
+ *   the session asked it.
  * - Not running: when it was last used.
  *
  * UI 2.0 puts the time at the right edge, and joins `children` to the words
@@ -45,18 +50,21 @@ export default function SessionStatus({ session, dot = true, keepLine = false, c
   const paused = isPaused(session) ? pauseLabel(session) : null;
   const attention = session.running && !held ? attentionLabel(session.activity) : null;
   const background = held ? null : backgroundTasksLabel(session);
+  // After the agent and project, so a long reason is cut and they are not.
+  const wait = held || paused !== null ? null : waitLabel(session);
+  const hasDetails = Children.toArray(children).length > 0;
   const state = sessionDotState(session);
+  const since = waitingSince(session);
   const when = !session.running
     ? whenLabel(session.updatedAt)
-    : session.activity === "waiting" && session.activitySince
-      ? whenLabel(session.activitySince)
+    : since !== null
+      ? whenLabel(since)
       : null;
   if (ui2) {
-    const hasDetails = Children.toArray(children).length > 0;
     const pausing = paused === "Pausing" ? paused : null;
     const words = [pausing, attention, background].filter((part) => part !== null);
     const showDot = dot && state !== null;
-    if (!keepLine && !showDot && words.length === 0 && !hasDetails && !when) {
+    if (!keepLine && !showDot && words.length === 0 && !hasDetails && wait === null && !when) {
       const setAside = held ? "On hold" : paused;
       return setAside !== null ? <span className="sr-only">{setAside}</span> : null;
     }
@@ -67,7 +75,7 @@ export default function SessionStatus({ session, dot = true, keepLine = false, c
             <SessionDot state={state} />
           </span>
         )}
-        <span className="min-w-0 truncate">
+        <span className="min-w-0 truncate" title={wait ?? undefined}>
           {held && <span className="sr-only">On hold: </span>}
           {paused === "Paused" && <span className="sr-only">Paused: </span>}
           {words.map((word, i) => (
@@ -78,13 +86,15 @@ export default function SessionStatus({ session, dot = true, keepLine = false, c
           ))}
           {words.length > 0 && hasDetails && " · "}
           {children}
+          {wait !== null && (words.length > 0 || hasDetails) && " · "}
+          {wait !== null && <bdi data-session-wait>{wait}</bdi>}
         </span>
         {when && <span className="ml-auto shrink-0 tabular-nums">{when}</span>}
       </div>
     );
   }
   return (
-    <div className="text-[11px] text-text-muted truncate">
+    <div className="text-[11px] text-text-muted truncate" title={wait ?? undefined}>
       {state !== null && (
         <span className="mr-1">
           <SessionDot state={state} />
@@ -96,6 +106,8 @@ export default function SessionStatus({ session, dot = true, keepLine = false, c
       {attention && <span className="font-medium text-warning">{attention} · </span>}
       {background && <span>{background} · </span>}
       {children}
+      {wait !== null && hasDetails && " · "}
+      {wait !== null && <bdi data-session-wait>{wait}</bdi>}
       {when && ` · ${when}`}
     </div>
   );

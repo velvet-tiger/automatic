@@ -98,6 +98,7 @@ function countsState(counts: SessionCounts): SessionState | null {
   if (counts.needsYou > 0) return "needsYou";
   if (counts.waiting > 0) return "waiting";
   if (counts.working > 0) return "working";
+  if (counts.onOthers > 0) return "onOthers";
   return null;
 }
 
@@ -154,11 +155,12 @@ function ProjectStatusBadge({
   return <span className="text-[11px] text-text-muted/30">Checking…</span>;
 }
 
-/** The running states a card counts, most urgent first, with their words. */
+/** The running states a card counts, in the order it shows them, with their words. */
 const CARD_SESSION_STATES: readonly { state: SessionState; label: string }[] = [
   { state: "needsYou", label: "needs you" },
   { state: "working", label: "working" },
-  { state: "waiting", label: "waiting" },
+  { state: "waiting", label: "waiting for you" },
+  { state: "onOthers", label: "waiting on others" },
 ];
 
 /**

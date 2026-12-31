@@ -46,8 +46,15 @@ pub enum PromptOrigin {
         message: Option<EngineMessage>,
     },
     /// An orchestrator wrote it to a worker: its brief, or a message.
+    /// `id` says which one, since two can share a name. It is `None` in
+    /// transcripts saved before it existed, and for an answer that goes in
+    /// as a message.
     #[serde(rename_all = "camelCase")]
-    Orchestrator { name: String },
+    Orchestrator {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        name: String,
+    },
     /// Automatic wrote it to a session the user resumed after a hold, to
     /// tell the agent what the hold cut off, or restarted after a pause.
     Automatic,
@@ -550,6 +557,11 @@ pub enum SessionEvent {
     /// (`Some(false)`), or cleared the mark (`None`), so it follows the
     /// detected state again. Automatic makes this event itself.
     CompleteMarked { complete: Option<bool> },
+    /// What the session waits for between turns changed: it messaged an
+    /// orchestrator, or its agent called `set_waiting`. Automatic makes
+    /// this event itself. The end of a wait has no event of its own: the
+    /// reply and the next turn end it (see [`super::waiting`]).
+    WaitChanged { wait: super::waiting::SessionWait },
     /// The session's worktree had been removed, and Automatic made it again
     /// at the same path so the session could resume. `branch` is the one
     /// checked out in it, which can be another than the session's own.
@@ -1288,9 +1300,17 @@ mod tests {
                 SessionEvent::UserPrompt {
                     text: "brief".into(),
                     attachments: vec![],
-                    origin: Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() }),
+                    origin: Some(PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() }),
                 },
                 json!({ "type": "userPrompt", "text": "brief", "origin": { "kind": "orchestrator", "name": "Dispatcher" } }),
+            ),
+            (
+                SessionEvent::UserPrompt {
+                    text: "done".into(),
+                    attachments: Vec::new(),
+                    origin: Some(PromptOrigin::Orchestrator { id: Some("o1".into()), name: "Dispatcher".into() }),
+                },
+                json!({ "type": "userPrompt", "text": "done", "origin": { "kind": "orchestrator", "id": "o1", "name": "Dispatcher" } }),
             ),
             (
                 SessionEvent::UserPrompt { text: "conflict".into(), attachments: vec![], origin: Some(PromptOrigin::MergeQueue) },
@@ -1467,6 +1487,12 @@ mod tests {
             (
                 SessionEvent::CompleteMarked { complete: None },
                 json!({ "type": "completeMarked", "complete": null }),
+            ),
+            (
+                SessionEvent::WaitChanged {
+                    wait: crate::agent_sessions::waiting::SessionWait::User { reason: "Pick a colour".into() },
+                },
+                json!({ "type": "waitChanged", "wait": { "on": "user", "reason": "Pick a colour" } }),
             ),
             (
                 SessionEvent::GitActed {

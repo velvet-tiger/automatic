@@ -9,6 +9,7 @@ import {
   type SessionSummary,
 } from "../../../lib/agentSessions";
 import { mergedRefresh } from "../../../lib/mergedRefresh";
+import { ORCHESTRATOR_CHANGED_EVENT } from "../../../lib/orchestrators";
 
 /** The saved session list, or why it could not be read. */
 export interface SessionListState {
@@ -72,6 +73,24 @@ export function useSessionList(enabled: boolean): SessionListState {
         else fn();
       })
       .catch((e: unknown) => setError(`Could not listen for session changes: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [enabled, refresh]);
+
+  // An orchestrator that is paused, turned off or deleted can no longer
+  // answer the sessions that wait for it.
+  useEffect(() => {
+    if (!enabled) return;
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen<string>(ORCHESTRATOR_CHANGED_EVENT, () => void refresh())
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for orchestrator changes: ${String(e)}`));
     return () => {
       subscribed = false;
       unlisten?.();

@@ -78,6 +78,7 @@ const HEADING_TONE: Record<keyof SessionGroups, string> = {
   needsYou: "text-warning",
   waiting: "text-success",
   working: "text-brand",
+  onOthers: "text-on-others",
   onHold: "text-on-hold",
   paused: "text-paused",
   complete: "text-text-muted",

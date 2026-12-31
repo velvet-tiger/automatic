@@ -115,7 +115,7 @@ export function groupColour(index: number): string {
  * session shows On hold, and a paused one Paused. `ended` is a session that stopped running a short
  * while ago (see ENDED_FADE_MS).
  */
-export type MapActivity = "needsYou" | "working" | "waiting" | "onHold" | "paused" | "ended";
+export type MapActivity = "needsYou" | "working" | "waiting" | "onOthers" | "onHold" | "paused" | "ended";
 
 /** The four parts of the stage ring, in order. */
 export const STAGE_LABELS = ["Working", "Review", "Merge queue", "Done"] as const;
@@ -1193,7 +1193,7 @@ export function statusLine(s: MapSession): string {
     const n = s.subagents.length;
     return n > 0 ? `Working · ${n} subagent${n === 1 ? "" : "s"}` : "Working";
   }
-  return "Waiting";
+  return s.activity === "onOthers" ? "Waiting on others" : "Your turn";
 }
 
 /** Cut `s` to `n` characters, ending in an ellipsis when cut. */
@@ -1234,7 +1234,8 @@ const CLUSTER_BUCKETS: readonly { key: string; label: string; colour: string }[]
   { key: "working", label: "working", colour: "var(--brand)" },
   { key: "review", label: "in review", colour: "var(--chart-agents)" },
   { key: "mergeQueue", label: "ready", colour: "var(--chart-mcp)" },
-  { key: "waiting", label: "waiting", colour: "var(--success)" },
+  { key: "waiting", label: "your turn", colour: "var(--success)" },
+  { key: "onOthers", label: "on others", colour: "var(--on-others)" },
   { key: "onHold", label: "on hold", colour: "var(--on-hold)" },
   { key: "paused", label: "paused", colour: "var(--paused)" },
   { key: "ended", label: "ended", colour: "var(--text-muted)" },
@@ -1242,7 +1243,7 @@ const CLUSTER_BUCKETS: readonly { key: string; label: string; colour: string }[]
 
 /** The one bucket a cluster member counts in. */
 function bucketOf(s: MapSession): string {
-  if (s.activity === "working" || s.activity === "ended" || s.activity === "onHold" || s.activity === "paused") return s.activity;
+  if (s.activity === "working" || s.activity === "ended" || s.activity === "onHold" || s.activity === "paused" || s.activity === "onOthers") return s.activity;
   if (s.workStage === "review" || s.workStage === "mergeQueue") return s.workStage;
   return "waiting";
 }
@@ -1269,6 +1270,8 @@ export function activityColour(activity: MapActivity): string {
       return "var(--brand)";
     case "waiting":
       return "var(--success)";
+    case "onOthers":
+      return "var(--on-others)";
     case "onHold":
       return "var(--on-hold)";
     case "paused":
