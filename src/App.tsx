@@ -84,10 +84,11 @@ import { useOpenSettingsPageEvents } from "./lib/settingsNavigation";
 import { migrateSavedSection, migrateSavedTab, migrateSidebarStates } from "./lib/savedNavigation";
 import { clampProjectWidth } from "./lib/sessionColumns";
 import { useSessionColumnWidths } from "./lib/useSessionColumnWidths";
-import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
+import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_QUEUES_TAB, ALL_SESSIONS_TAB, DEFAULT_TAB, SECTION_LABELS, SECTIONS, knownTabs, sectionForTab, type Section } from "./lib/sections";
 import AllSessions from "./pages/workspace/AllSessions";
 import AllPullRequests from "./pages/workspace/AllPullRequests";
 import AllAgentMap from "./pages/workspace/AllAgentMap";
+import AllQueues from "./pages/workspace/AllQueues";
 import { UNGROUPED_SCOPE, useScopeProjectKeys, useScopeProjectKeysState } from "./lib/sessionScope";
 import { shownArea, type ProjectArea } from "./lib/projectAreas";
 import { useProjectArea } from "./lib/useProjectArea";
@@ -322,6 +323,8 @@ function App() {
   const allSessionsShown = agentSessionsEnabled === true && activeTab === ALL_SESSIONS_TAB;
   /** The Agent Map (every project's, or a group's) is in front. */
   const allMapShown = agentMapEnabled === true && activeTab === ALL_MAP_TAB;
+  /** Queues is in front. */
+  const allQueuesShown = agentSessionsEnabled === true && activeTab === ALL_QUEUES_TAB;
   /** A Sessions area or All sessions is in front: the session list shows, under the top bar. */
   const sessionsColumnShown = sessionsAreaShown || allSessionsShown;
   sessionsColumnShownRef.current = sessionsColumnShown;
@@ -509,13 +512,19 @@ function App() {
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
-  // All sessions needs agents, and the Agent Map needs agents and its own
-  // setting. Once a needed setting reads as off, a saved tab goes to the
-  // front page. While they load, nothing moves.
+  // All sessions and Queues need agents, and the Agent Map needs agents and
+  // its own setting. Once a needed setting reads as off, a saved tab goes to
+  // the front page. While they load, nothing moves.
   useEffect(() => {
     if (agentSessionsEnabled === false && activeTab === ALL_SESSIONS_TAB) setActiveTab("projects");
+    if (agentSessionsEnabled === false && activeTab === ALL_QUEUES_TAB) setActiveTab("projects");
     if (agentMapEnabled === false && activeTab === ALL_MAP_TAB) setActiveTab("projects");
   }, [agentSessionsEnabled, agentMapEnabled, activeTab]);
+
+  // Queues covers every project. A group filter leaves it for the group's sessions.
+  useEffect(() => {
+    if (activeTab === ALL_QUEUES_TAB && activeGroupFilter !== null) setActiveTab(ALL_SESSIONS_TAB);
+  }, [activeTab, activeGroupFilter]);
 
   // All pull requests needs the GitHub plugin. Once plugin state reads it
   // as off, a saved All pull requests tab goes to the front page.
@@ -555,6 +564,10 @@ function App() {
 
   /** Opens the Agent Map. Undefined while the map is off, so no Map button shows. */
   const showScopeMap = agentMapEnabled === true ? () => setActiveTabWithSection(ALL_MAP_TAB) : undefined;
+
+  /** Opens Queues. Undefined while agents are off and for a group, so no Queues button shows. */
+  const showScopeQueues =
+    agentSessionsEnabled === true && activeGroupFilter === null ? () => setActiveTabWithSection(ALL_QUEUES_TAB) : undefined;
 
   // ── Navigation helpers ───────────────────────────────────────────────────
   /**
@@ -811,8 +824,8 @@ function App() {
     <TerminalDockProvider>
     <TerminalShortcut />
     <AgentSessionsProvider
-      active={sessionsColumnShown || allMapShown}
-      project={allSessionsShown || allMapShown ? null : activeProjectKey}
+      active={sessionsColumnShown || allMapShown || allQueuesShown}
+      project={allSessionsShown || allMapShown || allQueuesShown ? null : activeProjectKey}
       scope={sessionScopeKeys}
     >
     <RightPanelProvider>
@@ -1105,6 +1118,7 @@ function App() {
                 onOpenProjectServer={openProjectServer}
                 onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
                 onShowScopeMap={showScopeMap}
+                onShowScopeQueues={showScopeQueues}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 sessions={agentSessionsEnabled === true ? sessionList : null}
                 initialCreateWithTemplate={pendingCreateWithTemplate}
@@ -1208,6 +1222,7 @@ function App() {
                 onOpenScopeSettings={openScopeSettings}
                 onShowScopeProjects={leaveAllSessions}
                 onShowScopeMap={showScopeMap}
+                onShowScopeQueues={showScopeQueues}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
                 onOpenSettings={(projectKey, tab) => openProjectArea(projectKey, "settings", tab)}
                 onShowInProject={(projectKey) => openProjectArea(projectKey, "sessions")}
@@ -1226,6 +1241,20 @@ function App() {
                 onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
                 onOpenScopeSettings={openScopeSettings}
                 onShowScopeProjects={leaveAllSessions}
+                onShowScopeQueues={showScopeQueues}
+                onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
+              />
+            </div>
+          )}
+          {activeTab === ALL_QUEUES_TAB && agentSessionsEnabled === null && (
+            <div className="flex-1 h-full flex items-center justify-center text-[13px] text-text-muted">Loading the queues…</div>
+          )}
+          {allQueuesShown && (
+            <div className="flex-1 h-full min-w-0">
+              <AllQueues
+                onShowScopeSessions={() => setActiveTabWithSection(ALL_SESSIONS_TAB)}
+                onShowScopeProjects={leaveAllSessions}
+                onShowScopeMap={showScopeMap}
                 onShowScopePulls={githubPrsEnabled ? () => setActiveTabWithSection(ALL_PULLS_TAB) : undefined}
               />
             </div>
@@ -1241,6 +1270,7 @@ function App() {
                 sessions={agentSessionsEnabled === true ? sessionList : null}
                 onShowScopeSessions={agentSessionsEnabled === true ? () => setActiveTabWithSection(ALL_SESSIONS_TAB) : undefined}
                 onShowScopeMap={showScopeMap}
+                onShowScopeQueues={showScopeQueues}
                 onOpenScopeSettings={openScopeSettings}
                 onShowScopeProjects={leaveAllSessions}
                 onOpenSession={(projectKey) => openProjectArea(projectKey, "sessions")}

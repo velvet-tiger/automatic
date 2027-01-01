@@ -64,6 +64,8 @@ interface ProjectsProps {
   onShowScopeSessions?: () => void;
   /** Opens the Agent Map of the page's scope (`filterGroup`), from the switcher. */
   onShowScopeMap?: () => void;
+  /** Opens Queues, from the switcher. Unset for a group, and while agents are off. */
+  onShowScopeQueues?: () => void;
   /** Opens the Pull Requests view of the page's scope (`filterGroup`), from the switcher. Unset while the GitHub plugin is off. */
   onShowScopePulls?: () => void;
   /** Every saved agent session, read once by the app. Null while not read or while agents are off. */
@@ -126,6 +128,7 @@ export default function Projects({
   onOpenProjectServer,
   onShowScopeSessions,
   onShowScopeMap,
+  onShowScopeQueues,
   onShowScopePulls,
   sessions = null,
   initialCreateWithTemplate = null,
@@ -432,6 +435,7 @@ export default function Projects({
           onShowSessions={cardSessions ? handleShowSessions : undefined}
           onShowScopeSessions={cardSessions ? onShowScopeSessions : undefined}
           onShowScopeMap={cardSessions ? onShowScopeMap : undefined}
+          onShowScopeQueues={cardSessions ? onShowScopeQueues : undefined}
           onShowScopePulls={onShowScopePulls}
         />
         <ProjectDiscoveryDialog

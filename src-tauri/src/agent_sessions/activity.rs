@@ -3,7 +3,7 @@
 //! The registry steps an [`Activity`] with every event a session emits, so
 //! the list can show which sessions need the user without opening each one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -234,6 +234,11 @@ impl Activity {
     /// What each open background task is, in the agent's order.
     pub fn background_task_descriptions(&self) -> Vec<String> {
         self.background_tasks.iter().map(|open| open.task.description.clone()).collect()
+    }
+
+    /// The agent's own id of each open background task, however old.
+    pub fn background_task_ids(&self) -> BTreeSet<String> {
+        self.background_tasks.iter().map(|open| open.task.id.clone()).collect()
     }
 
     /// Replace the open tasks with `tasks`, keeping what is known about

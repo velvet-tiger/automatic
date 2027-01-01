@@ -4,7 +4,7 @@
 //! off the async runtime. [`SessionRegistry::start`] spawns the process and
 //! a task that runs [`run_session`] over its stdio until the session ends.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -120,6 +120,22 @@ pub struct LiveActivity {
     pub running_subagents: Vec<String>,
 }
 
+/// What one running session's agent has open, for deciding whether it can
+/// take a turn in a queue and whether its run there is over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWork {
+    /// What the agent is doing, without the session requests that wait for
+    /// the user. See [`Activity::agent_state`].
+    pub state: SessionActivity,
+    pub turn_active: bool,
+    /// Whether a failed turn waits to be retried.
+    pub retry_pending: bool,
+    /// The ids of the open background tasks, however old, and of the
+    /// running subagents.
+    pub tasks: BTreeSet<String>,
+    pub subagents: BTreeSet<String>,
+}
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
@@ -201,11 +217,16 @@ impl SessionRegistry {
         Some(StartingMark { starting: Arc::clone(&self.starting), session_id: session_id.to_string() })
     }
 
+    /// Whether a start of session `session_id` is being prepared, or a stop
+    /// that is part of one, or of a hold.
+    pub fn is_starting(&self, session_id: &str) -> bool {
+        self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(session_id)
+    }
+
     /// Whether session `session_id` is running or being started. Starting is
     /// read first: a session leaves it only once it runs or failed to.
     pub fn is_in_use(&self, session_id: &str) -> bool {
-        let starting = self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(session_id);
-        starting || self.is_running(session_id)
+        self.is_starting(session_id) || self.is_running(session_id)
     }
 
     /// What records session `session_id`, or `None` when it is not running.
@@ -456,6 +477,18 @@ impl SessionRegistry {
             .collect()
     }
 
+    /// What session `session_id`'s agent has open, or `None` when it is not
+    /// running.
+    pub fn open_work(&self, session_id: &str) -> Option<OpenWork> {
+        self.sessions.lock().unwrap().get(session_id).map(|handle| OpenWork {
+            state: handle.activity.agent_state(),
+            turn_active: handle.activity.turn_active(),
+            retry_pending: handle.activity.retry_pending(),
+            tasks: handle.activity.background_task_ids(),
+            subagents: handle.activity.running_subagents().into_iter().collect(),
+        })
+    }
+
     /// Whether session `session_id` runs with a background task open.
     pub fn has_background_tasks(&self, session_id: &str) -> bool {
         self.sessions.lock().unwrap().get(session_id).is_some_and(|h| h.activity.background_tasks() > 0)
@@ -608,6 +641,12 @@ impl SessionRegistry {
     /// Those requests are Automatic's, so the CLI can stop while they wait.
     pub fn agent_activity(&self, session_id: &str) -> Option<SessionActivity> {
         self.sessions.lock().unwrap().get(session_id).map(|h| h.activity.agent_state())
+    }
+
+    /// Whether the app is quitting, so that sessions end without having
+    /// been stopped by anybody.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
     }
 
     /// Signal every session's process group. For app exit, where there is

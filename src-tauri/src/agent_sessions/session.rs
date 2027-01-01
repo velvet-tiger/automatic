@@ -186,8 +186,21 @@ enum Unsettled {
     Step(Step),
 }
 
+/// Whether `command` is a message about a queue whose sender stopped waiting
+/// before the session read it. The turn it gives may belong to another
+/// session by now, so it must not reach the agent.
+fn is_expired(command: Option<&SessionCommand>) -> bool {
+    matches!(
+        command,
+        Some(
+            SessionCommand::Prompt { reply: Some(reply), origin: Some(PromptOrigin::Queue), .. }
+            | SessionCommand::PromptWithContext { reply: Some(reply), origin: Some(PromptOrigin::Queue), .. }
+        ) if reply.is_closed()
+    )
+}
+
 /// Answer a message a paused session does not send: a second pause counts
-/// as sent, and one from an orchestrator, the engine or the merge queue is refused, as is an
+/// as sent, and one from an orchestrator, the engine, the merge queue or a queue is refused, as is an
 /// orchestrator's answer to a question. Any
 /// other command comes back as it was.
 fn settle_while_paused(command: Option<SessionCommand>) -> Unsettled {
@@ -404,6 +417,10 @@ where
                 Err(e) => return SessionEnd::Failed(format!("could not read the agent's output: {}", e)),
             },
             command = commands.recv() => {
+                if is_expired(command.as_ref()) {
+                    eprintln!("[automatic] agent session: dropped a message about a queue that was read too late");
+                    continue;
+                }
                 let command = if retries.paused() {
                     match settle_while_paused(command) {
                         Unsettled::Command(command) => command,
@@ -910,10 +927,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_queue_message_read_after_its_sender_gave_up_never_reaches_the_agent() {
+        let (sent, events) = failing_session(&[], false, |commands, _| async move {
+            let (late, unread) = text_from("your turn, too late", Some(PromptOrigin::Queue));
+            drop(unread);
+            commands.send(late).await.unwrap();
+            let (reply, unread) = oneshot::channel();
+            drop(unread);
+            let (text, context) = ("your turn, too late".to_string(), "before".to_string());
+            let origin = Some(PromptOrigin::Queue);
+            commands.send(SessionCommand::PromptWithContext { text, context, attachments: Vec::new(), reply: Some(reply), origin }).await.unwrap();
+            let (command, answer) = text_from("your turn", Some(PromptOrigin::Queue));
+            commands.send(command).await.unwrap();
+            assert_eq!(answer.await.unwrap(), Ok(()));
+            commands.send(SessionCommand::Stop).await.unwrap();
+        })
+        .await;
+        assert!(sent.iter().all(|m| !m.contains("too late")), "{:?}", sent);
+        let prompts = events.iter().filter(|e| matches!(e, SessionEvent::UserPrompt { .. })).count();
+        assert_eq!(prompts, 1, "only the one still waited for: {:?}", events);
+    }
+
+    #[tokio::test]
     async fn a_session_that_resumes_paused_refuses_its_orchestrator_and_takes_the_user() {
         let (sent, events) = failing_session(QUICK_RETRY, true, |commands, _| async move {
             let origins =
-                [PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() }, PromptOrigin::Engine { message: None }, PromptOrigin::MergeQueue];
+                [PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() }, PromptOrigin::Engine { message: None }, PromptOrigin::MergeQueue, PromptOrigin::Queue];
             for origin in origins {
                 let (command, answer) = text_from("go on", Some(origin));
                 commands.send(command).await.unwrap();

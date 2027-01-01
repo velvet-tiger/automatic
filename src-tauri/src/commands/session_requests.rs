@@ -16,6 +16,7 @@ use super::orchestrators::{check_project_trusted, undo_worktree, worker_worktree
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{MoveRequest, PromptOrigin, ServerStartRequest, SessionEvent, SessionRequest, WorkTypeRequest};
 use crate::agent_sessions::move_requests::MoveSessionParams;
+use crate::agent_sessions::queues::QueueCall;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::server_tools::{started_message, ServerAnswer, ServerCall};
@@ -229,6 +230,8 @@ trait Sessions: Send + Sync {
     fn orchestrators(&self) -> Pending<'_, Arc<Running>>;
     /// The client that reads tasks.
     fn linear(&self) -> Result<LinearClient, String>;
+    /// Answer `call` of session `asker`'s agent on the user's queues.
+    fn queues(&self, asker: String, call: QueueCall) -> Pending<'_, String>;
 }
 
 /// The app's own sessions.
@@ -278,6 +281,10 @@ impl Sessions for AppSessions {
 
     fn linear(&self) -> Result<LinearClient, String> {
         LinearClient::new().map_err(|_| "The task was not read: Automatic could not prepare the request.".to_string())
+    }
+
+    fn queues(&self, asker: String, call: QueueCall) -> Pending<'_, String> {
+        Box::pin(super::queues::answer(&self.app, asker, call))
     }
 }
 
@@ -393,6 +400,10 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
             }
             Ok(sent.text)
         })
+    }
+
+    fn queues(&self, asker: String, call: QueueCall) -> Pending<'_, String> {
+        self.sessions.queues(asker, call)
     }
 
     fn awaited(&self, asker: String, orchestrator_id: String) -> Pending<'_, Awaited> {

@@ -12,6 +12,7 @@ import type { NextStepState } from "../pages/utilities/agent-sessions/nextStep";
 import { shortHash } from "../pages/workspace/projects/git/logic";
 import type { GitTrustScan } from "./gitTrust";
 import type { OrchestratorSummary } from "./orchestrators";
+import { queuePlaceLabel } from "./queues";
 
 // ── Backend shapes ───────────────────────────────────────────────────────────
 
@@ -677,13 +678,15 @@ export function limitBarClass(limit: UsageLimit, now: Date = new Date()): string
  * or to carry on after a pause. "pause": Automatic asked the agent to pause.
  * "session": the agent of another session wrote it, and the user approved it;
  * `title` is that session's title then. "workType": the user switched the work
- * type, and Automatic sent the new instructions.
+ * type, and Automatic sent the new instructions. "queue": Automatic told the
+ * session that its turn in a queue came.
  */
 export type PromptOrigin =
   | { kind: "engine"; message?: EngineMessage }
   | { kind: "orchestrator"; id?: string; name: string }
   | { kind: "automatic" }
   | { kind: "mergeQueue" }
+  | { kind: "queue" }
   | { kind: "pause" }
   | { kind: "session"; sessionId: string; title?: string | null }
   | { kind: "workType"; chosen: { name: string } | null };
@@ -1154,17 +1157,22 @@ export interface SessionSummary {
   /** Why the orchestrator's reply in `wait` can no longer come. Null or
    * missing when it still can. */
   waitLost?: WaitLoss | null;
+  /** The session's 1-based place among the waiting requests of the queue in
+   * `wait`. Null or missing when it waits in no queue. */
+  queuePlace?: number | null;
 }
 
 /**
  * What a session waits for between turns. Mirrors `SessionWait` in
  * `agent_sessions/waiting.rs`. "user": the agent said why it needs the user.
  * "orchestrator": the session messaged one at `since` and awaits its reply.
+ * "queue": the session asked for a turn in a queue at `since`.
  * A reason is in the agent's words.
  */
 export type SessionWait =
   | { on: "user"; reason: string }
-  | { on: "orchestrator"; orchestratorId: string; name: string; since: string; reason?: string | null };
+  | { on: "orchestrator"; orchestratorId: string; name: string; since: string; reason?: string | null }
+  | { on: "queue"; queueId: string; name: string; since: string };
 
 /** Why an awaited reply can no longer come. Mirrors `WaitLoss` in `agent_sessions/waiting.rs`. */
 export type WaitLoss = "paused" | "wasPaused" | "deleted" | "cannotReply" | "off" | "missed" | "overdue" | "restarted";
@@ -1203,7 +1211,7 @@ export interface SessionGroups {
   working: SessionSummary[];
   /** Running and waiting for the user's next message. Shown as Your turn. */
   waiting: SessionSummary[];
-  /** Running and waiting for an orchestrator's reply. */
+  /** Running and waiting for an orchestrator's reply, or for a turn in a queue. */
   onOthers: SessionSummary[];
   /** Held by the user, whether or not it is running. */
   onHold: SessionSummary[];
@@ -1223,9 +1231,18 @@ export function awaitedTasks(session: SessionSummary): number {
 /** What a running session is doing. The session list and the project column both rank by it. */
 export type SessionState = "needsYou" | "waiting" | "working" | "onOthers";
 
-/** The orchestrator wait of a session whose reply can still come, or null. */
-function liveOrchestratorWait(session: SessionSummary): Extract<SessionWait, { on: "orchestrator" }> | null {
-  return session.wait?.on === "orchestrator" && !session.waitLost ? session.wait : null;
+/** The wait of a session that something other than the user ends: an orchestrator's reply that can still come, or a turn in a queue. Null otherwise. */
+function waitOnOthers(session: SessionSummary): Exclude<SessionWait, { on: "user" }> | null {
+  const wait = session.wait ?? null;
+  switch (wait?.on) {
+    case "orchestrator":
+      return session.waitLost ? null : wait;
+    case "queue":
+      return wait;
+    case "user":
+    case undefined:
+      return null;
+  }
 }
 
 /**
@@ -1235,6 +1252,7 @@ function liveOrchestratorWait(session: SessionSummary): Extract<SessionWait, { o
  * background task: the agent goes on by itself when it ends. A session that
  * only left a server running waits for the user. One that awaits an
  * orchestrator's reply waits on others, until the reply can no longer come.
+ * One that waits for its turn in a queue waits on others too.
  * An agent that says it needs the user is believed, also while a background
  * task or a request to an orchestrator is open. Every dot, count and grouping
  * reads the state from here, so they agree. `worker_counts` in
@@ -1247,7 +1265,7 @@ export function sessionState(session: SessionSummary): SessionState | null {
   if (session.activity === "working") return "working";
   if (session.wait?.on === "user") return "waiting";
   if (awaitedTasks(session) > 0 || isStagedWork(session)) return "working";
-  return liveOrchestratorWait(session) !== null ? "onOthers" : "waiting";
+  return waitOnOthers(session) !== null ? "onOthers" : "waiting";
 }
 
 /**
@@ -1759,20 +1777,22 @@ function agentWords(text: string): string {
 /**
  * What a session between turns waits for, or null when that is only the
  * user's next message: the orchestrator it asked, why that reply can no
- * longer come, or the agent's own reason for needing the user.
+ * longer come, its place in a queue, or the agent's own reason for needing
+ * the user.
  */
 export function waitLabel(session: SessionSummary): string | null {
   const wait = session.wait ?? null;
   if (!session.running || session.activity !== "waiting" || wait === null) return null;
   if (wait.on === "user") return agentWords(wait.reason);
+  if (wait.on === "queue") return queuePlaceLabel(wait.name, session.queuePlace ?? null);
   if (session.waitLost) return waitLossText(wait.name, session.waitLost);
   return wait.reason ? `Waiting on ${wait.name}. ${agentWords(wait.reason)}` : `Waiting on ${wait.name}`;
 }
 
-/** Since when a session has been in its state between turns: when it asked the orchestrator it waits on, else when its turn ended. */
+/** Since when a session has been in its state between turns: when it asked the orchestrator or joined the queue it waits on, else when its turn ended. */
 export function waitingSince(session: SessionSummary): string | null {
   if (!session.running || session.activity !== "waiting") return null;
-  return sessionState(session) === "onOthers" ? (liveOrchestratorWait(session)?.since ?? null) : session.activitySince;
+  return sessionState(session) === "onOthers" ? (waitOnOthers(session)?.since ?? null) : session.activitySince;
 }
 
 /** What a model's effort values set. Mirrors `EffortKind` in `agent_sessions/choice.rs`. */
@@ -5046,6 +5066,7 @@ function promptEntry(event: Extract<SessionEvent, { type: "userPrompt" }>): Tran
     // Shown as a card from Automatic, never as the user's own message.
     case "automatic":
     case "mergeQueue":
+    case "queue":
     case "pause":
     case "workType":
       return { kind: "orchestrator", text: event.text, name: "Automatic" };

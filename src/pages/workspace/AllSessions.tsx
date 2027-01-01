@@ -46,11 +46,13 @@ function scopeTitle(scope: SessionScope): string {
  * plugin is on). A session saved under a project name passes that
  * project's key.
  */
-export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopeMap, onShowScopePulls, onOpenSettings, onShowInProject, onOpenGit, onOpenServer }: {
+export default function AllSessions({ scope, onOpenScopeSettings, onShowScopeProjects, onShowScopeMap, onShowScopeQueues, onShowScopePulls, onOpenSettings, onShowInProject, onOpenGit, onOpenServer }: {
   scope: SessionScope;
   onOpenScopeSettings: () => void;
   onShowScopeProjects: () => void;
   onShowScopeMap?: () => void;
+  /** Opens Queues. Set on the All page only. */
+  onShowScopeQueues?: () => void;
   onShowScopePulls?: () => void;
   onOpenSettings: (projectKey: string, tab?: ProjectEditorTab) => void;
   onShowInProject: (projectKey: string) => void;
@@ -89,6 +91,7 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
     ...(onShowScopeMap ? (["map"] as const) : []),
     "projects",
     ...(groupScope ? (["settings"] as const) : []),
+    ...(onShowScopeQueues ? (["queues"] as const) : []),
     ...(onShowScopePulls ? (["pulls"] as const) : []),
   ];
   return (
@@ -103,6 +106,7 @@ export default function AllSessions({ scope, onOpenScopeSettings, onShowScopePro
             if (next === "map") onShowScopeMap?.();
             else if (next === "projects") onShowScopeProjects();
             else if (next === "settings") onOpenScopeSettings();
+            else if (next === "queues") onShowScopeQueues?.();
             else if (next === "pulls") onShowScopePulls?.();
           }}
         />

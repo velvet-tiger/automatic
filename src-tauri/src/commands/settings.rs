@@ -9,12 +9,16 @@ pub fn read_settings() -> Result<core::Settings, String> {
 }
 
 /// Write the settings the Settings page edits, as [`save_page_settings`]
-/// does. Turning agent sessions on goes on with the saved merge queues. They
-/// stop by themselves when it is turned off.
+/// does. Turning agent sessions on goes on with the saved merge queues, and
+/// the user's queues give turns again. They stop by themselves when it is
+/// turned off.
 #[tauri::command]
 pub fn write_settings(app: tauri::AppHandle, settings: core::Settings) -> Result<(), String> {
     if save_page_settings(&settings)?.sessions_turned_on {
-        tauri::async_runtime::spawn(async move { crate::commands::resume_merge_queues(&app).await });
+        tauri::async_runtime::spawn(async move {
+            crate::commands::turn_on_turn_queues(&app).await;
+            crate::commands::resume_merge_queues(&app).await;
+        });
     }
     Ok(())
 }

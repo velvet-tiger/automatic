@@ -61,6 +61,8 @@ pub(in crate::agent_sessions) struct FakeHost {
     served: Mutex<Vec<(String, ServerCall)>>,
     /// Who read their task.
     read_tasks: Mutex<Vec<String>>,
+    /// Who used the queues, and how.
+    queued: Mutex<Vec<(String, QueueCall)>>,
     /// Server starts need the user's approval.
     servers_ask: Mutex<bool>,
 }
@@ -173,6 +175,11 @@ impl RequestHost for FakeHost {
     fn read_task(&self, asker: String) -> Pending<'_, String> {
         self.read_tasks.lock().unwrap().push(asker);
         Box::pin(async { Ok("the task".into()) })
+    }
+
+    fn queues(&self, asker: String, call: QueueCall) -> Pending<'_, String> {
+        self.queued.lock().unwrap().push((asker, call));
+        Box::pin(async { Ok("the queues".into()) })
     }
 
     fn awaited(&self, _asker: String, orchestrator_id: String) -> Pending<'_, Awaited> {
@@ -803,7 +810,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_thirteen_tools_and_none_can_approve() {
+async fn the_endpoint_serves_sixteen_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -812,7 +819,7 @@ async fn the_endpoint_serves_thirteen_tools_and_none_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 13, "{}", listed);
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 16, "{}", listed);
     assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
     assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\"") && listed.contains("\"set_waiting\""));
 
@@ -887,6 +894,28 @@ async fn read_task_reads_the_tokens_session_and_no_task_the_agent_names() {
     }
     assert!(book.read_task(ASKER).await.unwrap_err().contains("60 times"));
     assert!(book.read_task("other").await.is_ok(), "each session has its own limit");
+}
+
+#[tokio::test]
+async fn the_queue_tools_act_as_the_tokens_session() {
+    use crate::agent_sessions::queues::RunResult;
+    let dir = tempfile::tempdir().unwrap();
+    let (host, book) = book();
+    let tools = SessionTools::default();
+    let access = tools.access(book, &dir.path().join("agent-sessions").join("mcp"), ASKER).await.unwrap();
+    let session = open_mcp(&access.url, &access.token).await;
+    for (name, arguments) in [
+        ("list_queues", json!({ "session_id": "other" })),
+        ("request_turn", json!({ "queue": "Builds", "title": "Check", "commands": "make check", "session_id": "other" })),
+        ("finish_turn", json!({ "result": "failed" })),
+    ] {
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let (_, _, answer) = post(&access.url, &access.token, session.as_deref(), call).await;
+        assert!(answer.contains("the queues"), "{}: {}", name, answer);
+    }
+    let request = RequestTurnParams { queue: "Builds".into(), title: "Check".into(), commands: "make check".into() };
+    let calls = [QueueCall::List, QueueCall::Request(request), QueueCall::Finish(FinishTurnParams { result: RunResult::Failed, note: None })];
+    assert_eq!(*host.queued.lock().unwrap(), calls.map(|call| (ASKER.to_string(), call)));
 }
 
 fn waiting(on: WaitingOn, orchestrator_id: Option<&str>, reason: &str) -> SetWaitingParams {

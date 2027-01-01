@@ -27,13 +27,14 @@ use crate::core::git_ops::branches::MergeHints;
 use crate::core::tasks::TaskLink;
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
 use crate::agent_sessions::launch::LaunchSpec;
-use crate::agent_sessions::instructions::{session_instructions, RepositoryFacts, SessionFacts, WorktreeFacts};
+use crate::agent_sessions::instructions::{session_instructions, QueueFact, RepositoryFacts, SessionFacts, WorktreeFacts};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::model_list;
 use crate::agent_sessions::naming;
 use crate::agent_sessions::next_step::{self, NextStep, NextStepState};
 use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::pause;
+use crate::agent_sessions::queues::{QueueStore, QueuesFile};
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::restart;
 use crate::agent_sessions::session_requests::{open_requests, SessionToolAccess};
@@ -103,6 +104,9 @@ pub struct SessionSummary {
     /// Why the orchestrator's reply the record waits for can no longer
     /// come. `None` when it still can, and when it waits for none.
     wait_lost: Option<WaitLoss>,
+    /// Its place among the waiting requests of the queue it waits in, from
+    /// 1. `None` when it waits in none.
+    queue_place: Option<usize>,
 }
 
 impl SessionSummary {
@@ -121,6 +125,7 @@ impl SessionSummary {
             record,
             work_stage: None,
             wait_lost: None,
+            queue_place: None,
         }
     }
 }
@@ -1407,9 +1412,18 @@ pub async fn agent_session_switch_agent(
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
 
-    sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+    let _starting = stop_to_start_again(&sessions, &session_id).await?;
     let changed = SessionEvent::AgentChanged { agent: kind, plan, model: choice.model, effort: choice.effort };
     launch(&app, &sessions, record, None, vec![changed]).await
+}
+
+/// Stop session `session_id` to start it again in another way. Hold the
+/// returned mark until the new start ran or failed: it tells the queues that
+/// the session keeps its place.
+async fn stop_to_start_again(sessions: &SessionRegistry, session_id: &str) -> Result<registry::StartingMark, String> {
+    let mark = sessions.mark_starting(session_id);
+    sessions.stop_and_wait(session_id, SWITCH_STOP_LIMIT).await?;
+    Ok(mark)
 }
 
 /// Refuse to resume or switch an orchestrator run. A run only works with the
@@ -1502,7 +1516,7 @@ pub(super) async fn move_to_project(
 
     let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone(), running };
     if running {
-        sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+        let _starting = stop_to_start_again(sessions, &session_id).await?;
         launch(app, sessions, moved, None, vec![event]).await?;
     } else {
         // Applied to the record as saved now, so a change made since it was
@@ -1514,6 +1528,7 @@ pub(super) async fn move_to_project(
         record_in_session(app, &session_id, event).await;
     }
     hub.refresh_work(&session_id);
+    super::queues::recheck(app);
     Ok(())
 }
 
@@ -1959,6 +1974,8 @@ struct LaunchReads {
     scripts_plugin: bool,
     /// The Dev Servers plugin is on.
     servers_plugin: bool,
+    /// The user's queues for the project.
+    queues: Vec<QueueFact>,
 }
 
 /// What the agent is told about `record` when it launches. Reads the
@@ -2008,6 +2025,7 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
     let servers_plugin = crate::core::is_app_plugin_enabled(crate::plugins::dev_servers::PLUGIN_ID)
         .map_err(|e| log("the Dev Servers plugin setting", e))
         .unwrap_or(false);
+    let queues = super::queues::queue_facts(&record.project).map_err(|e| log("the queues", e)).unwrap_or_default();
     LaunchReads {
         project_name,
         main_checkout,
@@ -2019,6 +2037,7 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
         git_plugin,
         scripts_plugin,
         servers_plugin,
+        queues,
     }
 }
 
@@ -2082,6 +2101,7 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
         // Known only once the launch has the tools; see `launch_spec_for`.
         can_request_sessions: false,
         orchestrators_on: reads.orchestrators_on,
+        queues: reads.queues,
     }
 }
 
@@ -2107,7 +2127,8 @@ fn dirty_files_now(folder: &Path, at_start: &FileFingerprints) -> Result<FileFin
 }
 
 /// A sink that passes each event to the orchestrators and the merge queue,
-/// then to `sink`. A
+/// then to `sink`, and then to the user's queues, which read the record
+/// `sink` saves. A
 /// run's events tell the router how the run is doing; a worker's events may
 /// wake an orchestrator whose scope holds it.
 fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSink) -> registry::EventSink {
@@ -2122,7 +2143,11 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
     Arc::new(move |session_id: &str, event: SessionEvent| {
         app.state::<Hub>().observe(&origin, &event);
         super::session_merge_queue::session_moved_on(&app, &origin.project, session_id, &event);
+        let signal = super::queues::signal_of(&event);
         sink(session_id, event);
+        if let Some(signal) = signal {
+            super::queues::session_moved_on(&app, session_id, signal);
+        }
     })
 }
 
@@ -2318,6 +2343,11 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>, hub: State
         let records = store.list_records()?;
         let stages = work_stages(&records, &live, running.as_deref().map(|r| move |w: &[_]| r.session_stages(w)));
         let mut listed = summaries(records, live, &stages);
+        match QueueStore::default_location().and_then(|queues| queues.read()) {
+            Ok(queues) => show_queue_waits(&mut listed, &queues),
+            // The Queues area shows the error. The list must still open.
+            Err(e) => eprintln!("[automatic] could not read who waits in a queue: {}", e),
+        }
         for summary in listed.iter_mut().filter(|s| s.running) {
             summary.wait_lost = wait_loss(&summary.record, running.as_deref());
         }
@@ -2325,6 +2355,24 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>, hub: State
     })
     .await
     .map_err(|e| format!("could not list the sessions: {}", e))?
+}
+
+/// Show each session in `listed` that waits in a queue as waiting for it,
+/// with its place. What its agent said it needs from the user comes first.
+/// Pure.
+fn show_queue_waits(listed: &mut [SessionSummary], queues: &QueuesFile) {
+    for request in queues.waiting() {
+        let Some(queue) = queues.queue(&request.queue_id) else { continue };
+        let Some(summary) = listed.iter_mut().find(|s| s.record.id == request.session_id) else { continue };
+        summary.queue_place = queues.place(&request.session_id);
+        if !matches!(summary.record.wait, Some(SessionWait::User { .. })) {
+            summary.record.wait = Some(SessionWait::Queue {
+                queue_id: queue.id.clone(),
+                name: queue.settings.name.clone(),
+                since: request.asked_at.clone(),
+            });
+        }
+    }
 }
 
 /// Why the orchestrator's reply `record` waits for can no longer come, for
@@ -2688,6 +2736,7 @@ pub(crate) async fn set_archived(
     }
     change_saved_record(session_id, move |record| archived_record(record, archived)).await?;
     record_in_session(app, session_id, SessionEvent::ArchiveChanged { archived, by }).await;
+    super::queues::recheck(app);
     Ok(())
 }
 
@@ -2724,6 +2773,7 @@ async fn archive_finished(
     if saved.is_some() {
         let event = SessionEvent::ArchiveChanged { archived: true, by: ArchiveSource::Finished };
         record_in_session(app, session_id, event).await;
+        super::queues::recheck(app);
     }
     Ok(saved.is_some())
 }
@@ -2817,6 +2867,7 @@ pub(super) async fn load_saved_record(session_id: &str) -> Result<SessionRecord,
 /// has its work stage worked out again.
 #[tauri::command]
 pub async fn agent_session_set_on_hold(
+    app: AppHandle,
     sessions: State<'_, SessionRegistry>,
     hub: State<'_, Hub>,
     session_id: String,
@@ -2825,6 +2876,7 @@ pub async fn agent_session_set_on_hold(
     let change = if on_hold { HoldChange::Hold { by: None, reason: HoldReason::User } } else { HoldChange::Release };
     set_on_hold(&sessions, session_id.clone(), change).await?;
     hub.refresh_work(&session_id);
+    super::queues::recheck(&app);
     Ok(())
 }
 
@@ -2851,6 +2903,9 @@ pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, 
                 Some(_) => Some(held_with(sessions, &session_id).await),
                 None => None,
             };
+            // Until the hold is saved, so the queues do not take the stop for
+            // the session's end.
+            let _held = sessions.mark_starting(&session_id);
             stop_before_change(sessions, &session_id).await?;
             match update_saved_record(&session_id, move |record| record.held(by, reason, cut_off)).await? {
                 Some(_) => Ok(()),
@@ -2963,7 +3018,7 @@ pub async fn agent_session_set_complete(
 /// running session is ended first. The agent's own history for the session
 /// (Claude Code or Codex files) is not touched.
 #[tauri::command]
-pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
+pub async fn agent_session_delete(app: AppHandle, sessions: State<'_, SessionRegistry>, session_id: String) -> Result<(), String> {
     stop_before_change(&sessions, &session_id).await?;
     let store = TranscriptStore::default_location()?;
     let attachments_root = attachments::default_root()?;
@@ -2972,7 +3027,9 @@ pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_
         store.delete(&session_id)
     })
     .await
-    .map_err(|e| format!("could not delete the session: {}", e))?
+    .map_err(|e| format!("could not delete the session: {}", e))??;
+    super::queues::recheck(&app);
+    Ok(())
 }
 
 /// Delete a session the user chose on the Archive page, unless it was
@@ -3164,6 +3221,10 @@ pub async fn agent_session_restart_turn(
         let text = restart::restartable_prompt(&events)
             .map(|(text, files)| restart::restart_text(text, files))
             .ok_or_else(|| "There is no stopped turn to restart in this session".to_string())?;
+        let text = match restart::lost_slot_note(&events) {
+            Some(note) => format!("{}\n\n{}", text, note),
+            None => text,
+        };
         // A restart of a message from Automatic or an orchestrator is shown as theirs.
         let origin = restart::restartable_origin(&events);
         Ok::<_, String>((text, origin, pending_handover(&store, &id)?))
@@ -4045,6 +4106,29 @@ esac
     }
 
     #[test]
+    fn a_session_that_waits_in_a_queue_shows_its_place() {
+        let record = |id: &str| SessionRecord::new(id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+        let asks = SessionRecord { wait: Some(SessionWait::User { reason: "a choice".into() }), ..record("asks") };
+        let queues: QueuesFile = serde_json::from_value(serde_json::json!({
+            "heavyLimit": 2,
+            "queues": [{ "id": "q1", "settings": { "name": "Builds", "useFor": "x", "scope": null, "maxRunning": 1, "heavy": false, "alone": false } }],
+            "requests": [
+                { "sessionId": "runs", "queueId": "q1", "project": "proj", "title": "t", "commands": "c", "askedAt": "t1", "startedAt": "t2" },
+                { "sessionId": "asks", "queueId": "q1", "project": "proj", "title": "t", "commands": "c", "askedAt": "t3" },
+                { "sessionId": "waits", "queueId": "q1", "project": "proj", "title": "t", "commands": "c", "askedAt": "t4" }
+            ]
+        }))
+        .unwrap();
+        let mut listed = summaries(vec![record("runs"), asks, record("waits")], HashMap::new(), &HashMap::new());
+        show_queue_waits(&mut listed, &queues);
+        let json: Vec<serde_json::Value> = listed.iter().map(|s| serde_json::to_value(s).unwrap()).collect();
+        assert!(json[0]["queuePlace"].is_null() && json[0]["wait"].is_null(), "a run does not wait");
+        assert_eq!((&json[1]["queuePlace"], &json[1]["wait"]["on"]), (&1.into(), &"user".into()), "what the agent needs comes first");
+        assert_eq!(json[2]["queuePlace"], 2);
+        assert_eq!(json[2]["wait"], serde_json::json!({ "on": "queue", "queueId": "q1", "name": "Builds", "since": "t4" }));
+    }
+
+    #[test]
     fn stages_come_from_the_service_for_orchestrators_workers_only() {
         let record = |id: &str| SessionRecord::new(id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
         let records = vec![SessionRecord { orchestrator_id: Some("orch".into()), ..record("worker") }, record("mine")];
@@ -4139,6 +4223,37 @@ esac
             let expected = SessionEvent::UserPrompt { text: pause::PAUSE_TEXT.into(), attachments: Vec::new(), origin: Some(PromptOrigin::Pause) };
             assert_eq!(prompt, Some(expected), "handover: {}", handover_pending);
             stop_before_change(&registry, &id).await.unwrap();
+        }
+    }
+
+    /// The queues read the mark when the session's exit arrives.
+    #[tokio::test]
+    async fn a_stop_for_a_hold_or_a_new_start_is_marked_as_no_end() {
+        let store = TranscriptStore::default_location().unwrap();
+        for hold in [true, false] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let dir = tempfile::tempdir().unwrap();
+            let record = SessionRecord::new(&id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+            store.save_record(&record).unwrap();
+            let registry = SessionRegistry::default();
+            let marked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (seen, looked) = (Arc::clone(&marked), registry.clone());
+            let sink = Arc::new(move |id: &str, event: SessionEvent| {
+                if matches!(event, SessionEvent::Exited { .. }) {
+                    seen.lock().unwrap().push(looked.is_starting(id));
+                }
+            });
+            registry.start(AgentKind::Claude, &cat_spec(dir.path()), &id, sink, Arc::new(|_: &str, _| {})).unwrap();
+            if hold {
+                set_on_hold(&registry, id.clone(), HoldChange::Hold { by: None, reason: HoldReason::User }).await.unwrap();
+            } else {
+                let mark = stop_to_start_again(&registry, &id).await.unwrap();
+                assert!(registry.is_starting(&id));
+                drop(mark);
+            }
+            assert_eq!(*marked.lock().unwrap(), [true], "hold: {}", hold);
+            assert!(!registry.is_starting(&id));
+            store.delete(&id).unwrap();
         }
     }
 
@@ -4607,6 +4722,7 @@ esac
             git_plugin: true,
             scripts_plugin: true,
             servers_plugin: true,
+            queues: vec![QueueFact { name: "Builds".into(), use_for: "make check".into() }],
         }
     }
 
@@ -4640,6 +4756,7 @@ esac
                 servers_plugin: true,
                 can_request_sessions: false,
                 orchestrators_on: true,
+                queues: vec![QueueFact { name: "Builds".into(), use_for: "make check".into() }],
             }
         );
         let kept = facts_from(&record, LaunchReads { archive_setting_on: false, ..launch_reads() });

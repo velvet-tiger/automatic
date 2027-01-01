@@ -261,7 +261,7 @@ pub trait SessionControl: Send + Sync {
     /// Where worker `session_id`'s work is in git. Blocks on git.
     fn work_place(&self, session_id: &str) -> Result<WorkPlace, String>;
     /// Whether the user has `session_id` open in a focused window now. An
-    /// orchestrator does not answer or message a session the user is in.
+    /// orchestrator does not answer a question the user is looking at.
     fn user_is_viewing(&self, session_id: &str) -> bool;
     /// Record `event` in a running worker's transcript, for provenance.
     fn notice(&self, session_id: &str, event: SessionEvent);

@@ -835,7 +835,7 @@ impl SessionRecord {
 /// messages Automatic writes itself, such as a pause, say nothing about
 /// the work.
 pub(super) fn says_what_the_work_is(origin: Option<&PromptOrigin>) -> bool {
-    !matches!(origin, Some(PromptOrigin::Pause | PromptOrigin::Automatic | PromptOrigin::MergeQueue | PromptOrigin::WorkType { .. }))
+    !matches!(origin, Some(PromptOrigin::Pause | PromptOrigin::Automatic | PromptOrigin::MergeQueue | PromptOrigin::Queue | PromptOrigin::WorkType { .. }))
 }
 
 /// The record after `event`, or `None` when the event does not change it.

@@ -207,7 +207,7 @@ export default function SessionNode({ session, slot, dense, motion, selected, ho
               {label.title}
             </text>
             <text y={labelY + 13} textAnchor="middle" fontSize={10} fill="var(--text-muted)" style={LABEL_HALO}>
-              {status}
+              {truncate(status, SESSION_LABEL_CHARS)}
             </text>
           </>
         ) : (

@@ -10,6 +10,7 @@ import {
 } from "../../../lib/agentSessions";
 import { mergedRefresh } from "../../../lib/mergedRefresh";
 import { ORCHESTRATOR_CHANGED_EVENT } from "../../../lib/orchestrators";
+import { QUEUES_CHANGED_EVENT } from "../../../lib/queues";
 
 /** The saved session list, or why it could not be read. */
 export interface SessionListState {
@@ -91,6 +92,23 @@ export function useSessionList(enabled: boolean): SessionListState {
         else fn();
       })
       .catch((e: unknown) => setError(`Could not listen for orchestrator changes: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [enabled, refresh]);
+
+  // A queue that moves changes the place of every session that waits in it.
+  useEffect(() => {
+    if (!enabled) return;
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen(QUEUES_CHANGED_EVENT, () => void refresh())
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for queue changes: ${String(e)}`));
     return () => {
       subscribed = false;
       unlisten?.();

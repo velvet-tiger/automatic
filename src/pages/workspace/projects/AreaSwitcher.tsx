@@ -4,16 +4,17 @@ import SessionDot from "../../utilities/agent-sessions/SessionDot";
 
 /**
  * A button of the switcher. A project's areas, plus Projects: the project
- * list of the All and group pages, and Map: the Agent Map of
- * the All and group pages. Neither is a ProjectArea, because a project
- * never opens on them.
+ * list of the All and group pages, Map: the Agent Map of the All and
+ * group pages, and Queues, on the All page only. None is a ProjectArea,
+ * because a project never opens on them.
  */
-export type SwitcherArea = ProjectArea | "projects" | "map";
+export type SwitcherArea = ProjectArea | "projects" | "map" | "queues";
 
 const LABELS: Readonly<Record<SwitcherArea, string>> = {
   sessions: "Sessions",
   map: "Map",
   projects: "Projects",
+  queues: "Queues",
   tasks: "Tasks",
   settings: "Settings",
   servers: "Servers",

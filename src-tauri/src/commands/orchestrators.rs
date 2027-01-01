@@ -88,7 +88,7 @@ fn listable_repositories(names: Vec<String>) -> Vec<String> {
 
 /// The registered projects `scope` covers, as
 /// [`SessionControl::scope_projects`] says. Reads the registry. Blocks.
-fn expand_scope(scope: &Scope) -> Result<Vec<ScopeProject>, String> {
+pub(super) fn expand_scope(scope: &Scope) -> Result<Vec<ScopeProject>, String> {
     match scope {
         Scope::Project { key } => Ok(scope_project(key)?.into_iter().collect()),
         Scope::Group { name } => group_projects(name),
@@ -829,6 +829,16 @@ fn many_scope_label(names: &[String]) -> String {
     }
 }
 
+/// The name `scope` shows. `projects` are the registered ones it covers, and
+/// a chosen project that is not among them shows its key. Pure.
+pub(super) fn scope_label(scope: &Scope, projects: &[ScopeProject]) -> String {
+    match scope {
+        Scope::Project { key } => projects.first().map(|p| p.name.clone()).unwrap_or_else(|| key.clone()),
+        Scope::Group { name } => name.clone(),
+        Scope::Many { projects: keys, groups } => many_scope_label(&many_scope_names(keys, groups, projects)),
+    }
+}
+
 /// How many of the `workers` orchestrator `id` started are doing what.
 /// Work that waits on review or a merge counts as working, by `stages`
 /// (see [`crate::orchestrators::work_list::waits_on_orchestrator`]). So does
@@ -869,11 +879,7 @@ fn summarise(
         eprintln!("[automatic] could not read the scope of orchestrator {}: {}", orchestrator.id, e);
         Vec::new()
     });
-    let scope_name = match &orchestrator.scope {
-        Scope::Project { key } => projects.first().map(|p| p.name.clone()).unwrap_or_else(|| key.clone()),
-        Scope::Group { name } => name.clone(),
-        Scope::Many { projects: keys, groups } => many_scope_label(&many_scope_names(keys, groups, &projects)),
-    };
+    let scope_name = scope_label(&orchestrator.scope, &projects);
     let counts = worker_counts(&orchestrator.id, workers, stages);
     let run = runs
         .iter()

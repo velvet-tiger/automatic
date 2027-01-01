@@ -34,6 +34,7 @@ export default function AllPullRequests({
   sessions,
   onShowScopeSessions,
   onShowScopeMap,
+  onShowScopeQueues,
   onOpenScopeSettings,
   onShowScopeProjects,
   onOpenSession,
@@ -43,6 +44,8 @@ export default function AllPullRequests({
   sessions: readonly SessionSummary[] | null;
   onShowScopeSessions?: () => void;
   onShowScopeMap?: () => void;
+  /** Opens Queues. Set on the All page only, while agents are on. */
+  onShowScopeQueues?: () => void;
   onOpenScopeSettings: () => void;
   onShowScopeProjects: () => void;
   onOpenSession: (projectKey: string) => void;
@@ -72,6 +75,7 @@ export default function AllPullRequests({
     ...(onShowScopeMap ? (["map"] as const) : []),
     "projects",
     ...(groupScope ? (["settings"] as const) : []),
+    ...(onShowScopeQueues ? (["queues"] as const) : []),
     "pulls",
   ];
   return (
@@ -87,6 +91,7 @@ export default function AllPullRequests({
             else if (next === "map") onShowScopeMap?.();
             else if (next === "projects") onShowScopeProjects();
             else if (next === "settings") onOpenScopeSettings();
+            else if (next === "queues") onShowScopeQueues?.();
           }}
         />
       </div>

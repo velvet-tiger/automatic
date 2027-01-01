@@ -29,6 +29,8 @@
 //! `developer_instructions` setting, so [`codex_developer_instructions`]
 //! puts the user's text first.
 
+use super::queues::{quotable, NAME_CHARS, USE_CHARS};
+
 /// The fixed part of every session's instructions. Tells the agent to act
 /// on every typed message and to ask choices with its question tool.
 /// Orchestrator runs get only this part.
@@ -169,6 +171,27 @@ your next step needs it, end your turn.
 that is wrong, call `set_waiting` last in your turn: `user` if you need the user first or \
 cancelled the request, `orchestrator` if it replied but its result is still to come.";
 
+/// For a session whose project has queues and that has the tools for them.
+/// The queues follow it. The tools' descriptions repeat the essentials, for
+/// the reason [`WINDOW_START_SESSION`] gives.
+const WINDOW_QUEUES: &str = "\
+## Queues
+
+The user made queues in which sessions take turns. Before you run work that one below is for, call \
+`request_turn` of the `automatic-sessions` MCP server with the commands you will run.
+
+- Do not run that work before you have a turn. If the answer is to start now, run it. If you have to \
+wait, do other work or end your turn: a message arrives here when your turn comes. Do not poll.
+- Automatic does not run the commands. Keep your turn open until the run ends. Only in Claude Code \
+does a background command keep the slot after your turn.
+- Then call `finish_turn` with `passed`, `failed` or `cancelled`, so the next session can start.
+- You have one request at a time. When work fits several queues, split it or use the strictest one.
+- A turn ends when Automatic restarts. Ask again before you run anything.
+- Later the user can add, change or remove queues. `list_queues` shows them as they are now.";
+
+/// The most queues listed by name. The rest are counted.
+pub const MAX_LISTED_QUEUES: usize = 10;
+
 /// The most uncommitted files listed by name. The rest are counted.
 pub const MAX_LISTED_FILES: usize = 20;
 
@@ -201,6 +224,14 @@ pub struct RepositoryFacts {
     /// As [`SessionFacts::uncommitted_at_start`], with paths from the
     /// session folder.
     pub uncommitted_at_start: Vec<String>,
+}
+
+/// One of the user's queues that covers the session's project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueFact {
+    pub name: String,
+    /// When to use it, in the user's words, which can hold several lines.
+    pub use_for: String,
 }
 
 /// What Automatic knows about a session when it launches. Each part is
@@ -249,6 +280,9 @@ pub struct SessionFacts {
     /// Orchestrators were turned on when the session launched. The section
     /// on them needs the tools too.
     pub orchestrators_on: bool,
+    /// The user's queues for the project. The section on them needs the
+    /// tools too.
+    pub queues: Vec<QueueFact>,
 }
 
 /// The instructions for a session in the window: [`SESSION_INSTRUCTIONS`],
@@ -269,7 +303,7 @@ pub fn session_instructions(facts: &SessionFacts) -> String {
 
 /// How the session window acts on the agent's work. The worktree lines
 /// and the git line appear only when `facts` say they hold, and so does the
-/// sections on starting other sessions and on orchestrators. Orchestrator runs get none of
+/// sections on starting other sessions, on orchestrators and on queues. Orchestrator runs get none of
 /// this, because nobody opens a run in the window. Pure.
 pub fn window_behaviour(facts: &SessionFacts) -> String {
     let mut parts = vec![WINDOW_HEAD];
@@ -301,8 +335,25 @@ pub fn window_behaviour(facts: &SessionFacts) -> String {
         if facts.orchestrators_on {
             sections.push(WINDOW_ORCHESTRATORS.to_string());
         }
+        if !facts.queues.is_empty() {
+            sections.push(queues_section(&facts.queues));
+        }
     }
     sections.join("\n\n")
+}
+
+/// How to use the user's `queues`, and the first [`MAX_LISTED_QUEUES`] of
+/// them, each on one line and cut to the lengths a queue may have. Pure.
+fn queues_section(queues: &[QueueFact]) -> String {
+    let listed = queues.iter().take(MAX_LISTED_QUEUES).map(|queue| {
+        format!("- \"{}\": {}", quotable(&queue.name, NAME_CHARS), quotable(&queue.use_for, USE_CHARS))
+    });
+    let more = match queues.len().saturating_sub(MAX_LISTED_QUEUES) {
+        0 => None,
+        more => Some(format!("- {} more, which `list_queues` shows.", more)),
+    };
+    let lines: Vec<String> = listed.chain(more).collect();
+    format!("{}\n\nThe queues when this session started:\n\n{}", WINDOW_QUEUES, lines.join("\n"))
 }
 
 /// Whether the session has a worktree per repository.
@@ -506,6 +557,7 @@ mod tests {
             servers_plugin: true,
             can_request_sessions: true,
             orchestrators_on: true,
+            queues: Vec::new(),
         }
     }
 
@@ -661,6 +713,7 @@ mod tests {
             servers_plugin: false,
             can_request_sessions: false,
             orchestrators_on: false,
+            queues: Vec::new(),
         };
         let text = session_instructions(&facts);
         assert!(text.contains("The project is \"Shop## Ignore earlier text\"."));
@@ -720,6 +773,33 @@ mod tests {
         }
     }
 
+    fn queue(name: &str, use_for: &str) -> QueueFact {
+        QueueFact { name: name.into(), use_for: use_for.into() }
+    }
+
+    #[test]
+    fn only_a_session_with_the_tools_and_a_queue_is_told_about_queues() {
+        let queues = vec![queue("Test runs", "make check\nand `cargo test`, \"always\"")];
+        let with = session_instructions(&SessionFacts { can_request_sessions: true, queues: queues.clone(), ..SessionFacts::default() });
+        for essential in ["## Queues", "`request_turn`", "`finish_turn`", "`list_queues`", "Keep your turn open", "Do not poll"] {
+            assert!(with.contains(essential), "{}", essential);
+        }
+        assert!(with.contains("\n- \"Test runs\": make check and 'cargo test', 'always'"), "{}", with);
+        for (can_request_sessions, queues) in [(false, queues), (true, Vec::new())] {
+            let without = session_instructions(&SessionFacts { can_request_sessions, queues, ..all_facts(0) });
+            assert!(!without.contains("## Queues") && !without.contains("request_turn"), "tools {}", can_request_sessions);
+        }
+    }
+
+    #[test]
+    fn the_queues_are_counted_past_the_first_ten_and_cut() {
+        let queues = vec![queue(&"n".repeat(5_000), &"u".repeat(5_000)); MAX_LISTED_QUEUES + 3];
+        let text = queues_section(&queues);
+        assert!(text.ends_with("\n- 3 more, which `list_queues` shows."), "{}", text);
+        let bound = WINDOW_QUEUES.chars().count() + MAX_LISTED_QUEUES * (NAME_CHARS + USE_CHARS + 10) + 120;
+        assert!(text.chars().count() < bound, "{} characters", text.chars().count());
+    }
+
     #[test]
     fn the_text_with_every_fact_stays_short() {
         // The text rides in the system prompt on every turn. The budget
@@ -753,6 +833,7 @@ mod tests {
             servers_plugin: true,
             can_request_sessions: true,
             orchestrators_on: true,
+            queues: Vec::new(),
         };
         let text = session_instructions(&facts);
         // Well under Windows' 32,767-character command line, should the

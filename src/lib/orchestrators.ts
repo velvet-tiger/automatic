@@ -519,7 +519,7 @@ export async function listLibraryMcpServers(): Promise<string[]> {
 
 /**
  * Tell the backend which session the user has open in a focused window, or
- * none. An orchestrator does not answer or message that session.
+ * none. An orchestrator does not answer that session's questions.
  */
 export function setFocusedSession(sessionId: string | null): Promise<void> {
   return invoke<void>("orchestrator_set_focused_session", { sessionId });

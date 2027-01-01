@@ -107,17 +107,25 @@ pub fn restartable_prompt(events: &[SavedEvent]) -> Option<(&str, &[AttachedFile
 /// the user, so its restart is shown as theirs too. `None` for the user's
 /// own message, or when there is no turn to restart. The restart of a work
 /// type switch is Automatic's message: it is no new switch, so it must not
-/// set the type again or close a request the agent made since.
+/// set the type again or close a request the agent made since. So is the
+/// restart of a queue's message: it gives no turn.
 pub fn restartable_origin(events: &[SavedEvent]) -> Option<PromptOrigin> {
     let state = read_turns(events);
     if state.resumed_open && state.prompt.is_some() {
         match state.origin {
-            Some(PromptOrigin::WorkType { .. }) => Some(PromptOrigin::Automatic),
+            Some(PromptOrigin::WorkType { .. } | PromptOrigin::Queue) => Some(PromptOrigin::Automatic),
             origin => origin.cloned(),
         }
     } else {
         None
     }
+}
+
+/// What the restart of a queue's message has to add, because the session's
+/// slot went when Automatic quit. `None` for any other message.
+pub fn lost_slot_note(events: &[SavedEvent]) -> Option<&'static str> {
+    matches!(read_turns(events).origin, Some(PromptOrigin::Queue))
+        .then_some("Any turn you had in a queue ended with the restart. Ask for a new one with request_turn before you run anything that needs one.")
 }
 
 /// What to send the agent to restart the turn for `text`. It quotes the
@@ -194,6 +202,15 @@ mod tests {
         let pause = SessionEvent::UserPrompt { text: "Pause".into(), attachments: vec![], origin: Some(PromptOrigin::Pause) };
         let events = saved(vec![prompt("one"), SessionEvent::TurnStarted, pause, restarted(true)]);
         assert_eq!(restartable_prompt(&events), None);
+    }
+
+    #[test]
+    fn a_restarted_queue_message_gives_no_turn() {
+        let turn = SessionEvent::UserPrompt { text: "Your turn".into(), attachments: vec![], origin: Some(PromptOrigin::Queue) };
+        let events = saved(vec![turn, SessionEvent::TurnStarted, restarted(true)]);
+        assert_eq!(restartable_origin(&events), Some(PromptOrigin::Automatic));
+        assert!(lost_slot_note(&events).unwrap().contains("request_turn"));
+        assert_eq!(lost_slot_note(&saved(vec![prompt("one"), restarted(true)])), None);
     }
 
     #[test]

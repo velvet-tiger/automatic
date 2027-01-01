@@ -529,6 +529,11 @@ fn conflict_with_send_off() -> Option<(Fixture, tempfile::TempDir)> {
     Some((f, tmp))
 }
 
+/// Pause the author as the user does, which holds messages to it.
+fn set_author_paused(f: &Fixture, paused: bool) {
+    f.control.workers.lock().unwrap().iter_mut().find(|w| w.id == AUTHOR).unwrap().paused = paused;
+}
+
 fn merge_params() -> crate::orchestrators::tools::MergeParams {
     crate::orchestrators::tools::MergeParams { session_id: AUTHOR.into(), reason: "r".into() }
 }
@@ -628,9 +633,9 @@ async fn a_refused_merge_archives_nothing() {
 #[tokio::test]
 async fn orch_merge_says_why_a_conflict_was_held_and_lists_it_once() {
     let Some((f, _tmp)) = conflict_with_send_off() else { return };
-    *f.control.viewing.lock().unwrap() = Some(AUTHOR.into());
+    set_author_paused(&f, true);
     let text = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
-    assert!(text.contains("not sent back to the author. Why: the user has the session open."), "{}", text);
+    assert!(text.contains("not sent back to the author. Why: the user paused the session"), "{}", text);
     assert!(f.control.sent.lock().unwrap().is_empty());
     let keys: Vec<String> = f.ledgers.read(ORCH).unwrap().approvals.into_iter().map(|a| a.key).collect();
     assert_eq!(keys, vec![format!("message: {}", AUTHOR)], "one item, not a second policy item");
@@ -665,15 +670,15 @@ async fn orch_merge_sends_one_conflict_once_per_head() {
 #[tokio::test]
 async fn a_held_conflict_is_tried_again_and_sent_once() {
     let Some((f, _tmp)) = conflict_with_send_off() else { return };
-    *f.control.viewing.lock().unwrap() = Some(AUTHOR.into());
+    set_author_paused(&f, true);
     let held = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
-    assert!(held.contains("held, not sent back to the author. Why: the user has the session open."), "{}", held);
+    assert!(held.contains("held, not sent back to the author. Why: the user paused the session"), "{}", held);
     assert!(f.control.sent.lock().unwrap().is_empty());
     assert!(!engine(&f).work.read(AUTHOR).unwrap().conflict.unwrap().sent, "a held message is not marked sent");
     let held_key = format!("message: {}", AUTHOR);
     assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == held_key), "the held message waits in Needs you");
 
-    *f.control.viewing.lock().unwrap() = None;
+    set_author_paused(&f, false);
     let retried = f.toolbox.merge(&f.grant, merge_params()).await.unwrap_err();
     assert!(retried.contains("sent back to the author, which was asked to rebase on main"), "{}", retried);
     assert_eq!(f.control.sent.lock().unwrap().len(), 1);
