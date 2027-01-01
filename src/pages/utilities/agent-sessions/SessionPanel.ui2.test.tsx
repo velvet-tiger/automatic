@@ -4,10 +4,11 @@
  */
 import { resetInvokeMock } from "../../../test/tauriMock";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SessionPanel from "./SessionPanel";
 import { EMPTY_SESSION, type SessionSummary } from "../../../lib/agentSessions";
 import { setUi2 } from "../../../lib/ui2";
+import { GENERAL_WORK_TYPE } from "../../../lib/workTypes";
 import { mockRail, PROJECT_KEY } from "./rail/railFixtures";
 
 const session: SessionSummary = {
@@ -25,7 +26,11 @@ const session: SessionSummary = {
   backgroundTasks: 0,
 };
 
-async function renderPanel(over: Partial<SessionSummary> = {}, routes: Parameters<typeof mockRail>[0] = {}) {
+async function renderPanel(
+  over: Partial<SessionSummary> = {},
+  routes: Parameters<typeof mockRail>[0] = {},
+  onSetWorkType?: (workType: string) => Promise<void>,
+) {
   await mockRail({ agent_session_models: [], check_installed_editors: [], ...routes });
   const noop = () => {};
   render(
@@ -52,6 +57,7 @@ async function renderPanel(over: Partial<SessionSummary> = {}, routes: Parameter
       onRestartTurn={() => undefined}
       onArchive={() => undefined}
       onRename={() => undefined}
+      onSetWorkType={onSetWorkType}
     />,
   );
 }
@@ -132,7 +138,33 @@ describe("SessionPanel work type", () => {
     expect(screen.getByTitle("Work type: Bug fix")).toHaveTextContent("Bug fix");
   });
 
-  it("shows nothing for a General session", async () => {
+  const TYPES = { types: [GENERAL_WORK_TYPE, { ...GENERAL_WORK_TYPE, id: "bug-fix", name: "Bug fix" }], problem: null };
+  const picker = () => screen.getByRole("button", { name: "Work type" });
+
+  it("switches a General session to another type, once at a time", async () => {
+    const onSetWorkType = vi.fn(() => new Promise<void>(() => {}));
+    await renderPanel({}, { agent_session_work_types: TYPES }, onSetWorkType);
+    await railShown();
+    expect(picker()).toHaveTextContent("General");
+    fireEvent.click(picker());
+    fireEvent.click(await screen.findByRole("option", { name: /Bug fix/ }));
+    expect(onSetWorkType.mock.calls).toEqual([["bug-fix"]]);
+    expect(picker()).toBeDisabled();
+  });
+
+  it("keeps the name of a type deleted since", async () => {
+    await renderPanel({ workType: { name: "Old type" } }, { agent_session_work_types: TYPES }, () => Promise.resolve());
+    await railShown();
+    expect(picker()).toHaveTextContent("Old type");
+  });
+
+  it.each([{ paused: true }, { running: false }])("cannot switch a session that takes no message: %o", async (over) => {
+    await renderPanel(over, { agent_session_work_types: TYPES }, () => Promise.resolve());
+    await railShown();
+    expect(picker()).toBeDisabled();
+  });
+
+  it("shows nothing for a General session without a picker", async () => {
     await renderPanel();
     await railShown();
     expect(screen.queryByTitle(/^Work type:/)).toBeNull();

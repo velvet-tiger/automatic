@@ -482,6 +482,9 @@ pub fn spawn_cli(spec: &LaunchSpec) -> Result<tokio::process::Child, String> {
     for (name, value) in &spec.extra_env {
         command.env(name, &value.0);
     }
+    if let Some((name, value)) = crate::bootstrap::housekeeping_mark() {
+        command.env(name, value);
+    }
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     command

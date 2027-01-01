@@ -33,6 +33,8 @@
 //! - [`attachments`] copies the files the user attaches to a message.
 //! - [`next_step`] reads what a session's work needs next, for the Next
 //!   Step bar.
+//! - [`waiting`] is what a session waits for between turns: the user, or an
+//!   orchestrator's reply.
 //! - [`rail`] serves the Context Rail: project docs to attach, and the git
 //!   state of a session's worktree.
 //! - [`changes`] lists the files a session changed and their diffs, for
@@ -51,6 +53,7 @@
 pub mod account;
 pub mod acp;
 pub mod activity;
+pub mod archive_retention;
 pub mod attachments;
 pub mod before_session;
 pub mod choice;
@@ -75,6 +78,7 @@ pub mod jsonl;
 pub mod launch;
 pub mod mode;
 pub mod model_list;
+pub mod move_requests;
 pub mod naming;
 pub mod next_step;
 pub mod rail;
@@ -90,11 +94,14 @@ pub mod session;
 pub mod session_git;
 pub mod session_merge_queue;
 pub mod set_merge;
+pub mod server_tools;
 pub mod session_requests;
 pub mod setup;
 pub mod transcript;
 pub mod trust;
 pub mod usage;
+pub mod waiting;
+pub mod work_type_requests;
 pub mod work_types;
 
 use serde::{Deserialize, Serialize};

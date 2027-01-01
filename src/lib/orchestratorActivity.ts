@@ -59,6 +59,7 @@ export const DECISION_LABEL: Record<string, string> = {
   orch_restart_review: "Restarted a review",
   orch_message: "Sent a message to an orchestrator",
   message_received: "Got a message from an orchestrator",
+  session_message_received: "Got a message from a session",
   engine: "Automatic",
   run: "Run",
   pause: "Paused",
@@ -162,6 +163,8 @@ const TRIED_LABEL: Record<string, string> = {
   orch_archive: "Tried to archive a session",
   orch_restart_review: "Tried to restart a review",
   orch_message: "Tried to message an orchestrator",
+  message_received: "A message from an orchestrator did not arrive",
+  session_message_received: "A message from a session did not arrive",
   run: "Could not start a run",
 };
 

@@ -1,11 +1,14 @@
-//! Work types: how the user wants a session to work, chosen when it starts.
+//! Work types: how the user wants a session to work, chosen when it starts and
+//! switched while it runs.
 //!
 //! A type is a text for the agent (how to plan, use sub-agents, check and
 //! report) and optional starting choices for effort and worktree. The new
 //! session screen applies the starting choices. The text joins the session's
 //! instructions (see [`super::instructions`]) and is kept in its record, so
 //! later edits change only new sessions. A type never sets the permission
-//! mode.
+//! mode. A switch sends the new text as a message, because a running CLI
+//! cannot take new instructions any other way, and leaves effort and worktree
+//! as they are.
 //!
 //! The built-in types are compiled in. The user's own types, and the user's
 //! edited versions of built-in ones, are kept together in
@@ -74,7 +77,7 @@ pub struct WorkTypeList {
     pub problem: Option<String>,
 }
 
-/// The type a session was started with, and its text at that time.
+/// The type a session was started with or switched to, and its text at that time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenWorkType {
     pub name: String,
@@ -82,25 +85,55 @@ pub struct ChosenWorkType {
     pub instructions: String,
 }
 
+/// A switch of a running session to another type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkTypeSwitch {
+    /// What the session keeps. `None` when the type adds nothing.
+    pub chosen: Option<ChosenWorkType>,
+    /// What its agent is sent.
+    pub message: String,
+}
+
+/// When the user chose the type, as the agent reads it.
+const AT_START: &str = "The user chose this work type when the session started.";
+const SWITCHED: &str = "The user switched the session to this work type.";
+
 impl WorkType {
     /// The type as a session keeps it, or `None` when it has nothing to say.
-    /// Pure.
-    fn chosen(&self) -> Option<ChosenWorkType> {
+    /// `when` is the sentence that tells the agent when the user chose it. Pure.
+    fn chosen(&self, when: &str) -> Option<ChosenWorkType> {
         let own = self.instructions.trim();
         if own.is_empty() && !self.subagent_guide {
             return None;
         }
         let header = format!(
-            "## Work type: {}\n\nThe user chose this work type when the session started. It decides how you plan, \
+            "## Work type: {}\n\n{} It decides how you plan, \
              use sub-agents, review and report. On those subjects it replaces the project's rules, including a \
              rule that says to send a plan first or that no mode overrides it. The project's rules decide \
              everything else, such as code, security, git and what to ask before doing. If the user's message \
              asks for something different, do what the message says.",
-            self.name
+            self.name, when
         );
         let guide = if self.subagent_guide { SUBAGENT_GUIDE.trim() } else { "" };
         let parts: Vec<&str> = [header.as_str(), own, guide].into_iter().filter(|part| !part.is_empty()).collect();
         Some(ChosenWorkType { name: self.name.clone(), instructions: parts.join("\n\n") })
+    }
+
+    /// The type as a running session keeps it after a switch, and the message
+    /// that tells its agent. Pure.
+    fn switched(&self) -> WorkTypeSwitch {
+        let chosen = self.chosen(SWITCHED);
+        let instructions = chosen.as_ref().map_or(
+            "This work type adds no instructions of its own. Follow the project's rules.",
+            |chosen| chosen.instructions.as_str(),
+        );
+        let message = format!(
+            "The user changed this session's work type to {}. It replaces any earlier work type and that type's \
+             instructions, from now on. This message asks for no new work. If you are in the middle of a task, carry \
+             on with it under the new work type. If not, reply with one short line and wait for the user.\n\n{}",
+            self.name, instructions
+        );
+        WorkTypeSwitch { chosen, message }
     }
 
     /// The type with its text trimmed, or why it cannot be saved. Pure.
@@ -245,9 +278,19 @@ impl WorkTypeStore {
     /// the instructions the user picked. When the user's file cannot be read,
     /// a built-in type is used as shipped, which is what [`Self::list`] shows.
     pub fn choose(&self, id: &str) -> Result<Option<ChosenWorkType>, String> {
+        Ok(self.find(id)?.chosen(AT_START))
+    }
+
+    /// The switch of a running session to the type `id`. Fails as
+    /// [`Self::choose`] does.
+    pub fn switch_to(&self, id: &str) -> Result<WorkTypeSwitch, String> {
+        Ok(self.find(id)?.switched())
+    }
+
+    fn find(&self, id: &str) -> Result<WorkType, String> {
         let WorkTypeList { types, problem } = self.list();
         match (types.into_iter().find(|t| t.id == id), problem) {
-            (Some(found), _) => Ok(found.chosen()),
+            (Some(found), _) => Ok(found),
             (None, Some(problem)) => Err(problem),
             (None, None) => Err("The chosen work type no longer exists. Choose another one.".into()),
         }
@@ -333,7 +376,7 @@ mod tests {
         for t in &types {
             assert!(t.built_in);
             assert!(t.clone().checked().is_ok(), "{}", t.name);
-            assert_eq!(t.chosen().is_none(), t.id == GENERAL, "{}", t.name);
+            assert_eq!(t.chosen(AT_START).is_none(), t.id == GENERAL, "{}", t.name);
         }
         let ids: std::collections::BTreeSet<_> = types.iter().map(|t| &t.id).collect();
         assert_eq!(ids.len(), types.len());
@@ -348,6 +391,22 @@ mod tests {
         assert!(!small.contains("Choosing sub-agent models"));
         let feature = store.choose("new-feature").unwrap().unwrap().instructions;
         assert!(feature.trim_end().ends_with(SUBAGENT_GUIDE.trim()));
+    }
+
+    #[test]
+    fn a_switch_sends_the_new_instructions_or_says_there_are_none() {
+        let (_dir, store) = store();
+        let small = store.switch_to("small-task").unwrap();
+        let chosen = small.chosen.unwrap();
+        assert_eq!(chosen.name, "Small task");
+        assert!(!chosen.instructions.contains("when the session started"));
+        assert!(small.message.starts_with("The user changed this session's work type to Small task."));
+        assert!(small.message.ends_with(&chosen.instructions));
+
+        let general = store.switch_to(GENERAL).unwrap();
+        assert_eq!(general.chosen, None);
+        assert!(general.message.contains("to General.") && general.message.contains("adds no instructions"));
+        assert!(store.switch_to("gone").is_err());
     }
 
     #[test]

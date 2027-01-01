@@ -19,7 +19,7 @@ export type OrchestratorScope =
   | { kind: "many"; projects: string[]; groups: string[] };
 
 /** The playbook an orchestrator started from. */
-export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQueue" | "custom";
+export type OrchestratorPreset = "triage" | "dispatcher" | "reviewer" | "mergeQueue" | "testManager" | "custom";
 
 export interface OrchestratorPolicy {
   /** `maxWeeklyPlanPercent`: starts stop once the plan's weekly limit is this used. Null: no such limit. */
@@ -38,12 +38,13 @@ export interface OrchestratorPolicy {
   startSession: { allow: boolean; projects: string[] };
   /** Answer questions: in its own sessions, and with `actOnUserSessions` in the user's. */
   answerQuestion: { allow: boolean };
-  /** Send messages to the sessions it started. */
+  /** Send messages, to sessions it did not start only with `actOnUserSessions`. */
   sendMessage: { allow: boolean };
   /**
    * Hear the events of sessions it did not start and was not handed, raise
-   * them with the user, and answer their open question. Nothing else. Off,
-   * it can still list and read them.
+   * them with the user, answer their open question and, with `sendMessage`,
+   * message them. It never holds, archives or merges them. Off, it can
+   * still list and read them.
    */
   actOnUserSessions: { allow: boolean };
   /** The mode its sessions start in. Never "allowAll". */

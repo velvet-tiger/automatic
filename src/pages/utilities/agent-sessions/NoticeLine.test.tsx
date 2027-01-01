@@ -18,6 +18,8 @@ describe("noticeLayout", () => {
       "model",
       "agent",
       "project",
+      "workType",
+      "server",
       "stopped",
       "resumed",
       "ended",

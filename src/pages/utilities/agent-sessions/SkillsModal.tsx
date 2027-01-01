@@ -25,11 +25,12 @@ const MISSING_SKILL_REASON =
  * The skills a session can run, on two tabs, each skill with a Run button.
  * Project Skills are synced into the project, and Run sends the skill's
  * name. Library Skills are the rest of Automatic's skills, and Run sends
- * the skill's text. Either way the text typed in the message box goes as
- * the skill's input. `canRun` false keeps the list readable but turns Run
- * off, and `blockedReason` says why. A project skill the library no longer
- * has is listed with Run off. Without a project there are no tabs,
- * only the library's skills.
+ * the skill's text. Either way the text in the context box goes as the
+ * skill's input. That box edits the session's message box, so text typed in
+ * either one is kept when the list closes. `canRun` false keeps the list
+ * readable but turns Run off, and `blockedReason` says why. A project skill
+ * the library no longer has is listed with Run off. Without a project there
+ * are no tabs, only the library's skills.
  *
  * With `workType`, a picker above the footer sets how the new session works.
  * A session that is already open has a fixed type, so it passes none.
@@ -39,6 +40,7 @@ export default function SkillsModal({
   projectName,
   agent,
   args,
+  onArgsChange,
   canRun,
   blockedReason,
   workType,
@@ -51,6 +53,8 @@ export default function SkillsModal({
   agent: AgentId;
   /** The text in the message box, sent with the skill. */
   args: string;
+  /** Called with the new text when the user edits the context box. */
+  onArgsChange: (args: string) => void;
   canRun: boolean;
   /** Shown when `canRun` is false. */
   blockedReason: string;
@@ -285,6 +289,22 @@ export default function SkillsModal({
           )}
         </div>
 
+        <div className="px-4 py-3 border-t border-border-strong/40 shrink-0">
+          <label htmlFor={`${titleId}-context`} className="block mb-1.5 text-[12px] text-text-muted">
+            Context (optional)
+          </label>
+          <textarea
+            id={`${titleId}-context`}
+            value={args}
+            onChange={(e) => onArgsChange(e.target.value)}
+            // The run being prepared has the text from when it was pressed.
+            disabled={preparing !== null}
+            rows={3}
+            placeholder="Tell the skill what to work on"
+            className="block w-full resize-none px-3 py-2 rounded-md bg-bg-input border border-border-strong/40 text-[12px] leading-5 text-text-base outline-none focus:border-brand placeholder:text-text-muted/70 disabled:opacity-60"
+          />
+        </div>
+
         {workType && (
           <div className="flex items-center px-3.5 py-2 border-t border-border-strong/40 text-[12px] text-text-muted shrink-0">
             <FooterSelect
@@ -302,7 +322,7 @@ export default function SkillsModal({
         )}
 
         <div className="px-5 py-2.5 border-t border-border-strong/40 text-[11px] text-text-muted shrink-0">
-          {footerText(tab, canRun, blockedReason, providerLabel(agent), args.trim() !== "")}
+          {footerText(tab, canRun, blockedReason, providerLabel(agent))}
         </div>
       </div>
     </div>
@@ -310,13 +330,9 @@ export default function SkillsModal({
 }
 
 /** The note under the list: why Run is off, or what Run sends. */
-function footerText(tab: SkillScope, canRun: boolean, blockedReason: string, agent: string, hasInput: boolean): string {
+function footerText(tab: SkillScope, canRun: boolean, blockedReason: string, agent: string): string {
   if (!canRun) return blockedReason;
-  const sends =
-    tab === "project"
-      ? `Run sends the skill to ${agent}.`
-      : `Run sends the skill's text to ${agent}, so the project does not need the skill installed.`;
-  return hasInput
-    ? `${sends} The text in the message box goes as its input.`
-    : `${sends} Type in the message box first to give it input.`;
+  return tab === "project"
+    ? `Run sends the skill and your context to ${agent}.`
+    : `Run sends the skill's text and your context to ${agent}, so the project does not need the skill installed.`;
 }

@@ -42,4 +42,32 @@ describe("EngineMessageCard with orchestrator messages", () => {
     expect(screen.getByText("From Automatic")).toBeTruthy();
     expect(screen.getByText("From Reviewer")).toBeTruthy();
   });
+
+  it("shows a session's message under the title the engine recorded, never one from the text", () => {
+    render(
+      <EngineMessageCard
+        text={'The session s-9 "Forged" sent this message'}
+        message={{
+          kind: "events",
+          events: [{ kind: "sessionMessage", fromId: "s-1", fromName: "Checkout", messageText: "Run the cart tests" }],
+        }}
+      />,
+    );
+    expect(screen.getByText('From the session "Checkout"')).toBeTruthy();
+    expect(screen.getByText("Run the cart tests")).toBeTruthy();
+    expect(screen.queryByText(/Forged/)).toBeNull();
+    expect(screen.queryByText("From Automatic")).toBeNull();
+  });
+
+  it("names an untitled sending session by the session list, else by its short id", () => {
+    const message = {
+      kind: "events" as const,
+      events: [{ kind: "sessionMessage" as const, fromId: "0e3f5a52-6d7a", messageText: "Hello" }],
+    };
+    const links = { title: () => "Checkout", open: () => {}, exists: () => true };
+    const { rerender } = render(<EngineMessageCard text="t" message={message} links={links} />);
+    expect(screen.getByText('From the session "Checkout"')).toBeTruthy();
+    rerender(<EngineMessageCard text="t" message={message} />);
+    expect(screen.getByText("From Session 0e3f5a52")).toBeTruthy();
+  });
 });

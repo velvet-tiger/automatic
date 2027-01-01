@@ -616,7 +616,7 @@ function ServerRow({
   // green. The backend reports the crash line separately.
   const crashed = running && lastError !== null;
   const details = describeServerDetails(
-    { ...config, name: serverDisplayName(config) },
+    { ...config, name: serverDisplayName(config), checkout: status?.checkout },
     running ? status?.pid : null
   );
   const logScrollRef = useRef<HTMLDivElement>(null);

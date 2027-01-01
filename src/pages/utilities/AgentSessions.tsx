@@ -18,6 +18,7 @@ import {
   saveModel,
   sendPrompt,
   restartTurn,
+  setSessionWorkType,
   PROMPT_PENDING_NOTICE,
   setChoice,
   startingChoice,
@@ -34,6 +35,7 @@ import type { ProjectEditorTab } from "../../lib/contextRail";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
 import { useProjectGroups } from "../../lib/useProjectGroups";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
+import ArchivedSessions from "./agent-sessions/ArchivedSessions";
 import DismissButton from "./agent-sessions/DismissButton";
 import NewOrchestrator from "./agent-sessions/NewOrchestrator";
 import NewSession from "./agent-sessions/NewSession";
@@ -61,7 +63,8 @@ type ResumeReview =
  * `projectFilter`) it offers every project with a folder, or only those
  * in `scopeFilter` when the view shows a group.
  * `newSessionBlocked` says why the project cannot take a new session; the
- * reason then shows in place of the form. `onOpenSettings` opens the open
+ * reason then shows in place of the form. The Archive page, opened from the
+ * list, also shows in this pane. `onOpenSettings` opens the open
  * session's project in its Settings area, at a tab when given, from the
  * session's Context Rail. `onShowInProject` opens the open session in its
  * project's own Sessions area. Views that show more than one project pass
@@ -110,6 +113,7 @@ export default function AgentSessions({
     setPaused,
     rename,
     showNew,
+    showingArchive,
     orchestratorId,
     creatingOrchestrator,
     openOrchestrator,
@@ -280,6 +284,15 @@ export default function AgentSessions({
         // Restarting an ended session resumes it, which can need a review.
         if (!paused && !openSession.running) await showReview(openSession);
       }}
+      onSetWorkType={orchestratorScope !== null ? undefined : async (workType) => {
+        setSessionError(null);
+        try {
+          if ((await setSessionWorkType(openSession.id, workType)) === "pending") setSessionError(PROMPT_PENDING_NOTICE);
+        } catch (e: unknown) {
+          setSessionError(`Could not change the work type: ${String(e)}`);
+        }
+        await refreshSessions();
+      }}
       onArchive={() => void setArchived(openSession.id, true, "chat")}
       onRename={(title) => void rename(openSession.id, title)}
       onCancel={() => act(() => cancelTurn(openSession.id))}
@@ -375,6 +388,8 @@ export default function AgentSessions({
               ? () => onShowInProject(openSession.project)
               : undefined,
           )
+        ) : showingArchive ? (
+          <ArchivedSessions key={projectFilter} />
         ) : newSessionBlocked !== null ? (
           <div className="flex-1 flex items-center justify-center p-8">
             <p className="max-w-sm text-center text-[13px] text-text-muted">{newSessionBlocked}</p>

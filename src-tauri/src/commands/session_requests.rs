@@ -2,7 +2,8 @@
 //
 // The app's side of `crate::agent_sessions::session_requests`: what an agent
 // asks the user to start, and the one command that starts it, which only the
-// user's click on the card calls.
+// user's click on the card calls. Also the app's side of the tools that list
+// and message orchestrators.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,16 +13,24 @@ use tauri::{AppHandle, Manager, State};
 
 use super::agent_sessions::{self as sessions_cmd, blocking};
 use super::orchestrators::{check_project_trusted, undo_worktree, worker_worktree, worktree_branch, WorkerWorktree};
-use crate::agent_sessions::events::{PromptOrigin, SessionEvent, SessionRequest};
+use crate::agent_sessions::activity::SessionActivity;
+use crate::agent_sessions::events::{MoveRequest, PromptOrigin, ServerStartRequest, SessionEvent, SessionRequest, WorkTypeRequest};
+use crate::agent_sessions::move_requests::MoveSessionParams;
 use crate::agent_sessions::registry::SessionRegistry;
 use crate::agent_sessions::session::SessionCommand;
+use crate::agent_sessions::server_tools::{started_message, ServerAnswer, ServerCall};
 use crate::agent_sessions::session_requests::{
-    agent_and_plan, check_choice, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
+    agent_and_plan, check_choice, check_move_text, check_work_type_text, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
     Pending, Place, Progress, RequestBook, RequestHost, SessionToolAccess, SessionTools, StartSessionParams,
 };
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
+use crate::agent_sessions::waiting::SessionWait;
+use crate::agent_sessions::work_type_requests::{check_unchanged, requested, types_text, WorkTypeParams};
+use crate::agent_sessions::work_types::{WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::{attachments, setup, AgentKind};
+use crate::orchestrators::tools::{Awaited, SessionMessageParams, SessionSender};
+use crate::orchestrators::{Hub, Running};
 use crate::sync::{UntrackedFiles, WorktreeRemoval};
 
 /// How long a running session gets to record a session request event.
@@ -57,9 +66,9 @@ pub(crate) async fn start_session_tools(app: &AppHandle) {
     }
 }
 
-/// Whether `record`'s session may ask for new sessions: not an orchestrator
-/// run, which has tools of its own, nor a worker, which is bound by its
-/// orchestrator's limits.
+/// Whether `record`'s session may ask for new sessions and message
+/// orchestrators: not an orchestrator run, which has tools of its own, nor a
+/// worker, which is bound by its orchestrator's limits.
 pub(crate) fn may_request_sessions(record: &SessionRecord) -> bool {
     record.orchestrator_run.is_none() && record.orchestrator_id.is_none()
 }
@@ -96,6 +105,107 @@ pub async fn agent_session_answer_request(
     requests.book(&app).answer(&session_id, &shown, answer).await
 }
 
+/// Answer the move `shown` that session `session_id`'s agent proposed, as
+/// the card showed it. `approve` moves the session as
+/// [`sessions_cmd::agent_session_move_project`] does, which closes the
+/// proposal. When that is refused the proposal stays open. Only the card in
+/// the chat calls this.
+#[tauri::command]
+pub async fn agent_session_answer_move(
+    app: AppHandle,
+    requests: State<'_, SessionRequests>,
+    sessions: State<'_, SessionRegistry>,
+    hub: State<'_, Hub>,
+    session_id: String,
+    shown: MoveRequest,
+    approve: bool,
+) -> Result<(), String> {
+    let book = requests.book(&app);
+    let _claim = book.claim_move(&session_id, &shown).await?;
+    if !approve {
+        return book.decline_move(&session_id, &shown).await;
+    }
+    let (asker, request) = (session_id.clone(), shown.clone());
+    blocking(move || check_move(&TranscriptStore::default_location()?.load_record(&asker)?, &request)).await?;
+    sessions_cmd::move_to_project(&app, &sessions, &hub, session_id, shown.project).await
+}
+
+/// Answer the change of work type `shown` that session `session_id`'s agent
+/// asked for, as the card showed it. `approve` switches the type as
+/// [`sessions_cmd::agent_session_set_work_type`] does, which closes the
+/// request once the agent takes the message, and returns what became of that
+/// message. When the switch is refused the request stays open. `None` after a
+/// decline. Only the card in the chat calls this.
+#[tauri::command]
+pub async fn agent_session_answer_work_type(
+    app: AppHandle,
+    requests: State<'_, SessionRequests>,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    shown: WorkTypeRequest,
+    approve: bool,
+) -> Result<Option<sessions_cmd::PromptStatus>, String> {
+    let book = requests.book(&app);
+    let _claim = book.claim_work_type(&session_id, &shown).await?;
+    if !approve {
+        return book.decline_work_type(&session_id, &shown).await.map(|()| None);
+    }
+    let (asker, request) = (session_id.clone(), shown.clone());
+    blocking(move || {
+        let record = TranscriptStore::default_location()?.load_record(&asker)?;
+        check_work_type(&record, &WorkTypeStore::default_location()?.list(), &request)
+    })
+    .await?;
+    sessions_cmd::switch_work_type(&sessions, &session_id, shown.work_type).await.map(Some)
+}
+
+/// Answer the server start `shown` that session `session_id`'s agent asked
+/// for, as the card showed it. `approve` starts the server, closes the
+/// request and tells the agent. When the start fails the request stays open.
+/// Only the card in the chat calls this.
+#[tauri::command]
+pub async fn agent_session_answer_server_start(
+    app: AppHandle,
+    requests: State<'_, SessionRequests>,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    shown: ServerStartRequest,
+    approve: bool,
+) -> Result<(), String> {
+    let book = requests.book(&app);
+    let _claim = book.claim_server_start(&session_id, &shown).await?;
+    if !approve {
+        return book.close_server_start(&session_id, &shown, false).await;
+    }
+    let (asker, request) = (session_id.clone(), shown.clone());
+    let (record, status) = blocking(move || {
+        let record = TranscriptStore::default_location()?.load_record(&asker)?;
+        let status = super::session_servers::start_approved(&record, &request)?;
+        Ok((record, status))
+    })
+    .await?;
+    book.close_server_start(&session_id, &shown, true).await?;
+    if takes_server_news(&record, sessions.agent_activity(&session_id)) {
+        let (text, origin) = started_message(&shown.name, &status);
+        // The server runs, so a message that fails must not read as a failed start.
+        if let Err(e) = sessions_cmd::send_automatic_text(&sessions, &session_id, &text, origin).await {
+            eprintln!("[automatic] could not tell session {} that its dev server started: {}", session_id, e);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `record`'s session, doing `activity` (`None`: it is not running),
+/// gets a message that its server started. A message would end a pause or a
+/// hold, and would stop a Cursor turn. Pure.
+fn takes_server_news(record: &SessionRecord, activity: Option<SessionActivity>) -> bool {
+    let free = match activity {
+        None => false,
+        Some(activity) => record.agent != AgentKind::Cursor || activity == SessionActivity::Waiting,
+    };
+    free && !record.paused && !record.on_hold
+}
+
 /// The running sessions, as [`SessionHost`] uses them. Apart from it, so
 /// tests can put in sessions of their own.
 trait Sessions: Send + Sync {
@@ -112,6 +222,9 @@ trait Sessions: Send + Sync {
     fn registry(&self) -> SessionRegistry;
     /// A session was removed from the saved list.
     fn removed(&self);
+    /// The orchestrator service, started when needed. An error for the
+    /// agent while orchestrators are turned off.
+    fn orchestrators(&self) -> Pending<'_, Arc<Running>>;
 }
 
 /// The app's own sessions.
@@ -154,6 +267,10 @@ impl Sessions for AppSessions {
     fn removed(&self) {
         sessions_cmd::announce_sessions_changed(&self.app);
     }
+
+    fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
+        Box::pin(super::orchestrators::running_for_session(&self.app))
+    }
 }
 
 /// Send `text` to session `id` in `registry` as `origin`'s message.
@@ -184,6 +301,27 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
             let request = blocking(move || prepare_request(&asker, &asked)).await?;
             checked_choice(&params, request).await
         })
+    }
+
+    fn prepare_move(&self, asker: String, params: MoveSessionParams) -> Pending<'_, MoveRequest> {
+        Box::pin(blocking(move || proposed_move(&TranscriptStore::default_location()?.load_record(&asker)?, &params)))
+    }
+
+    fn work_types(&self, asker: String) -> Pending<'_, String> {
+        Box::pin(blocking(move || {
+            let record = work_type_asker(&asker)?;
+            Ok(types_text(&WorkTypeStore::default_location()?.list(), record.work_type.as_ref(), &saved_events(&asker)?))
+        }))
+    }
+
+    fn prepare_work_type(&self, asker: String, params: WorkTypeParams) -> Pending<'_, WorkTypeRequest> {
+        Box::pin(blocking(move || {
+            let record = work_type_asker(&asker)?;
+            let list = WorkTypeStore::default_location()?.list();
+            let request = requested(&list, record.work_type.as_ref(), &params, uuid::Uuid::new_v4().to_string())?;
+            check_work_type_text(&request)?;
+            Ok(request)
+        }))
     }
 
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>> {
@@ -221,6 +359,44 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
 
     fn end(&self, asker: String, id: String, by_user: bool) -> Pending<'_, Ended> {
         Box::pin(async move { self.end_session(asker, id, by_user).await })
+    }
+
+    fn list_orchestrators(&self, asker: String) -> Pending<'_, String> {
+        Box::pin(async move {
+            let sender = blocking(move || session_sender(&asker)).await?;
+            let running = self.sessions.orchestrators().await?;
+            blocking(move || running.orchestrators_for_session(&sender)).await
+        })
+    }
+
+    fn message_orchestrator(&self, asker: String, params: SessionMessageParams) -> Pending<'_, String> {
+        Box::pin(async move {
+            let session = asker.clone();
+            let sender = blocking(move || session_sender(&asker)).await?;
+            let running = self.sessions.orchestrators().await?;
+            let sent = blocking(move || running.message_from_session(&sender, &params)).await?;
+            if let Some(Awaited { orchestrator_id, name, since }) = sent.awaited {
+                let wait = SessionWait::Orchestrator { orchestrator_id, name, since, reason: None };
+                // The message went either way, and an error would make the
+                // agent send it again.
+                if let Err(e) = self.sessions.record(session.clone(), SessionEvent::WaitChanged { wait }).await {
+                    eprintln!("[automatic] could not save what agent session {} waits for: {}", session, e);
+                }
+            }
+            Ok(sent.text)
+        })
+    }
+
+    fn awaited(&self, asker: String, orchestrator_id: String) -> Pending<'_, Awaited> {
+        Box::pin(async move {
+            let sender = blocking(move || session_sender(&asker)).await?;
+            let running = self.sessions.orchestrators().await?;
+            blocking(move || running.awaited_by_session(&sender, &orchestrator_id)).await
+        })
+    }
+
+    fn dev_servers(&self, asker: String, call: ServerCall) -> Pending<'_, ServerAnswer> {
+        Box::pin(blocking(move || super::session_servers::answer(&TranscriptStore::default_location()?.load_record(&asker)?, &call)))
     }
 }
 
@@ -428,6 +604,115 @@ fn prepare_request(asker: &str, params: &StartSessionParams) -> Result<SessionRe
     let request = settle(params, agent, plan, defaults, place, uuid::Uuid::new_v4().to_string())?;
     check_startable(&record, &request, &TrustStore::default_location()?)?;
     Ok(request)
+}
+
+/// The one refusal an agent hears for a project it cannot propose. The
+/// project may be outside what the agent may read, so this does not say
+/// whether it exists, is shared by several, or is closed.
+const NO_SUCH_TARGET: &str = "No open project can be proposed by that name or key. Pass the exact name the user gave, or one from automatic_list_projects. The user can also move the session from its right-click menu.";
+
+/// A project a session can move to.
+struct MoveTo {
+    key: String,
+    name: String,
+    folder: String,
+}
+
+/// The registered project `ident` names, when it is neither read-only nor
+/// archived. The error says why not, so it is for the user only. Blocks.
+fn move_target(ident: &str) -> Result<MoveTo, String> {
+    let index = crate::core::ProjectKeyIndex::load()?;
+    let found = index.resolve(ident).ok_or_else(|| format!("No single project is called \"{}\"", ident))?;
+    let key = crate::core::checkout_ident(found).to_string();
+    if let Some(reason) = closed_reason(&key)? {
+        return Err(reason);
+    }
+    let folder = sessions_cmd::project_folder(&key)?.to_string_lossy().into_owned();
+    Ok(MoveTo { key, name: found.name.clone(), folder })
+}
+
+/// The move of `record`'s session that `params` propose: to any registered
+/// project that is open. Its errors go to the agent. Blocks.
+fn proposed_move(record: &SessionRecord, params: &MoveSessionParams) -> Result<MoveRequest, String> {
+    let target = move_target(params.project.trim()).map_err(|e| {
+        eprintln!("[automatic] agent session {} proposed a move that was refused: {}", record.id, e);
+        NO_SUCH_TARGET.to_string()
+    })?;
+    sessions_cmd::refuse_move(record, &target.key)?;
+    let request = MoveRequest {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        project: target.key,
+        project_name: target.name,
+        folder: target.folder,
+        reason: params.reason.trim().to_string(),
+    };
+    check_move_text(&request)?;
+    Ok(request)
+}
+
+/// Refuse the approved move `request` of `record`'s session when it could
+/// not be proposed now, or when its project was renamed or moved since the
+/// card was drawn. Its errors go to the user. Blocks.
+fn check_move(record: &SessionRecord, request: &MoveRequest) -> Result<(), String> {
+    let now = move_target(&request.project)?;
+    sessions_cmd::refuse_move(record, &now.key)?;
+    check_move_text(request)?;
+    if (&now.key, &now.name, &now.folder) != (&request.project, &request.project_name, &request.folder) {
+        return Err(format!(
+            "The project {} was moved or renamed since the agent asked. It is now {} in {}. Choose Not now, then move the session from its right-click menu.",
+            request.project_name, now.name, now.folder
+        ));
+    }
+    Ok(())
+}
+
+/// The record of session `id`, when it may ask for another work type. Blocks.
+fn work_type_asker(id: &str) -> Result<SessionRecord, String> {
+    let record = TranscriptStore::default_location()?.load_record(id)?;
+    refuse_work_type(&record)?;
+    Ok(record)
+}
+
+/// Refuse the approved `request` of `record`'s session when it could not be
+/// made now, or when its card is out of date. Its errors go to the user. Pure.
+fn check_work_type(record: &SessionRecord, list: &WorkTypeList, request: &WorkTypeRequest) -> Result<(), String> {
+    refuse_work_type(record)?;
+    check_work_type_text(request)?;
+    check_unchanged(list, record.work_type.as_ref(), request)
+}
+
+/// Why `record`'s session cannot have its work type changed, if it cannot:
+/// an orchestrator directs a run or a worker, and an archived session is
+/// done. Pure.
+fn refuse_work_type(record: &SessionRecord) -> Result<(), String> {
+    if !may_request_sessions(record) {
+        return Err("An orchestrator directs this session, so its work type cannot be changed here".into());
+    }
+    if record.archived {
+        return Err("This session is archived, so its work type cannot be changed".into());
+    }
+    Ok(())
+}
+
+/// Session `id` as the sender of a message to an orchestrator, from its
+/// saved record as it is now, so a session that moved counts for its new
+/// project. Refuses runs, workers and archived sessions, and a project that
+/// is not registered. Blocks.
+fn session_sender(id: &str) -> Result<SessionSender, String> {
+    sender_of(TranscriptStore::default_location()?.load_record(id)?)
+}
+
+/// [`session_sender`] for a record already read. Blocks.
+pub(super) fn sender_of(record: SessionRecord) -> Result<SessionSender, String> {
+    if !may_request_sessions(&record) {
+        return Err("An orchestrator directs this session, so it cannot list or message orchestrators here".into());
+    }
+    if record.archived {
+        return Err("This session is archived, so it cannot list or message orchestrators".into());
+    }
+    let project = super::orchestrators::scope_project(&record.project)?
+        .ok_or("This session's project is no longer in Automatic, so no orchestrator can be reached from it")?;
+    Ok(SessionSender { session_id: record.id, title: record.title, project: project.key, mode: record.permission_mode })
 }
 
 fn check_may_request(record: &SessionRecord) -> Result<(), String> {

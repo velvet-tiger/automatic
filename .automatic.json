@@ -28,7 +28,8 @@
       "automatic-process",
       "automatic-code",
       "automatic-general",
-      "automatic-prose"
+      "automatic-prose",
+      "local-rules"
     ]
   },
   "id": "4afb60f2-72af-4cac-9a12-20f001816a51",

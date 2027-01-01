@@ -7,6 +7,7 @@ import {
   LIST_CHANGING_EVENTS,
   deleteSession,
   listAgents,
+  deleteArchivedSession,
   listSessions,
   loadTranscript,
   moveSessionToProject,
@@ -22,6 +23,7 @@ import {
   canStopTurn,
   pauseSession,
   PROMPT_PENDING_NOTICE,
+  recoverSession,
   restartPausedSession,
   SESSIONS_CHANGED_EVENT,
   sessionsForProjects,
@@ -147,6 +149,10 @@ export interface AgentSessionsState {
   open: (sessionId: string) => Promise<void>;
   /** Close the open session and show the new-session form. */
   showNew: () => void;
+  /** True while the Archive page shows in place of a session. */
+  showingArchive: boolean;
+  /** Close the open session and show the Archive page. */
+  showArchive: () => void;
   /**
    * Show the new-session form for `project`, with `text` in its message
    * box. The user still picks the agent and presses Send. Empty `text`
@@ -186,6 +192,12 @@ export interface AgentSessionsState {
   rename: (sessionId: string, title: string) => Promise<void>;
   /** Delete a saved session for good. Closes it when it is open. */
   removeSession: (sessionId: string) => Promise<void>;
+  /**
+   * Delete archived sessions for good, one after another. One that is no
+   * longer archived, or runs again, is skipped. Resolves to the message to
+   * show when some were not deleted, or null.
+   */
+  removeArchived: (sessionIds: readonly string[]) => Promise<string | null>;
   projectName: (key: string) => string;
   /** The folder of the project with this key, or null when the project is not known. */
   projectDirectory: (key: string) => string | null;
@@ -268,6 +280,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   const [orchestratorsLoaded, setOrchestratorsLoaded] = useState(false);
   const [orchestratorId, setOrchestratorId] = useState<string | null>(null);
   const [creatingOrchestrator, setCreatingOrchestrator] = useState(false);
+  const [showingArchive, setShowingArchive] = useState(false);
   // The listener reads the open session id without re-subscribing.
   const openId = useRef<string | null>(null);
   /** Errors waiting for their session to open, by session id. */
@@ -478,6 +491,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     };
   }, [refreshOrchestrators, refreshSessions]);
 
+  /** Counts the chats loaded, so opening the same one again counts too. */
+  const [openings, setOpenings] = useState(0);
+
   /** Follow a session's live events, then read what was saved. */
   const loadFeed = useCallback(async (sessionId: string) => {
     openId.current = sessionId;
@@ -488,6 +504,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     try {
       const saved = await loadTranscript(sessionId);
       setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, saved) : prev));
+      setOpenings((n) => n + 1);
     } catch (e: unknown) {
       setSessionError(`Could not load the conversation: ${String(e)}`);
       setFeed((prev) => (prev && prev.sessionId === sessionId ? withTranscript(prev, []) : prev));
@@ -498,6 +515,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     async (sessionId: string) => {
       setOrchestratorId(null);
       setCreatingOrchestrator(false);
+      setShowingArchive(false);
       setNotice(null);
       await loadFeed(sessionId);
     },
@@ -515,11 +533,18 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setFeed(null);
     setOrchestratorId(null);
     setCreatingOrchestrator(false);
+    setShowingArchive(false);
   }, []);
+
+  const showArchive = useCallback(() => {
+    showNew();
+    setShowingArchive(true);
+  }, [showNew]);
 
   const openOrchestrator = useCallback((id: string) => {
     setOrchestratorId(id);
     setCreatingOrchestrator(false);
+    setShowingArchive(false);
     setSessionError(null);
     setNotice(null);
   }, []);
@@ -529,6 +554,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setFeed(null);
     setOrchestratorId(null);
     setCreatingOrchestrator(true);
+    setShowingArchive(false);
     setSessionError(null);
     setNotice(null);
   }, []);
@@ -545,6 +571,23 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setOrchestratorsError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orchestratorsOn]);
+
+  // The chat just opened reads as ended, but the list says its agent runs.
+  // It could take no message and Resume would refuse, so restart it. The
+  // backend checks again, because the list can be a moment old.
+  useEffect(() => {
+    if (!feed?.loaded || !feed.view.exited) return;
+    const openedId = feed.sessionId;
+    if (!sessions.some((s) => s.id === openedId && s.running)) return;
+    recoverSession(openedId)
+      .then((restarted) => (restarted ? refreshSessions() : undefined))
+      .catch((e: unknown) => {
+        if (openId.current === openedId) setSessionError(`Could not restart the session: ${String(e)}`);
+      });
+    // Runs once each time a chat opens; the view and list are read as they
+    // are then, so an exit while the chat is open does not start a check.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openings]);
 
   // Tell the backend which session the user is in while the window has
   // focus, so an orchestrator leaves that session to the user. Only while
@@ -768,6 +811,34 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     [refreshSessions, showNew],
   );
 
+  const removeArchived = useCallback(
+    async (sessionIds: readonly string[]) => {
+      let failed = 0;
+      let firstError: unknown = null;
+      let skipped = 0;
+      for (const id of sessionIds) {
+        try {
+          if (!(await deleteArchivedSession(id))) {
+            skipped += 1;
+            continue;
+          }
+          forgetFeatureChoice(id);
+          forgetNextStep(id);
+          if (openId.current === id) showNew();
+        } catch (e: unknown) {
+          failed += 1;
+          firstError ??= e;
+        }
+      }
+      await refreshSessions();
+      const problems: string[] = [];
+      if (failed > 0) problems.push(`Could not delete ${failed} of ${sessionIds.length}: ${String(firstError)}`);
+      if (skipped > 0) problems.push(`Skipped ${skipped} no longer archived, or in use.`);
+      return problems.length > 0 ? problems.join(" ") : null;
+    },
+    [refreshSessions, showNew],
+  );
+
   // The same order as `error` below, so this clears the one on screen.
   const dismissError = () => {
     if (sessionsError !== null) setSessionsError(null);
@@ -792,6 +863,8 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     refreshSessions,
     open,
     showNew,
+    showingArchive,
+    showArchive,
     startDraft,
     draft,
     clearDraft,
@@ -805,6 +878,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
     setComplete,
     rename,
     removeSession,
+    removeArchived,
     projectName: (key) => projects.find((p) => p.key === key)?.name ?? key,
     projectDirectory: (key) => projects.find((p) => p.key === key)?.directory ?? null,
     agentLabel: (id) => agents.find((a) => a.agent === id)?.label ?? id,

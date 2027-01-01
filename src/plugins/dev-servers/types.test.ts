@@ -133,4 +133,11 @@ describe("describeServerDetails", () => {
     expect(describeServerDetails({ ...base, name: "npm run dev" }, 42)).toBe("apps/web — pid 42");
     expect(describeServerDetails({ ...base, name: "npm run dev", subdirectory: "" })).toBe("");
   });
+
+  it("names the session worktree a running server runs in", () => {
+    const server = { ...base, name: "web", checkout: "/work/shop/.automatic/worktrees/session-1" };
+    expect(describeServerDetails(server, 42)).toBe("npm run dev — apps/web — worktree session-1 — pid 42");
+    expect(describeServerDetails(server)).toBe("npm run dev — apps/web");
+    expect(describeServerDetails({ ...server, checkout: "/work/shop" }, 42)).toBe("npm run dev — apps/web — pid 42");
+  });
 });

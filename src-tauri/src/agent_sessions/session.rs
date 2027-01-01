@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn a_taken_prompt_is_recorded_with_its_origin() {
         let step = || Ok(Step { events: Vec::new(), send: Vec::new() });
-        let origin = PromptOrigin::Orchestrator { name: "Dispatcher".into() };
+        let origin = PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() };
         let engine = finish_prompt(step(), "go".into(), &[], None, Some(origin.clone())).0.unwrap();
         assert_eq!(engine.events[0], SessionEvent::UserPrompt { text: "go".into(), attachments: vec![], origin: Some(origin) });
         let user = finish_prompt(step(), "hi".into(), &[], None, None).0.unwrap();
@@ -913,7 +913,7 @@ mod tests {
     async fn a_session_that_resumes_paused_refuses_its_orchestrator_and_takes_the_user() {
         let (sent, events) = failing_session(QUICK_RETRY, true, |commands, _| async move {
             let origins =
-                [PromptOrigin::Orchestrator { name: "Dispatcher".into() }, PromptOrigin::Engine { message: None }, PromptOrigin::MergeQueue];
+                [PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() }, PromptOrigin::Engine { message: None }, PromptOrigin::MergeQueue];
             for origin in origins {
                 let (command, answer) = text_from("go on", Some(origin));
                 commands.send(command).await.unwrap();
@@ -923,7 +923,7 @@ mod tests {
             commands.send(command).await.unwrap();
             assert_eq!(answer.await.unwrap(), Ok(()));
             // The user's message ended the pause.
-            let (command, answer) = text_from("next", Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() }));
+            let (command, answer) = text_from("next", Some(PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() }));
             commands.send(command).await.unwrap();
             assert_eq!(answer.await.unwrap(), Ok(()));
             commands.send(SessionCommand::Stop).await.unwrap();
@@ -968,7 +968,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_paused_session_refuses_an_orchestrators_answer_and_takes_the_users() {
-        let orchestrator = Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() });
+        let orchestrator = Some(PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() });
         assert_eq!(answer_codex_message(true, orchestrator.clone()).await, (Err(PAUSED_TEXT.to_string()), vec![]));
         assert_eq!(answer_codex_message(true, None).await, (Ok(()), vec![None]));
         assert_eq!(answer_codex_message(false, orchestrator.clone()).await, (Ok(()), vec![orchestrator]), "recorded as the orchestrator's");

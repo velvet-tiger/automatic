@@ -184,6 +184,9 @@ describe("Add to merge queue", () => {
     expect(labels.indexOf("Merge to main…")).toBeGreaterThanOrEqual(0);
     expect(labels.indexOf("Merge to main…")).toBeLessThan(labels.indexOf("Add to merge queue"));
     expect(labels.indexOf("Add to merge queue")).toBeLessThan(labels.indexOf("Explain changes"));
+    // Automatic runs the merge and the queue itself, so neither has the agent's mark.
+    expect(mergeButton()?.querySelector("[data-agent-mark]")).toBeNull();
+    expect(addButton()?.querySelector("[data-agent-mark]")).toBeNull();
   });
 
   it.each([

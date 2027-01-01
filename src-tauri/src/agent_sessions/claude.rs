@@ -1056,7 +1056,12 @@ impl AgentProtocol for ClaudeProtocol {
             },
             Some("system") if str_at(message, "subtype") == Some("compact_boundary") => {
                 self.compacting_reported = false;
-                Step::event(compacted(message))
+                // A compaction can come mid-turn, long before the `result`
+                // that asks for usage, so the old context use would stay up.
+                Step {
+                    events: vec![compacted(message)],
+                    send: self.usage_requests(true),
+                }
             }
             // A subagent's own message. One whose subagent this session
             // never saw start is left out, as all were before.
@@ -3008,6 +3013,8 @@ mod tests {
             "compact_metadata": { "trigger": "auto", "pre_tokens": 900000 } }));
         assert_eq!(step.events, vec![SessionEvent::Compacted {
             trigger: CompactTrigger::Auto, tokens_before: Some(900000), tokens_after: None }]);
+        // The context use is read again at once, not at the turn's end.
+        request_id(&step.send, "get_context_usage");
     }
 
     #[test]

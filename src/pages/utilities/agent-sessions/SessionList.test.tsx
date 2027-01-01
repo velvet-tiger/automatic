@@ -217,6 +217,13 @@ describe("SessionList saved sessions", () => {
     expect(screen.getByRole("button", { name: "Unarchive session" })).toBeTruthy();
   });
 
+  it("lists the newest ten archived sessions and counts them all", async () => {
+    renderList(Array.from({ length: 12 }, (_, i) => session({ id: `old-${i}`, title: `Old ${i}`, archived: true })));
+    fireEvent.click(await screen.findByRole("button", { name: "Archived (12)" }));
+    expect(screen.getAllByText(/^Old \d+$/).map((e) => e.textContent)).toEqual(Array.from({ length: 10 }, (_, i) => `Old ${i}`));
+    expect(screen.getByRole("button", { name: "View all archived sessions" })).toBeTruthy();
+  });
+
   it("unarchives a session from the Archived group and lists it again", async () => {
     renderList([session({ id: NOTES, title: "Old notes", archived: true })]);
     fireEvent.click(await screen.findByRole("button", { name: "Archived (1)" }));
@@ -464,6 +471,10 @@ describe("SessionList pauses", () => {
 });
 
 describe("SessionList holds", () => {
+  afterEach(() => {
+    act(() => setUi2(false));
+  });
+
   beforeEach(() => {
     resetInvokeMock();
     localStorage.clear();
@@ -661,8 +672,34 @@ describe("SessionList holds", () => {
     ]);
     await screen.findByText("Fix the build");
     expect(screen.getByText("Working")).toBeTruthy();
-    expect(screen.queryByText("Waiting")).toBeNull();
+    expect(screen.queryByText("Your turn")).toBeNull();
     expect(screen.getByText("Waiting on background task ·")).toBeTruthy();
+  });
+
+  it.each([false, true])("lists sessions that wait on an orchestrator apart from the user's turn (UI 2.0: %s)", async (ui2) => {
+    setUi2(ui2);
+    const wait = { on: "orchestrator", orchestratorId: "o", name: "Test Manager", since: "2026-12-07T00:00:00Z" } as const;
+    const idle = { running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z" } as const;
+    const { container } = renderList([
+      session({ ...idle, id: "s-asked", title: "Asked", wait }),
+      session({ ...idle, id: "s-lost", title: "Lost", wait, waitLost: "paused" }),
+      session({ ...idle, id: "s-says", title: "Says why", wait: { on: "user", reason: "Waiting for your merges to land" } }),
+    ]);
+    await screen.findByText("Asked");
+    // UI 2.0 headings carry no tone. The dots do.
+    expect(screen.getByText("Your turn").className.includes("text-success")).toBe(!ui2);
+    expect(screen.getByText("Waiting on others").className.includes("text-on-others")).toBe(!ui2);
+    const row = (id: string) => container.querySelector(`[data-session-row="${id}"]`)!;
+    const shown = (id: string) => [
+      row(id).querySelector("[data-session-state]")?.getAttribute("data-session-state"),
+      row(id).querySelector("[data-session-wait]")?.textContent,
+    ];
+    expect(shown("s-asked")).toEqual(["onOthers", "Waiting on Test Manager"]);
+    expect(shown("s-lost")).toEqual(["waiting", "Test Manager is paused"]);
+    expect(shown("s-says")).toEqual(["waiting", "Agent: “Waiting for your merges to land”"]);
+    // Your turn comes first, and the wait on others after it.
+    const order = [...container.querySelectorAll("[data-session-row]")].map((r) => r.getAttribute("data-session-row"));
+    expect(order).toEqual(["s-lost", "s-says", "s-asked"]);
   });
 
   it("colours the On hold heading and keeps the row free of visible On hold text", async () => {
@@ -780,10 +817,11 @@ describe("SessionList in UI 2.0", () => {
     expect(dots[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("draws no second line for a row with nothing to say there", async () => {
+  it("keeps the second line's height in a project's list, as in View all", async () => {
     renderList([session({ running: true, activity: "working" })], {}, "key-app");
     await screen.findByText("Fix the build");
-    expect(row(FIX).querySelector("button")?.children).toHaveLength(1);
+    expect(row(FIX).querySelector("button")?.children).toHaveLength(2);
+    expect(row(FIX).querySelector("button")?.lastElementChild).toHaveClass("min-h-4");
   });
 
   it("keeps the second line's height for every row grouped by project", async () => {
@@ -796,17 +834,17 @@ describe("SessionList in UI 2.0", () => {
     expect(row(FIX).querySelector("button")?.lastElementChild).toHaveClass("min-h-4");
   });
 
-  it("still says On hold to screen readers when a held row has no second line", async () => {
+  it("still says On hold to screen readers when a held row's second line is empty", async () => {
     renderList([session({ onHold: true, running: true, activity: "working" })], {}, "key-app");
     await screen.findByText("Fix the build");
-    expect(screen.getByText("On hold", { selector: "li *" })).toHaveClass("sr-only");
+    expect(screen.getByText("On hold:", { selector: "li *" })).toHaveClass("sr-only");
     expect(row(FIX).querySelector('[data-session-state="onHold"]')).toBeInTheDocument();
   });
 
-  it("still says Paused to screen readers when a paused row has no second line", async () => {
+  it("still says Paused to screen readers when a paused row's second line is empty", async () => {
     renderList([session({ paused: true, running: true, activity: "waiting" })], {}, "key-app");
     await screen.findByText("Fix the build");
-    expect(screen.getByText("Paused", { selector: "li *" })).toHaveClass("sr-only");
+    expect(screen.getByText("Paused:", { selector: "li *" })).toHaveClass("sr-only");
     expect(row(FIX).querySelector('[data-session-state="paused"]')).toBeInTheDocument();
   });
 

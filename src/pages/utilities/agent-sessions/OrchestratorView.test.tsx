@@ -4,11 +4,11 @@
  * (WaitingOnYou). The other tabs show the ledger, with its loading and
  * error states.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { listen } from "@tauri-apps/api/event";
-import OrchestratorView, { IdleRun, OrchestratorTabs, WORK_POLL_MS } from "./OrchestratorView";
+import OrchestratorView, { COPIED_MS, IdleRun, OrchestratorTabs, WORK_POLL_MS } from "./OrchestratorView";
 import { ORCHESTRATOR_CHANGED_EVENT, type Ledger, type OrchestratorSummary, type UntrustedProject, type WorkRow } from "../../../lib/orchestrators";
 
 const openSession = vi.fn();
@@ -111,6 +111,54 @@ beforeEach(() => {
     { ...summary("o1", "Dispatcher"), needsYou: ledger.approvals.length, approvals: ledger.approvals },
     summary("o2", "Merge queue"),
   ];
+});
+
+describe("Copy ID", () => {
+  const ID = "3f0c1e3a-2b4d-4c8e-9a7b-1d2e3f405162";
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
+  function clipboard(writeText: (text: string) => Promise<void>) {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  }
+
+  beforeEach(() => {
+    orchestrators = [summary(ID, "Test Manager")];
+    mockInvoke({ orchestrator_ledger: ledger });
+  });
+
+  afterEach(() => {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("copies the id, says so for a moment, and never shows the id", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      clipboard(writeText);
+      render(<OrchestratorView id={ID} runPanel={() => null} />);
+      await ledgerLoaded();
+      fireEvent.click(screen.getByRole("button", { name: "Copy ID" }));
+      await screen.findByRole("button", { name: "Copied" });
+      expect(writeText).toHaveBeenCalledWith(ID);
+      expect(document.body.innerHTML).not.toContain(ID);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(COPIED_MS);
+      });
+      expect(screen.getByRole("button", { name: "Copy ID" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a copy that failed", async () => {
+    clipboard(() => Promise.reject(new Error("denied")));
+    render(<OrchestratorView id={ID} runPanel={() => null} />);
+    await ledgerLoaded();
+    fireEvent.click(screen.getByRole("button", { name: "Copy ID" }));
+    await screen.findByText(/Could not copy the ID: Error: denied/);
+    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+  });
 });
 
 describe("OrchestratorView", () => {

@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { AgentMark } from "../AgentMark";
 
 /** Small building blocks shared by the rail's panels, in the app's design tokens. */
 
@@ -61,8 +62,14 @@ export function Note({ tone = "plain", children }: { tone?: "plain" | "warn" | "
   return <p className={`mx-2 my-1.5 px-2.5 py-2 rounded-md border text-[11px] leading-relaxed ${toneClass}`}>{children}</p>;
 }
 
-/** A small panel button. `primary` uses the brand colour. */
-export function Act({ primary = false, className = "", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean }) {
+/** A small panel button. `primary` uses the brand colour. `asksAgent` marks one that messages the agent. */
+export function Act({
+  primary = false,
+  asksAgent = false,
+  className = "",
+  children,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; asksAgent?: boolean }) {
   return (
     <button
       type="button"
@@ -72,7 +79,10 @@ export function Act({ primary = false, className = "", ...props }: ButtonHTMLAtt
           ? "bg-brand hover:bg-brand-hover text-white border border-brand"
           : "border border-border-strong/40 bg-bg-input text-text-base hover:bg-surface-hover"
       } ${className}`}
-    />
+    >
+      {asksAgent && <AgentMark />}
+      {children}
+    </button>
   );
 }
 

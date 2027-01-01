@@ -6,14 +6,22 @@ All notable changes to Automatic are documented here.
 
 ### Added
 
+- An agent can propose moving a session you opened in the wrong project. A card in the chat shows the project, its folder and the agent's reason, and the session moves with its conversation only when you press Move session. You can still move a session yourself from its right-click menu.
+- An agent can ask to change its session's work type, for example when a question turns into a bug to fix. A card in the chat shows both types and the agent's reason, and the type changes only when you press Change work type.
 - A project folder that holds several git repositories can use all of them. The Git area and Summary have a repository picker for one or more. A new worktree session can work on several at once, and you can add another later. It has one trust review, changes grouped by repository, and one commit message for a commit in each. A merge checks every repository first and starts only when all of them can merge.
 - Tools > Usage shows how much of each Claude Code and Codex plan you have used, with its pace and reset times. It covers every plan you added, and it starts no session.
 - Scripts keeps each project's commands in one list and runs them in the terminal. It finds npm scripts, make targets and similar on its own, and you can add your own or hide any. Sessions have a Scripts chip, and agents can read the list. It is off by default. Turn it on in Settings > Plugins.
+- Agents in a session can list, start and stop the dev servers you saved for the project, and read their logs. A server runs the session's worktree or the main checkout, and the server list shows which. A card in the chat asks you before a server starts, except in Allow all. Plan and Read only sessions cannot start or stop one.
 - The Merge button's menu in the Next Step bar has Merge and archive. It merges the branch in the background, then archives the chat. After a conflict or a failed merge the chat stays open.
+- The session list shows who a waiting session waits for. Your turn holds the sessions that need your next message. Waiting on others holds the ones that asked an orchestrator, such as a Test Manager, and wait for its reply. The row names the orchestrator and how long ago the session asked. When the orchestrator can no longer reply, for example because you paused it, or has not written for 30 minutes, the session goes back to Your turn and says why.
+- An agent can say what its session waits for, such as a decision it needs from you. The session list shows it as the agent's words.
 - Screenshots and other images you attach to a session message show a preview, in the message box and in the chat. Each file you sent has a download button that saves a copy.
 
 ### Changed
 
+- Claude sessions start faster. Automatic's MCP server no longer repeats the app's start-up work for each session the app starts.
+- The Skills list in a session has a Context box, where you can tell a skill what to work on before you run it. It starts with the text from the message box.
+- You can switch the work type of an open session from the message box. Its agent gets a message with the new instructions. Effort and worktree stay as they are.
 - You can attach larger files to a chat message: 100 MB for each file and 250 MB in all, up from 20 MB and 50 MB. An image over 3.75 MB is no longer refused. The agent opens it from its path.
 - Terminal in the right panel opens there, not in the bottom panel. It is a plain shell in your home folder, whatever project or session is open.
 - The warning about MCP keys in agent files has a Remove values button. It cleans every listed file in the project and its worktrees, also for agents the project no longer uses. It tells you which files need a commit, and leaves servers that are not in your library.
@@ -25,12 +33,16 @@ All notable changes to Automatic are documented here.
 
 ### Fixed
 
+- A running session you move to another project can take your next message. The chat said the session had ended, and Resume failed with "This session is already running".
+- Opening a session that says it has ended while its agent still runs now restarts the agent, so the chat takes messages again.
+- A session you moved to another project, or switched to another agent, resumes when Automatic restarts, also before your next message.
 - A file chip in a session reply opens files outside the session's folder, such as a screenshot in `/tmp`. Paths on network shares outside the folder are still refused.
 - A chat no longer says it waits on background tasks when its agent only left a server running. It says how many tasks run, lists what they are, and shows the Next Step bar. A task counts as a wait until it outlasts your next message, for 10 minutes at most.
 - The Next Step bar turns green as soon as a merge finishes. It could keep offering the merge for many seconds in a busy repository.
 - The Next Step bar shows on a busy computer without leaving the chat and coming back. A slow git check was thrown away each time a new one started.
 - The security check no longer blocks a skill that says "do not" in one sentence and "tell the user" in the next. It still blocks an instruction to hide something from the user.
 - Dictation keeps the words you already said when you pause. Before, the text after a pause replaced the text before it.
+- Open Link in a link's right-click menu opens your browser. It loaded the page inside Automatic's window, over the app.
 
 ## [1.55.0] - 2026-12-26
 

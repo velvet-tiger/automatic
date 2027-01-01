@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::agent_sessions::archive_retention::{ArchiveFiles, RetentionPreview};
 use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
 use crate::agent_sessions::cursor_mcp;
@@ -34,7 +35,7 @@ use crate::agent_sessions::notice::{notice_for, Notice};
 use crate::agent_sessions::pause;
 use crate::agent_sessions::registry::{self, AttentionSink, Emit, SessionRegistry};
 use crate::agent_sessions::restart;
-use crate::agent_sessions::session_requests::{open_request_ids, SessionToolAccess};
+use crate::agent_sessions::session_requests::{open_requests, SessionToolAccess};
 use crate::agent_sessions::session::SessionCommand;
 use crate::agent_sessions::account::AgentAccount;
 use crate::agent_sessions::usage::PlanUsage;
@@ -44,6 +45,7 @@ use crate::agent_sessions::folder_git::ShownFolder;
 use crate::agent_sessions::trust::{differing_settings_files, FolderTrust, TrustStore};
 use super::session_sets::StartSet;
 use crate::orchestrators::control::WorktreeProblem;
+use crate::agent_sessions::waiting::{SessionWait, WaitLoss};
 use crate::agent_sessions::work_types::{ChosenWorkType, WorkType, WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::AgentKind;
 use crate::orchestrators::control::RunAccess;
@@ -97,6 +99,9 @@ pub struct SessionSummary {
     /// or a merge, or was merged. `None` otherwise, and whenever the
     /// orchestrator service is not running.
     work_stage: Option<WorkStatus>,
+    /// Why the orchestrator's reply the record waits for can no longer
+    /// come. `None` when it still can, and when it waits for none.
+    wait_lost: Option<WaitLoss>,
 }
 
 impl SessionSummary {
@@ -114,6 +119,7 @@ impl SessionSummary {
             activity_since: activity.map(|a| a.since),
             record,
             work_stage: None,
+            wait_lost: None,
         }
     }
 }
@@ -1045,18 +1051,56 @@ pub async fn agent_session_resume(
     resume_saved(&app, &sessions, session_id).await
 }
 
+/// Restart a session whose chat reads as ended while its agent still runs.
+/// The page calls this when the user opens such a chat, which can take no
+/// message and cannot be resumed. Returns whether it restarted.
+///
+/// Leaves the session alone when it is not running, when it is being
+/// started, which can look the same for a moment, and when its agent works
+/// or waits for an answer, so no work is lost.
+#[tauri::command]
+pub async fn agent_session_recover(
+    app: AppHandle,
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+) -> Result<bool, String> {
+    let Some(_starting) = sessions.try_mark_starting(&session_id) else {
+        return Ok(false);
+    };
+    if sessions.agent_activity(&session_id) != Some(SessionActivity::Waiting) {
+        return Ok(false);
+    }
+    // Checked before the stop, so a session that cannot start again runs on.
+    let record = load_saved_record(&session_id).await?;
+    if record.orchestrator_run.is_some() {
+        return Ok(false);
+    }
+    cli_session_to_resume(&record)?;
+    eprintln!("[automatic] agent session {} runs but its chat reads as ended; restarting it", session_id);
+    sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+    resume_saved(&app, &sessions, session_id).await?;
+    Ok(true)
+}
+
+/// The CLI session a start of the saved `record` continues. `None` for one
+/// that moved project or switched agent: a new CLI session starts, and the
+/// next message hands over. An error when there is nothing to continue. Pure.
+fn cli_session_to_resume(record: &SessionRecord) -> Result<Option<String>, String> {
+    match (&record.agent_session_id, record.handover_pending) {
+        (Some(resume), _) => Ok(Some(resume.clone())),
+        (None, true) => Ok(None),
+        (None, false) => Err("This session ended before the agent started, so there is nothing to resume".into()),
+    }
+}
+
 /// [`agent_session_resume`], for any caller in the app.
 async fn resume_saved(app: &AppHandle, sessions: &SessionRegistry, session_id: String) -> Result<(), String> {
     let store = TranscriptStore::default_location()?;
-    let record = store.load_record(&session_id)?;
+    // Held until the session runs, so a clean-up of archived sessions leaves it alone.
+    let _starting = sessions.mark_starting(&session_id);
+    let record = store.load_for_start(&session_id)?;
     refuse_orchestrator_run(&record)?;
-    // A session that moved project or switched agent has no CLI session
-    // to resume: a new one starts, and the next message hands over.
-    let resume = match (record.agent_session_id.clone(), record.handover_pending) {
-        (Some(resume), _) => Some(resume),
-        (None, true) => None,
-        (None, false) => return Err("This session ended before the agent started, so there is nothing to resume".into()),
-    };
+    let resume = cli_session_to_resume(&record)?;
     let mut notices = vec![SessionEvent::Resumed];
     let (mut record, unarchived) = unarchived_for_resume(record);
     let was_archived = unarchived.is_some();
@@ -1411,6 +1455,18 @@ pub async fn agent_session_move_project(
     session_id: String,
     project: String,
 ) -> Result<(), String> {
+    move_to_project(&app, &sessions, &hub, session_id, project).await
+}
+
+/// [`agent_session_move_project`], also for a move the agent proposed and
+/// the user approved.
+pub(super) async fn move_to_project(
+    app: &AppHandle,
+    sessions: &SessionRegistry,
+    hub: &Hub,
+    session_id: String,
+    project: String,
+) -> Result<(), String> {
     let old = load_saved_record(&session_id).await?;
     refuse_move(&old, &project)?;
     let running = match sessions.agent_activity(&session_id) {
@@ -1433,10 +1489,10 @@ pub async fn agent_session_move_project(
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
 
-    let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone() };
+    let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone(), running };
     if running {
         sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
-        launch(&app, &sessions, moved, None, vec![event]).await?;
+        launch(app, sessions, moved, None, vec![event]).await?;
     } else {
         // Applied to the record as saved now, so a change made since it was
         // read is kept.
@@ -1444,14 +1500,14 @@ pub async fn agent_session_move_project(
         if changed.is_none() {
             return Err("The session could not be moved".into());
         }
-        record_in_session(&app, &session_id, event).await;
+        record_in_session(app, &session_id, event).await;
     }
     hub.refresh_work(&session_id);
     Ok(())
 }
 
 /// Why `record` cannot move to `project`, if it cannot. Pure.
-fn refuse_move(record: &SessionRecord, project: &str) -> Result<(), String> {
+pub(super) fn refuse_move(record: &SessionRecord, project: &str) -> Result<(), String> {
     refuse_orchestrator_run(record)?;
     if record.orchestrator_id.is_some() || record.reviews.is_some() {
         return Err("An orchestrator directs this session, so it cannot move to another project".into());
@@ -1572,15 +1628,15 @@ pub async fn resume_live_sessions(app: AppHandle) {
         }
         let interrupted_turn = turn_was_open(&store, &id).await;
         let notice = SessionEvent::ResumedAfterRestart { interrupted_turn };
-        let result = match record.agent_session_id.clone() {
+        let result = match cli_session_to_resume(&record) {
             // Resume makes a removed worktree again. At startup it is left
             // alone, since it was most likely removed on purpose.
-            Some(_) if (record.worktree_branch.is_some() || record.runs_in_set()) && worktree_gone(Path::new(&record.folder)) => Err(format!(
+            Ok(_) if (record.worktree_branch.is_some() || record.runs_in_set()) && worktree_gone(Path::new(&record.folder)) => Err(format!(
                 "its worktree {} was removed. Resume the session to make the worktree again",
                 record.folder
             )),
-            Some(resume) => launch(&app, &sessions, record.clone(), Some(resume), vec![notice]).await,
-            None => Err("The session ended before the agent started, so it could not resume".into()),
+            Ok(resume) => launch(&app, &sessions, record.clone(), resume, vec![notice]).await,
+            Err(e) => Err(e),
         };
         if let Err(message) = result {
             eprintln!("[automatic] could not resume agent session {}: {}", id, message);
@@ -1669,6 +1725,9 @@ async fn launch_with(
     run: Option<(RunAccess, Vec<String>)>,
 ) -> Result<(), String> {
     let record = SessionRecord { live: true, ..record };
+    // Held until the notices below are recorded: before them the session
+    // runs while its transcript still reads as ended.
+    let _starting = sessions.mark_starting(&record.id);
     if sessions.is_running(&record.id) {
         return Err("This session is already running".into());
     }
@@ -1688,6 +1747,7 @@ async fn launch_with(
     // Checks the folder's trust and the CLI, then saves the record, so a
     // refused start leaves nothing behind.
     let saved_store = store.clone();
+    let announced = notices.clone();
     // One read of the transcript serves both the requests the agent made
     // before, which still wait for the user, and the naming. The record
     // comes back as saved, so a name saved while this was prepared is kept.
@@ -1697,7 +1757,8 @@ async fn launch_with(
         let last_seq = store.last_seq(&record.id)?;
         let events = store.read_events(&record.id)?.into_iter().map(|s| s.event).collect::<Vec<_>>();
         let launch_notice = launch_notice.and_then(|message| new_launch_notice(&events, message));
-        let open_requests = open_request_ids(&events);
+        // With the notices, because a move among them closes a proposed one.
+        let open_requests = open_requests(&[events.as_slice(), announced.as_slice()].concat());
         let saved = store.save_launched(&record)?;
         let watch = naming::NamingWatch::for_launch(&saved, &events);
         let recorder = Recorder::new(store, saved.clone(), last_seq);
@@ -1813,7 +1874,7 @@ fn with_session_tools(
         Err(e) => {
             eprintln!("[automatic] agent session {} starts without the session tools: {}", record.id, e);
             let facts = SessionFacts { can_request_sessions: false, ..facts };
-            let notice = format!("This session runs without Automatic's session tools, so its agent cannot ask to start other sessions. {}", e);
+            let notice = format!("This session runs without Automatic's session tools, so its agent cannot ask to start other sessions or message orchestrators. {}", e);
             (LaunchSpec { instructions: session_instructions(&facts), ..spec }, Some(notice))
         }
     }
@@ -1879,10 +1940,14 @@ struct LaunchReads {
     repositories: Vec<RepositoryFacts>,
     /// The user's "archive removes the worktree" setting.
     archive_setting_on: bool,
+    /// Agents and orchestrators are turned on.
+    orchestrators_on: bool,
     /// The Git plugin is on.
     git_plugin: bool,
     /// The Scripts plugin is on.
     scripts_plugin: bool,
+    /// The Dev Servers plugin is on.
+    servers_plugin: bool,
 }
 
 /// What the agent is told about `record` when it launches. Reads the
@@ -1921,15 +1986,29 @@ fn read_for_launch(record: &SessionRecord) -> LaunchReads {
         .as_ref()
         .filter(|at_start| !at_start.is_empty())
         .and_then(|at_start| dirty_files_now(Path::new(&record.folder), at_start).map_err(|e| log("the uncommitted files", e)).ok());
-    let archive_setting_on = crate::core::read_settings()
-        .map(|settings| settings.agent_sessions_archive_removes_worktree)
+    let (archive_setting_on, orchestrators_on) = crate::core::read_settings()
+        .map(|settings| (settings.agent_sessions_archive_removes_worktree, settings.orchestrators_active()))
         .map_err(|e| log("the settings", e))
-        .unwrap_or(false);
+        .unwrap_or((false, false));
     let git_plugin = crate::core::is_app_plugin_enabled("git").map_err(|e| log("the Git plugin setting", e)).unwrap_or(false);
     let scripts_plugin = crate::core::is_app_plugin_enabled(crate::plugins::scripts::PLUGIN_ID)
         .map_err(|e| log("the Scripts plugin setting", e))
         .unwrap_or(false);
-    LaunchReads { project_name, main_checkout, merge_branch, repositories, dirty_now, archive_setting_on, git_plugin, scripts_plugin }
+    let servers_plugin = crate::core::is_app_plugin_enabled(crate::plugins::dev_servers::PLUGIN_ID)
+        .map_err(|e| log("the Dev Servers plugin setting", e))
+        .unwrap_or(false);
+    LaunchReads {
+        project_name,
+        main_checkout,
+        merge_branch,
+        repositories,
+        dirty_now,
+        archive_setting_on,
+        orchestrators_on,
+        git_plugin,
+        scripts_plugin,
+        servers_plugin,
+    }
 }
 
 /// What the agent is told about `repository`, one of several `record`'s
@@ -1988,8 +2067,10 @@ fn facts_from(record: &SessionRecord, reads: LaunchReads) -> SessionFacts {
             || (record.runs_in_set() && reads.archive_setting_on),
         git_plugin: reads.git_plugin,
         scripts_plugin: reads.scripts_plugin,
+        servers_plugin: reads.servers_plugin,
         // Known only once the launch has the tools; see `launch_spec_for`.
         can_request_sessions: false,
+        orchestrators_on: reads.orchestrators_on,
     }
 }
 
@@ -2225,10 +2306,28 @@ pub async fn agent_session_list(sessions: State<'_, SessionRegistry>, hub: State
     tauri::async_runtime::spawn_blocking(move || {
         let records = store.list_records()?;
         let stages = work_stages(&records, &live, running.as_deref().map(|r| move |w: &[_]| r.session_stages(w)));
-        Ok(summaries(records, live, &stages))
+        let mut listed = summaries(records, live, &stages);
+        for summary in listed.iter_mut().filter(|s| s.running) {
+            summary.wait_lost = wait_loss(&summary.record, running.as_deref());
+        }
+        Ok(listed)
     })
     .await
     .map_err(|e| format!("could not list the sessions: {}", e))?
+}
+
+/// Why the orchestrator's reply `record` waits for can no longer come, for
+/// the session list. `service` is the orchestrator service while it runs:
+/// without it, nothing holds the message. `None` when the reply can come,
+/// and for a session that waits for none. Blocks.
+pub(super) fn wait_loss(record: &SessionRecord, service: Option<&crate::orchestrators::Running>) -> Option<WaitLoss> {
+    let Some(SessionWait::Orchestrator { orchestrator_id, .. }) = &record.wait else { return None };
+    let Some(service) = service else { return Some(WaitLoss::Restarted) };
+    match super::session_requests::sender_of(record.clone()) {
+        Ok(sender) => service.wait_loss(&sender, orchestrator_id),
+        // Its project left Automatic, so no orchestrator reaches it.
+        Err(_) => Some(WaitLoss::CannotReply),
+    }
 }
 
 /// Each worker's stage for the session list, by session id, from
@@ -2536,6 +2635,10 @@ pub(super) fn remove_checkout_of(
     let parsed: crate::core::Project =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid project data for '{}': {}", record.project, e))?;
     let folder = PathBuf::from(&record.folder);
+    // A dev server an agent started here would keep running with no code.
+    if !in_use() {
+        crate::plugins::dev_servers::process::stop_inside(&folder);
+    }
     let mut removal =
         crate::sync::undo_session_worktree(&parsed, &folder, branch, record.worktree_start_branch.as_deref(), at_start, in_use, remember);
     let folder_gone = matches!(
@@ -2861,6 +2964,59 @@ pub async fn agent_session_delete(sessions: State<'_, SessionRegistry>, session_
     .map_err(|e| format!("could not delete the session: {}", e))?
 }
 
+/// Delete a session the user chose on the Archive page, unless it was
+/// unarchived or picked up since. Unlike [`agent_session_delete`], it never
+/// stops a running session. Returns whether the session was deleted.
+#[tauri::command]
+pub async fn agent_session_delete_archived(sessions: State<'_, SessionRegistry>, session_id: String) -> Result<bool, String> {
+    let sessions = sessions.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ArchiveFiles::default_location()?.delete_archived(&session_id, |id| sessions.is_in_use(id))
+    })
+    .await
+    .map_err(|e| format!("could not delete the session: {}", e))?
+}
+
+/// How many archived sessions a clean-up with a limit of `days` would delete
+/// now, and their size, for the user to confirm before they turn it on.
+/// Deletes nothing. Refuses a period Automatic does not offer.
+#[tauri::command]
+pub async fn agent_session_archive_retention_preview(
+    sessions: State<'_, SessionRegistry>,
+    days: u32,
+) -> Result<RetentionPreview, String> {
+    if !crate::core::ARCHIVED_SESSION_DAYS.contains(&days) {
+        return Err(format!("Archived sessions cannot be deleted after {} days", days));
+    }
+    let sessions = sessions.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ArchiveFiles::default_location()?.preview(days, chrono::Utc::now(), |id| sessions.is_in_use(id))
+    })
+    .await
+    .map_err(|e| format!("could not check the archived sessions: {}", e))?
+}
+
+/// Delete the archived sessions that have gone unused for the period the
+/// user chose, and tell the windows when any went. Does nothing while agents
+/// or the clean-up are off, or when the settings cannot be read.
+pub(crate) async fn delete_expired_archived_sessions(app: &AppHandle) -> Result<(), String> {
+    let settings = crate::core::read_settings()?;
+    let Some(days) = settings.archived_session_days().filter(|_| settings.agent_sessions_enabled) else {
+        return Ok(());
+    };
+    let sessions = app.state::<SessionRegistry>().inner().clone();
+    let deleted = tauri::async_runtime::spawn_blocking(move || {
+        ArchiveFiles::default_location()?.delete_due(days, chrono::Utc::now(), |id| sessions.is_in_use(id))
+    })
+    .await
+    .map_err(|e| format!("could not delete the archived sessions: {}", e))??;
+    if deleted > 0 {
+        eprintln!("[automatic] deleted {} archived agent sessions unused for {} days", deleted, days);
+        announce_sessions_changed(app);
+    }
+    Ok(())
+}
+
 /// A session's saved events, in order. A page reattaching to a running
 /// session reads these, then applies live events with a higher `seq`.
 #[tauri::command]
@@ -3032,6 +3188,33 @@ pub(super) async fn send_automatic_text(
         None => SessionCommand::Prompt { text, attachments, reply, origin },
     };
     send_prompt(sessions, session_id, command, taken, &[]).await
+}
+
+/// Switch a running session to the work type `work_type`, an id: send its
+/// agent a message with the new instructions. The session keeps the type once
+/// the agent takes the message, so a resume or another agent gets it too. A
+/// paused session refuses it, since any message would end the pause.
+#[tauri::command]
+pub async fn agent_session_set_work_type(
+    sessions: State<'_, SessionRegistry>,
+    session_id: String,
+    work_type: String,
+) -> Result<PromptStatus, String> {
+    switch_work_type(&sessions, &session_id, work_type).await
+}
+
+/// [`agent_session_set_work_type`], also for a switch the user approved on
+/// the agent's request.
+pub(super) async fn switch_work_type(
+    sessions: &SessionRegistry,
+    session_id: &str,
+    work_type: String,
+) -> Result<PromptStatus, String> {
+    if load_saved_record(session_id).await?.orchestrator_run.is_some() {
+        return Err("An orchestrator run has no work type".into());
+    }
+    let switch = blocking(move || WorkTypeStore::default_location()?.switch_to(&work_type)).await?;
+    send_automatic_text(sessions, session_id, &switch.message, PromptOrigin::WorkType { chosen: switch.chosen }).await
 }
 
 /// Whether a pause has something to send to the session of `record`:
@@ -4266,6 +4449,16 @@ esac
     }
 
     #[test]
+    fn a_moved_or_switched_session_starts_without_a_cli_session_to_resume() {
+        let saved = SessionRecord { agent_session_id: Some("cli-1".into()), handover_pending: false, ..claude_record() };
+        assert_eq!(cli_session_to_resume(&saved), Ok(Some("cli-1".into())));
+        assert_eq!(cli_session_to_resume(&moved_record(&saved, "shop-key", &move_target())), Ok(None));
+        assert_eq!(cli_session_to_resume(&switched_record(&saved, AgentKind::Codex, None, &ModelChoice::default())), Ok(None));
+        let never_started = SessionRecord { agent_session_id: None, ..saved };
+        assert!(cli_session_to_resume(&never_started).is_err());
+    }
+
+    #[test]
     fn a_moved_record_runs_in_the_new_folder_and_hands_over() {
         let mut old = claude_record();
         old.folder = "/work/proj/.automatic/worktrees/session-x".into();
@@ -4399,8 +4592,10 @@ esac
             dirty_now: None,
             repositories: Vec::new(),
             archive_setting_on: true,
+            orchestrators_on: true,
             git_plugin: true,
             scripts_plugin: true,
+            servers_plugin: true,
         }
     }
 
@@ -4431,11 +4626,15 @@ esac
                 archive_removes_worktree: true,
                 git_plugin: true,
                 scripts_plugin: true,
+                servers_plugin: true,
                 can_request_sessions: false,
+                orchestrators_on: true,
             }
         );
         let kept = facts_from(&record, LaunchReads { archive_setting_on: false, ..launch_reads() });
         assert!(!kept.archive_removes_worktree, "the setting is off");
+        let off = facts_from(&record, LaunchReads { orchestrators_on: false, ..launch_reads() });
+        assert!(!off.orchestrators_on);
     }
 
     #[test]

@@ -32,6 +32,7 @@ export function RepositoriesGitActions({ git, origin, primary, extra }: { git: S
     <div className="space-y-1.5">
       <Actions>
         <Act
+          asksAgent
           primary={primary === "commit"}
           onClick={() => {
             close();

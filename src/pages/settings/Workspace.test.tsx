@@ -551,4 +551,56 @@ describe("SettingsWorkspace", () => {
       expect(within(card()).getByRole("button", { name: "While open" })).toHaveTextContent("5 minutes");
     });
   });
+
+  describe("Delete archived sessions", () => {
+    const FIELD = "agent_sessions_delete_archived_after_days";
+
+    /** Show the page with `saved` settings. Returns a reader of what is stored. */
+    async function show(saved: Record<string, unknown>) {
+      let stored: Record<string, unknown> = { sync_mode: "copy", agent_sessions_enabled: true, ...saved };
+      mockInvoke({
+        read_settings: () => stored,
+        write_settings: (args: InvokeArgs) => {
+          stored = (args as { settings: Record<string, unknown> }).settings;
+          return null;
+        },
+        agent_session_models: [],
+        agent_session_archive_retention_preview: { sessions: 292, bytes: 74_000_000 },
+      });
+      await act(() => loadAgentSessionsEnabled());
+      render(<SettingsWorkspace />);
+      await waitFor(() => expect(picker()).toBeEnabled());
+      return () => stored;
+    }
+    const picker = () => screen.getByRole("button", { name: "Delete archived sessions" });
+    const pick = async (name: string) => {
+      fireEvent.click(picker());
+      fireEvent.click(await screen.findByRole("option", { name }));
+    };
+
+    it("says what a period deletes, and saves it only when confirmed", async () => {
+      const stored = await show({});
+      expect(picker()).toHaveTextContent("Never");
+      await pick("After 14 days");
+      expect(await screen.findByText(/292 archived sessions \(74 MB\) will be deleted/)).toBeTruthy();
+      expect(calls("agent_session_archive_retention_preview")[0]?.[1]).toEqual({ days: 14 });
+      expect(writes()).toHaveLength(0);
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(picker()).toHaveTextContent("Never");
+      expect(writes()).toHaveLength(0);
+
+      await pick("After 14 days");
+      fireEvent.click(await screen.findByRole("button", { name: "Delete after 14 days" }));
+      await waitFor(() => expect(stored()).toEqual({ sync_mode: "copy", agent_sessions_enabled: true, [FIELD]: 14 }));
+      await waitFor(() => expect(picker()).toHaveTextContent("After 14 days"));
+    });
+
+    it("turns off at once", async () => {
+      const stored = await show({ [FIELD]: 30 });
+      expect(picker()).toHaveTextContent("After 30 days");
+      await pick("Never");
+      await waitFor(() => expect(stored()[FIELD]).toBeNull());
+    });
+  });
 });

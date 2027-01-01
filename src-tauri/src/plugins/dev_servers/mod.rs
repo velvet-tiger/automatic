@@ -1,11 +1,13 @@
 mod arguments;
+mod checkout;
 pub mod commands;
 pub(crate) mod detect;
-mod process;
+pub(crate) mod process;
 pub(crate) mod registry;
 pub(crate) mod suggestions;
 mod types;
 
+pub use checkout::Checkout;
 pub use types::{DevServerStatus, LogLine, LogStream, PackageManager, ScriptSuggestion, ServerConfig};
 
 use crate::core::tools::ToolKind;
@@ -24,6 +26,9 @@ pub fn adopt_legacy_project(old_name: &str, store_key: &str) -> Result<(), Strin
     registry::rename_project(old_name, store_key)
 }
 
+/// The plugin's id in the Automatic plugin registry.
+pub const PLUGIN_ID: &str = "dev-servers";
+
 /// Return the manifest that describes the Dev Servers plugin to the
 /// Automatic plugin registry. Called by `core::app_plugins::bundled_plugins()`.
 ///
@@ -32,7 +37,7 @@ pub fn adopt_legacy_project(old_name: &str, store_key: &str) -> Result<(), Strin
 /// view under the global Tools section.
 pub fn manifest() -> PluginManifest {
     PluginManifest {
-        id: "dev-servers".to_string(),
+        id: PLUGIN_ID.to_string(),
         name: "Dev Servers".to_string(),
         description: "Start, stop, and monitor dev servers for a project. \
                       Adds a Servers tab to each project and a cross-project view under Tools."

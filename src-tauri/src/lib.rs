@@ -31,6 +31,7 @@ pub mod context;
 pub mod core;
 pub mod desktop_notifications;
 pub mod doc_notes;
+mod external_navigation;
 pub mod languages;
 pub mod mcp;
 mod mcp_access;
@@ -94,6 +95,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(external_navigation::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
@@ -109,6 +111,8 @@ fn run_app(other_copies: single_copy::OtherCopies) {
         .manage(window_fit::ScreenFit::default())
         .manage(commands::PendingInstallLink::default())
         .setup(|app| {
+            external_navigation::open_main_window(app.handle())?;
+
             // ── Deep-link handler ────────────────────────────���────────────
             // Listens for automatic:// URLs from the OS and emits a Tauri
             // event so the React frontend can show an install dialog.
@@ -188,10 +192,12 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             // it never blocks the UI. The standalone `mcp-serve` process
             // (see main.rs) runs the same housekeeping synchronously, since
             // it has no GUI event loop to block and needs the repair done
-            // before it starts serving.
+            // before it starts serving. Sessions started after this is done
+            // are marked, so their `mcp-serve` skips it.
             std::thread::spawn(|| {
                 bootstrap::move_gateway_tokens();
                 bootstrap::run_startup_housekeeping();
+                bootstrap::mark_housekeeping_done();
                 bootstrap::replace_plain_text_mcp_values();
                 commands::project_sweeps::queue_owed_repair();
             });
@@ -207,6 +213,24 @@ fn run_app(other_copies: single_copy::OtherCopies) {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                 }
             });
+
+            // Deletes archived agent sessions past the period the user
+            // chose, if any: a few minutes after startup, once the sessions
+            // that were running have resumed, then every 24h.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use std::time::Duration;
+                    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+                    let mut ticker = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+                    loop {
+                        ticker.tick().await;
+                        if let Err(e) = commands::delete_expired_archived_sessions(&handle).await {
+                            eprintln!("[automatic] could not clean up the archived agent sessions: {}", e);
+                        }
+                    }
+                });
+            }
 
             // Background library-refresh loop. Runs one check ~30s
             // after startup (grace period lets the boot-time seed
@@ -694,6 +718,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             detect_dev_server_package_manager,
             list_dev_server_scripts,
             start_dev_server,
+            restart_dev_server,
             stop_dev_server,
             list_dev_server_statuses,
             get_dev_server_log,
@@ -734,6 +759,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_default_choice,
             agent_session_start,
             agent_session_work_types,
+            agent_session_set_work_type,
             agent_session_save_work_type,
             agent_session_delete_work_type,
             agent_session_folder_trust,
@@ -770,11 +796,15 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_respond_permission,
             agent_session_answer_question,
             agent_session_answer_request,
+            agent_session_answer_move,
+            agent_session_answer_work_type,
+            agent_session_answer_server_start,
             agent_session_set_permission_mode,
             agent_session_set_choice,
             agent_session_switch_agent,
             agent_session_move_project,
             agent_session_resume,
+            agent_session_recover,
             agent_session_list,
             agent_session_transcript,
             agent_session_set_archived,
@@ -785,6 +815,8 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             agent_session_restart_paused,
             agent_session_rename,
             agent_session_delete,
+            agent_session_delete_archived,
+            agent_session_archive_retention_preview,
             orchestrator_list,
             orchestrator_preset,
             orchestrator_create,

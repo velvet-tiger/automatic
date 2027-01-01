@@ -167,7 +167,7 @@ pub struct SessionRecord {
     /// id. An orchestrator uses it so it does not start the same work twice.
     #[serde(default)]
     pub external_ref: Option<String>,
-    /// The work type the user chose, with its text as it was then, so a
+    /// The work type the user chose or last switched to, with its text as it was then, so a
     /// resume or a change of agent keeps it after the type is edited or
     /// deleted. `None` for General, and in records saved before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +221,10 @@ pub struct SessionRecord {
     /// as `None`.
     #[serde(default)]
     pub complete_override: Option<bool>,
+    /// What the session waits for between turns, when it is more than the
+    /// user's next message. `None` in records saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<super::waiting::SessionWait>,
     /// The repositories the session works on, for a project folder that
     /// holds several and is not one. Empty for any other session, and in
     /// records saved before it existed; `worktree_branch` and the fields
@@ -560,6 +564,74 @@ impl TranscriptStore {
         remove_file_if_present(&self.file(id, "jsonl")?)?;
         remove_file_if_present(&self.file(id, "json")?)
     }
+
+    /// Delete session `id` when its record, as saved now, passes `due`.
+    /// `remove_first` removes what belongs to the session elsewhere; when it
+    /// fails, the session is left as it was. The check and the delete happen
+    /// under the record lock, so no `update_record`, `save_launched` or
+    /// `load_for_start` comes between them. A running session writes its own
+    /// record without that lock, so `due` must refuse one. Neither closure may call back into a method that changes a
+    /// record. Returns whether the session was deleted.
+    pub fn delete_if(
+        &self,
+        id: &str,
+        due: impl FnOnce(&SessionRecord) -> bool,
+        remove_first: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.find_record(id)?.is_some_and(|record| due(&record)) {
+            return Ok(false);
+        }
+        remove_first()?;
+        self.delete(id)?;
+        Ok(true)
+    }
+
+    /// The record of session `id`, read under the record lock, for a start.
+    /// The caller marks the session as starting first (see
+    /// `SessionRegistry::mark_starting`). A [`Self::delete_if`] then either
+    /// sees the mark, or has finished before this reads.
+    pub fn load_for_start(&self, id: &str) -> Result<SessionRecord, String> {
+        let _guard = RECORD_CHANGES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.load_record(id)
+    }
+
+    /// When session `id`'s transcript or record was last written, whichever
+    /// is later, or `None` when it has neither.
+    pub fn last_written(&self, id: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+        let mut latest = None;
+        for extension in ["jsonl", "json"] {
+            match fs::metadata(self.file(id, extension)?).and_then(|found| found.modified()) {
+                Ok(written) => latest = latest.max(Some(written.into())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Could not read when the session {} was last written: {}", id, e)),
+            }
+        }
+        Ok(latest)
+    }
+
+    /// The size of session `id`'s transcript and record, in bytes, to show
+    /// the user. A file that cannot be read counts as 0.
+    pub fn size(&self, id: &str) -> u64 {
+        ["jsonl", "json"]
+            .into_iter()
+            .filter_map(|extension| self.file(id, extension).ok())
+            .filter_map(|path| fs::metadata(path).ok())
+            .map(|found| found.len())
+            .sum()
+    }
+
+    /// The path of session `id`'s transcript, for tests that set its age.
+    #[cfg(test)]
+    pub(crate) fn transcript_path(&self, id: &str) -> Result<PathBuf, String> {
+        self.file(id, "jsonl")
+    }
+
+    /// The path of session `id`'s record, for tests that set its age.
+    #[cfg(test)]
+    pub(crate) fn record_path(&self, id: &str) -> Result<PathBuf, String> {
+        self.file(id, "json")
+    }
 }
 
 /// Delete one file. A file that is already gone is not an error.
@@ -619,6 +691,7 @@ impl SessionRecord {
             dirty_at_start: None,
             work_state: None,
             complete_override: None,
+            wait: None,
             repositories: Vec::new(),
         }
     }
@@ -752,7 +825,7 @@ impl SessionRecord {
 /// messages Automatic writes itself, such as a pause, say nothing about
 /// the work.
 pub(super) fn says_what_the_work_is(origin: Option<&PromptOrigin>) -> bool {
-    !matches!(origin, Some(PromptOrigin::Pause | PromptOrigin::Automatic | PromptOrigin::MergeQueue))
+    !matches!(origin, Some(PromptOrigin::Pause | PromptOrigin::Automatic | PromptOrigin::MergeQueue | PromptOrigin::WorkType { .. }))
 }
 
 /// The record after `event`, or `None` when the event does not change it.
@@ -780,6 +853,10 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             Some(SessionRecord {
                 title,
                 title_from_message,
+                work_type: match origin {
+                    Some(PromptOrigin::WorkType { chosen }) => chosen.clone(),
+                    _ => record.work_type.clone(),
+                },
                 paused: paused_after(origin.as_ref()),
                 updated_at: now.to_string(),
                 handover_pending: false,
@@ -788,9 +865,22 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
                 held_by: None,
                 hold_reason: None,
                 held_with: None,
+                wait: super::waiting::after_prompt(record.wait.as_ref(), origin.as_ref()),
                 ..record.clone()
             })
         }
+        SessionEvent::TurnStarted => {
+            let wait = super::waiting::after_turn_started(record.wait.as_ref());
+            (wait != record.wait).then(|| SessionRecord { wait, ..record.clone() })
+        }
+        SessionEvent::TurnEnded { stop, .. } => {
+            let wait = super::waiting::after_turn_ended(record.wait.as_ref(), *stop);
+            (wait != record.wait).then(|| SessionRecord { wait, ..record.clone() })
+        }
+        SessionEvent::WaitChanged { wait } if record.wait.as_ref() != Some(wait) => Some(SessionRecord {
+            wait: Some(wait.clone()),
+            ..record.clone()
+        }),
         // Resume is the other way the user picks a held session up. What
         // the hold cut off stays until the agent is told.
         SessionEvent::Resumed if record.on_hold => Some(record.released()),
@@ -1034,6 +1124,7 @@ mod tests {
             dirty_at_start: None,
             work_state: None,
             complete_override: None,
+            wait: None,
             repositories: Vec::new(),
         }
     }
@@ -1306,6 +1397,36 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_starts_from_its_event_and_ends_with_the_reply_or_the_next_turn() {
+        use super::super::{events::TurnStop, waiting::SessionWait};
+        let asked = SessionWait::Orchestrator { orchestrator_id: "o1".into(), name: "Test Manager".into(), since: "t1".into(), reason: None };
+        let event = SessionEvent::WaitChanged { wait: asked.clone() };
+        let waits = updated_record(&record(), &event, "now").unwrap();
+        assert_eq!(waits.wait, Some(asked.clone()));
+        assert_eq!(updated_record(&waits, &event, "now"), None, "nothing to save twice");
+        assert_eq!(updated_record(&waits, &SessionEvent::TurnStarted, "now"), None, "a turn leaves the wait");
+        let prompt = |origin| SessionEvent::UserPrompt { text: "hi".into(), attachments: Vec::new(), origin };
+        assert_eq!(updated_record(&waits, &prompt(None), "now").unwrap().wait, Some(asked), "the user's message leaves it");
+        let reply = PromptOrigin::Orchestrator { id: Some("o1".into()), name: "Renamed".into() };
+        assert_eq!(updated_record(&waits, &prompt(Some(reply)), "now").unwrap().wait, None);
+
+        let ended = |stop| SessionEvent::TurnEnded { stop, message: None };
+        assert_eq!(updated_record(&waits, &ended(TurnStop::Completed), "now"), None);
+        assert_eq!(updated_record(&waits, &ended(TurnStop::Failed), "now").unwrap().wait, None, "the user looks at the failure");
+
+        let says = SessionRecord { wait: Some(SessionWait::User { reason: "Pick a colour".into() }), ..record() };
+        assert_eq!(updated_record(&says, &SessionEvent::TurnStarted, "now").unwrap().wait, None);
+        assert_eq!(updated_record(&record(), &SessionEvent::TurnStarted, "now"), None, "most turns save nothing");
+    }
+
+    #[test]
+    fn a_record_saved_before_waits_existed_loads_without_one() {
+        let json = serde_json::to_value(record()).unwrap();
+        assert!(json.get("wait").is_none(), "none is left out");
+        assert_eq!(serde_json::from_value::<SessionRecord>(json).unwrap().wait, None);
+    }
+
+    #[test]
     fn the_override_decides_completeness_and_otherwise_the_work_state_does() {
         let with = |work_state: Option<NextStepState>, complete_override: Option<bool>| SessionRecord {
             work_state,
@@ -1454,6 +1575,19 @@ mod tests {
         assert!(users.released_by("orch", Some(HoldReason::Pause)).is_none(), "the user took it over");
         let released = held.released_by("orch", Some(HoldReason::Pause)).unwrap();
         assert!(!released.on_hold && released.held_with.is_some(), "what was cut off stays until the agent is told");
+    }
+
+    #[test]
+    fn a_work_type_switch_is_kept_by_later_messages_and_names_no_session() {
+        let sent = |origin| SessionEvent::UserPrompt { text: "Switch".into(), attachments: vec![], origin };
+        let bug = crate::agent_sessions::work_types::ChosenWorkType { name: "Bug fix".into(), instructions: "Find it.".into() };
+        let switched = updated_record(&record(), &sent(Some(PromptOrigin::WorkType { chosen: Some(bug.clone()) })), "t").unwrap();
+        assert_eq!(switched.work_type, Some(bug.clone()));
+        assert_eq!(switched.title, None);
+        let later = updated_record(&switched, &sent(None), "t").unwrap();
+        assert_eq!(later.work_type, Some(bug));
+        let general = updated_record(&later, &sent(Some(PromptOrigin::WorkType { chosen: None })), "t").unwrap();
+        assert_eq!(general.work_type, None);
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub mod ledger;
 pub mod policy;
 pub mod record;
 pub mod repo;
+pub mod requests;
 pub mod runs;
 pub mod tools;
 pub mod untrusted;
@@ -43,6 +44,7 @@ use crate::agent_sessions::hold::HoldReason;
 use crate::agent_sessions::launch::{self, LaunchSpec};
 use crate::agent_sessions::mode::PermissionMode;
 use crate::agent_sessions::registry::EventSink;
+use crate::agent_sessions::waiting::WaitLoss;
 use crate::agent_sessions::AgentKind;
 
 use control::{SessionControl, WorkerInfo};
@@ -52,7 +54,7 @@ use ledger::{Decision, LedgerStore};
 use record::{Orchestrator, OrchestratorStore};
 use runs::{Input, Router, RouterConfig};
 use engine::Engine;
-use tools::{MessageSink, StageSink, Toolbox};
+use tools::{MessageSink, RoutedMessage, SessionMessageParams, SessionSender, StageSink, Toolbox};
 use work::WorkStore;
 
 /// The MCP server name runs see the orchestrator tools under.
@@ -484,6 +486,39 @@ impl Running {
         self.toolbox.session_stages(workers)
     }
 
+    /// The orchestrators session `sender` may message. See
+    /// [`tools::Toolbox::orchestrators_for_session`]. Blocks.
+    pub fn orchestrators_for_session(&self, sender: &SessionSender) -> Result<String, String> {
+        self.toolbox.orchestrators_for_session(sender)
+    }
+
+    /// Send session `sender`'s message to an orchestrator. See
+    /// [`tools::Toolbox::message_from_session`]. Blocks.
+    pub fn message_from_session(&self, sender: &SessionSender, params: &SessionMessageParams) -> Result<tools::SentMessage, String> {
+        self.toolbox.message_from_session(sender, params)
+    }
+
+    /// The orchestrator session `sender` says it waits for. See
+    /// [`tools::Toolbox::awaited_by_session`]. Blocks.
+    pub fn awaited_by_session(&self, sender: &SessionSender, orchestrator_id: &str) -> Result<tools::Awaited, String> {
+        self.toolbox.awaited_by_session(sender, orchestrator_id)
+    }
+
+    /// Why the reply session `sender` waits for from orchestrator `id` can
+    /// no longer come, or `None` when it still can. Blocks.
+    pub fn wait_loss(&self, sender: &SessionSender, id: &str) -> Option<WaitLoss> {
+        if !self.enabled.load(Ordering::SeqCst) {
+            return Some(WaitLoss::Off);
+        }
+        self.toolbox.wait_loss(sender, id)
+    }
+
+    /// Act as if the router read that orchestrators are on or off.
+    #[cfg(test)]
+    pub(crate) fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::SeqCst);
+    }
+
     /// Pass one input to the router. A router that has stopped is logged:
     /// it only stops when the app does.
     pub fn send(&self, input: Input) {
@@ -529,6 +564,18 @@ impl Running {
             }
         });
     }
+}
+
+/// Passes messages for orchestrators on to the router behind `inputs`. An
+/// error means the router has stopped, so the message will never arrive.
+fn message_sink(inputs: mpsc::UnboundedSender<Input>) -> MessageSink {
+    Arc::new(move |message| {
+        let input = match message {
+            RoutedMessage::Peer(m) => Input::Orchestrator { from: m.from, from_name: m.from_name, to: m.to, text: m.text, at: m.at },
+            RoutedMessage::Session(m) => Input::Session { session_id: m.session_id, title: m.title, to: m.to, text: m.text, at: m.at },
+        };
+        inputs.send(input).map_err(|_| "the orchestrator service has stopped".to_string())
+    })
 }
 
 /// Where a session came from, as the event forwarder needs it.
@@ -601,13 +648,6 @@ impl Hub {
                 eprintln!("[automatic] the orchestrator router has stopped");
             }
         });
-        let message_inputs = inputs.clone();
-        let message_sink: MessageSink = Arc::new(move |m: tools::PeerMessage| {
-            let input = Input::Orchestrator { from: m.from, from_name: m.from_name, to: m.to, text: m.text, at: m.at };
-            if message_inputs.send(input).is_err() {
-                eprintln!("[automatic] the orchestrator router has stopped");
-            }
-        });
         let end_inputs = inputs.clone();
         let end_run_sink: tools::EndRunSink = Arc::new(move |grant: endpoint::Grant| {
             let input = Input::EndRun { orchestrator_id: grant.orchestrator_id, run_id: grant.run_id };
@@ -629,7 +669,7 @@ impl Hub {
             Arc::new(chrono::Utc::now),
             Arc::clone(&on_change),
             Arc::clone(&stage_sink),
-            message_sink,
+            message_sink(inputs.clone()),
             end_run_sink,
             slot_wait_sink,
         ));
@@ -646,8 +686,9 @@ impl Hub {
             Arc::clone(&on_change),
             Arc::new(chrono::Utc::now),
         )
-        .with_switch(Arc::clone(&enabled), Arc::new(read_beta_setting))
-        .with_engine(Arc::clone(&engine));
+        .with_switch(Arc::clone(&enabled), beta_setting_reader())
+        .with_engine(Arc::clone(&engine))
+        .with_requests(toolbox.requests());
         tokio::spawn(router.run(receiver));
         let running = Arc::new(Running {
             records,
@@ -797,6 +838,7 @@ pub async fn pause(running: &Running, id: &str) -> Result<Orchestrator, String> 
     let (records, owner, stamp) = (running.records.clone(), id.to_string(), at.clone());
     let orchestrator = off_runtime(move || records.update(&owner, |o| o.pause_at(&stamp))).await??;
     running.send(Input::Stop { orchestrator_id: id.to_string() });
+    running.toolbox.requests().drop_for(id);
     let mut held = Vec::new();
     let mut ended = Vec::new();
     let mut cut_short: Option<String> = None;
@@ -1098,6 +1140,16 @@ fn read_beta_setting() -> Option<bool> {
     }
 }
 
+/// [`read_beta_setting`] for the router, which calls it off this thread.
+fn beta_setting_reader() -> Arc<dyn Fn() -> Option<bool> + Send + Sync> {
+    // A test's home belongs to its thread, so it moves along.
+    #[cfg(test)]
+    if let Some(home) = crate::core::test_home_override() {
+        return Arc::new(move || crate::core::with_test_home(home.clone(), read_beta_setting));
+    }
+    Arc::new(read_beta_setting)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1322,6 +1374,25 @@ mod tests {
         control.workers.lock().unwrap().iter().find(|w| w.id == id).unwrap().clone()
     }
 
+    #[test]
+    fn a_message_reaches_the_router_and_a_stopped_router_is_an_error() {
+        let (inputs, mut heard) = mpsc::unbounded_channel();
+        let sink = message_sink(inputs);
+        let message = || {
+            RoutedMessage::Session(tools::SessionMessage {
+                session_id: "s1".into(),
+                title: None,
+                to: ORCH.into(),
+                text: "hi".into(),
+                at: "t".into(),
+            })
+        };
+        assert!(sink(message()).is_ok());
+        assert!(matches!(heard.try_recv(), Ok(Input::Session { session_id, to, .. }) if session_id == "s1" && to == ORCH));
+        drop(heard);
+        assert!(sink(message()).unwrap_err().contains("stopped"));
+    }
+
     #[tokio::test]
     async fn pause_ends_the_run_and_holds_its_workers_and_resume_reverses_it() {
         let control = FakeControl::with_projects(&["p"]);
@@ -1329,8 +1400,10 @@ mod tests {
         control.workers.lock().unwrap().push(tools::tests::worker("users", "p"));
         let mut s = started(control).await;
         let running = &s.running;
+        running.toolbox.requests().open(ORCH, "users", chrono::Utc::now());
 
         assert!(pause(running, ORCH).await.unwrap().paused);
+        assert_eq!(running.toolbox.requests().of(ORCH, "users"), Some(requests::Request::Paused), "a session that asked it something is not answered");
         assert!(matches!(s.heard.try_recv(), Ok(Input::Stop { orchestrator_id }) if orchestrator_id == ORCH));
         assert_eq!(*s.control.held.lock().unwrap(), vec!["mine".to_string()], "the user's session is left alone");
         assert_eq!(worker_of(&s.control, "mine").hold_reason, Some(HoldReason::Pause), "the record says why");
@@ -1563,7 +1636,7 @@ mod tests {
         assert_eq!(sent[0].0, "working");
         assert!(sent[0].1.contains("- a question: Which branch?"), "{}", sent[0].1);
         assert!(sent[0].1.contains("Continue where you left off, and rerun anything that was cut off."));
-        assert_eq!(*s.control.senders.lock().unwrap(), vec!["Triage".to_string()], "sent as the orchestrator, not the user");
+        assert_eq!(*s.control.senders.lock().unwrap(), vec![tools::tests::triage()], "sent as the orchestrator, not the user");
     }
 
     #[tokio::test]

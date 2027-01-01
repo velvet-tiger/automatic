@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Inbox, Minus } from "lucide-react";
+import DismissButton from "./DismissButton";
 import { LimitedMarkdown } from "../../../components/MarkdownPreview";
 import { actionText, plainText, untrustedNotice, type Approval } from "../../../lib/orchestrators";
 
@@ -46,8 +47,8 @@ const ICON_BUTTON =
  * marked. `sent` (item version to picked option) is also kept by the caller.
  * An item answered by a typed message stays until the orchestrator resolves
  * it. An item with an action, which Automatic words, has an Approve button.
- * Dismiss removes an item by hand. A paused orchestrator cannot take an
- * answer, so its options are off.
+ * Dismiss removes an item by hand, from the item or its row in the list. A
+ * paused orchestrator cannot take an answer, so its options are off.
  *
  * While projects in scope have untrusted folders the user has not ignored,
  * the panel starts with a row that opens the trust review: a start refused
@@ -180,11 +181,11 @@ export default function WaitingOnYou({
             const answered = itemVersion(a) in sent;
             const about = a.sessionId ? sessionLabel?.(a.sessionId) : null;
             return (
-              <li key={a.key}>
+              <li key={a.key} className="flex items-start gap-1 pr-2.5 rounded-md hover:bg-hovered">
                 <button
                   type="button"
                   onClick={() => show(at)}
-                  className="w-full flex items-baseline gap-3 px-2.5 py-2 rounded-md text-left hover:bg-hovered"
+                  className="flex-1 min-w-0 flex items-baseline gap-3 px-2.5 py-2 text-left"
                 >
                   <span className="flex-1 min-w-0">
                     <span className="block text-text-base break-words">{plainText(a.summary)}</span>
@@ -192,6 +193,9 @@ export default function WaitingOnYou({
                   </span>
                   <span className={`shrink-0 text-[12px] ${answered ? "text-text-muted" : "text-brand"}`}>{answered ? "Sent" : "Show"}</span>
                 </button>
+                <span className="flex py-2">
+                  <DismissButton label={`Dismiss: ${a.summary}`} onClick={() => onDismiss(a.key)} />
+                </span>
               </li>
             );
           })}
@@ -268,7 +272,7 @@ function WaitingItem({
             type="button"
             onClick={onDismiss}
             aria-label={`Dismiss: ${approval.summary}`}
-            className="shrink-0 text-text-muted hover:text-text-base hover:underline"
+            className="shrink-0 px-2.5 py-1 rounded-md border border-border-strong/60 bg-bg-input font-medium text-text-base hover:bg-surface-hover transition-colors"
           >
             Dismiss
           </button>

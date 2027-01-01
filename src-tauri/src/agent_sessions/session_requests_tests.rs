@@ -22,6 +22,18 @@ fn settled(params: &StartSessionParams, agent: AgentKind, defaults: &SessionDefa
     settle(params, agent, None, defaults, place, uuid::Uuid::new_v4().to_string())
 }
 
+fn server_start(params: &StartServerParams) -> ServerStartRequest {
+    ServerStartRequest {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        server_id: params.server.clone(),
+        name: params.server.clone(),
+        command: "npm run dev".into(),
+        checkout: params.checkout,
+        folder: "/work/shop".into(),
+        reason: params.reason.clone(),
+    }
+}
+
 /// A host that keeps events in memory and records what it started.
 #[derive(Default)]
 pub(in crate::agent_sessions) struct FakeHost {
@@ -42,12 +54,46 @@ pub(in crate::agent_sessions) struct FakeHost {
     /// The kept sessions, and whether the user ended them.
     ended: Mutex<Vec<(String, bool)>>,
     end_takes: Mutex<Duration>,
+    /// Who listed the orchestrators, and who sent which message.
+    listed_for: Mutex<Vec<String>>,
+    messaged: Mutex<Vec<(String, SessionMessageParams)>>,
+    /// Who used the dev servers, and how.
+    served: Mutex<Vec<(String, ServerCall)>>,
+    /// Server starts need the user's approval.
+    servers_ask: Mutex<bool>,
 }
 
 impl RequestHost for FakeHost {
     fn prepare(&self, _asker: String, params: StartSessionParams) -> Pending<'_, SessionRequest> {
         let result = settled(&params, AgentKind::Claude, &self.defaults.lock().unwrap(), place());
         Box::pin(async move { result })
+    }
+
+    fn prepare_move(&self, _asker: String, params: MoveSessionParams) -> Pending<'_, MoveRequest> {
+        let request = MoveRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            project: format!("{}-key", params.project),
+            folder: format!("/work/{}", params.project),
+            project_name: params.project,
+            reason: params.reason,
+        };
+        Box::pin(async move { check_move_text(&request).map(|()| request) })
+    }
+
+    fn work_types(&self, _asker: String) -> Pending<'_, String> {
+        Box::pin(async { Ok("the work types".into()) })
+    }
+
+    fn prepare_work_type(&self, _asker: String, params: WorkTypeParams) -> Pending<'_, WorkTypeRequest> {
+        let request = WorkTypeRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            name: params.work_type.to_uppercase(),
+            work_type: params.work_type,
+            summary: "S".into(),
+            current: "General".into(),
+            reason: params.reason,
+        };
+        Box::pin(async move { check_work_type_text(&request).map(|()| request) })
     }
 
     fn events(&self, id: String) -> Pending<'_, Vec<SessionEvent>> {
@@ -100,6 +146,34 @@ impl RequestHost for FakeHost {
             }
             self.sessions.lock().unwrap().remove(&id);
             Ok(Ended::Removed(self.left_behind.lock().unwrap().clone()))
+        })
+    }
+
+    fn list_orchestrators(&self, asker: String) -> Pending<'_, String> {
+        self.listed_for.lock().unwrap().push(asker);
+        Box::pin(async { Ok("the orchestrators".into()) })
+    }
+
+    fn message_orchestrator(&self, asker: String, params: SessionMessageParams) -> Pending<'_, String> {
+        self.messaged.lock().unwrap().push((asker, params));
+        Box::pin(async { Ok("Queued".into()) })
+    }
+
+    fn dev_servers(&self, asker: String, call: ServerCall) -> Pending<'_, ServerAnswer> {
+        let answer = match &call {
+            ServerCall::Start(params) if *self.servers_ask.lock().unwrap() => ServerAnswer::Ask(server_start(params)),
+            _ => ServerAnswer::Done("the servers".into()),
+        };
+        self.served.lock().unwrap().push((asker, call));
+        Box::pin(async { Ok(answer) })
+    }
+
+    fn awaited(&self, _asker: String, orchestrator_id: String) -> Pending<'_, Awaited> {
+        Box::pin(async move {
+            match orchestrator_id.as_str() {
+                "o1" => Ok(Awaited { orchestrator_id, name: "Test Manager".into(), since: "t1".into() }),
+                _ => Err("Send one with message_orchestrator first".into()),
+            }
         })
     }
 }
@@ -722,7 +796,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_two_tools_and_neither_can_approve() {
+async fn the_endpoint_serves_twelve_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -731,8 +805,9 @@ async fn the_endpoint_serves_two_tools_and_neither_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 2, "{}", listed);
-    assert!(listed.contains("start_session") && listed.contains("list_session_requests"));
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 12, "{}", listed);
+    assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
+    assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\"") && listed.contains("\"set_waiting\""));
 
     let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"start_session","arguments":{
         "title":"Fix the cart","prompt":"Fix it","reason":"Unrelated"}}});
@@ -741,12 +816,170 @@ async fn the_endpoint_serves_two_tools_and_neither_can_approve() {
     assert_eq!(book.list(ASKER).await.unwrap().len(), 1, "it asked as the token's session");
     assert!(host.started.lock().unwrap().is_empty());
 
+    let call = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"move_session","arguments":{
+        "project":"site","reason":"It is about the site"}}});
+    let (_, _, asked) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(asked.contains("NOT moved"), "{}", asked);
+
+    assert!(listed.contains("\"list_work_types\"") && listed.contains("\"request_work_type\""));
+    let call = json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"request_work_type","arguments":{
+        "work_type":"bug-fix","reason":"It is a bug"}}});
+    let (_, _, asked) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(asked.contains("NOT changed"), "{}", asked);
+
     let (status, _, _) = post(&access.url, "wrong", session.as_deref(), json!({})).await;
     assert_eq!(status, 401);
     let (url, token) = (access.url.clone(), access.token.clone());
     drop(access);
     let (status, _, _) = post(&url, &token, session.as_deref(), json!({"jsonrpc":"2.0","id":4,"method":"tools/list"})).await;
     assert_eq!(status, 401, "the token goes with the launch");
+}
+
+#[tokio::test]
+async fn an_orchestrator_message_is_sent_as_the_tokens_session_whatever_the_arguments_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, book) = book();
+    let tools = SessionTools::default();
+    let access = tools.access(book, &dir.path().join("agent-sessions").join("mcp"), ASKER).await.unwrap();
+    let session = open_mcp(&access.url, &access.token).await;
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_orchestrators","arguments":{"session_id":"other"}}});
+    let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(listed.contains("the orchestrators"), "{}", listed);
+    let call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"message_orchestrator","arguments":{
+        "orchestrator_id":"o1","text":"Run the tests","client_id":"c1","session_id":"other","project":"other"}}});
+    let (_, _, sent) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(sent.contains("Queued"), "{}", sent);
+    assert_eq!(*host.listed_for.lock().unwrap(), [ASKER]);
+    let messaged = host.messaged.lock().unwrap();
+    assert_eq!(messaged.len(), 1);
+    assert_eq!((messaged[0].0.as_str(), messaged[0].1.orchestrator_id.as_str()), (ASKER, "o1"));
+    drop(messaged);
+    let call = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"set_waiting","arguments":{
+        "on":"user","reason":"Pick a colour","session_id":"other"}}});
+    let (_, _, set) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(set.contains("waits for the user"), "{}", set);
+    assert_eq!(host.events.lock().unwrap().keys().collect::<Vec<_>>(), [ASKER]);
+}
+
+fn waiting(on: WaitingOn, orchestrator_id: Option<&str>, reason: &str) -> SetWaitingParams {
+    SetWaitingParams { on, orchestrator_id: orchestrator_id.map(str::to_string), reason: reason.into() }
+}
+
+#[tokio::test]
+async fn an_agent_says_what_its_session_waits_for() {
+    let (host, book) = book();
+    book.set_waiting(ASKER, waiting(WaitingOn::User, None, " Pick a colour ")).await.unwrap();
+    assert!(book.set_waiting(ASKER, waiting(WaitingOn::Orchestrator, Some("o1"), "Second in the queue")).await.unwrap().contains("Test Manager"));
+    let recorded = host.events.lock().unwrap().get(ASKER).cloned().unwrap();
+    assert_eq!(
+        recorded,
+        [
+            SessionEvent::WaitChanged { wait: SessionWait::User { reason: "Pick a colour".into() } },
+            SessionEvent::WaitChanged {
+                wait: SessionWait::Orchestrator {
+                    orchestrator_id: "o1".into(),
+                    name: "Test Manager".into(),
+                    since: "t1".into(),
+                    reason: Some("Second in the queue".into()),
+                }
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_wait_that_is_wrong_or_hides_text_is_refused_and_not_recorded() {
+    let (host, book) = book();
+    let long = "x".repeat(REASON_CHARS + 1);
+    for (params, why) in [
+        (waiting(WaitingOn::User, Some("o1"), "r"), "only when"),
+        (waiting(WaitingOn::Orchestrator, None, "r"), "orchestrator_id"),
+        (waiting(WaitingOn::Orchestrator, Some("o2"), "r"), "Send one"),
+        (waiting(WaitingOn::User, None, ""), "`reason`"),
+        (waiting(WaitingOn::User, None, "a\nb"), "`reason`"),
+        (waiting(WaitingOn::User, None, "a\u{202E}b"), "`reason`"),
+        (waiting(WaitingOn::User, None, "\u{2800}"), "`reason`"),
+        (waiting(WaitingOn::User, None, &long), "80 characters"),
+    ] {
+        let refusal = book.set_waiting(ASKER, params.clone()).await.unwrap_err();
+        assert!(refusal.contains(why), "{:?}: {}", params, refusal);
+    }
+    assert!(host.events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_can_change_its_wait_only_so_often() {
+    let (host, book) = book();
+    let ask = || book.set_waiting(ASKER, waiting(WaitingOn::User, None, "Pick a colour"));
+    for _ in 0..MAX_WAIT_CHANGES {
+        ask().await.unwrap();
+    }
+    assert!(ask().await.unwrap_err().contains("30 times"));
+    assert_eq!(host.events.lock().unwrap()[ASKER].len(), MAX_WAIT_CHANGES, "a refused change is not recorded");
+    let now = Instant::now();
+    assert!(book.count_wait_change("other", now).is_ok(), "each session has its own limit");
+    assert!(book.count_wait_change(ASKER, now + WAIT_WINDOW).is_ok(), "old changes stop counting");
+}
+
+#[tokio::test]
+async fn the_dev_server_tools_act_as_the_tokens_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, book) = book();
+    let tools = SessionTools::default();
+    let access = tools.access(book, &dir.path().join("agent-sessions").join("mcp"), ASKER).await.unwrap();
+    let session = open_mcp(&access.url, &access.token).await;
+    for (name, arguments) in [
+        ("list_dev_servers", json!({"session_id":"other"})),
+        ("start_dev_server", json!({"server":"web","checkout":"main","reason":"R","session_id":"other"})),
+        ("start_dev_server", json!({"server":"web","reason":"R"})),
+        ("stop_dev_server", json!({"server":"web"})),
+        ("read_dev_server_log", json!({"server":"web","lines":5})),
+    ] {
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let (_, _, answer) = post(&access.url, &access.token, session.as_deref(), call).await;
+        assert!(answer.contains("the servers"), "{name}: {answer}");
+    }
+    use super::super::server_tools::ServerCheckout;
+    let start = |checkout| ServerCall::Start(StartServerParams { server: "web".into(), checkout, reason: "R".into() });
+    let expected = [
+        ServerCall::List,
+        start(ServerCheckout::Main),
+        start(ServerCheckout::Session),
+        ServerCall::Stop(ServerParams { server: "web".into() }),
+        ServerCall::Log(ServerLogParams { server: "web".into(), lines: Some(5) }),
+    ]
+    .map(|call| (ASKER.to_string(), call));
+    assert_eq!(*host.served.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_server_start_waits_for_the_user_and_only_what_was_shown_can_be_approved() {
+    let (host, book) = book();
+    *host.servers_ask.lock().unwrap() = true;
+    let ask = |server: &str, reason: &str| {
+        book.dev_servers(ASKER, ServerCall::Start(StartServerParams { server: server.into(), checkout: Default::default(), reason: reason.into() }))
+    };
+    let events = || host.events.lock().unwrap().get(ASKER).cloned().unwrap_or_default();
+    assert!(ask("web", "").await.is_err(), "a reason is needed");
+    assert!(ask("web", "To check the page").await.unwrap().contains("NOT started"));
+    assert!(ask("web", "Again").await.unwrap().contains("NOT started"));
+    let shown = server_tools::open_starts(&events()).into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(shown.len(), 1, "a repeat returns the open request");
+    assert_eq!(open_request_ids(&events()), [shown[0].request_id.clone()]);
+
+    let forged = ServerStartRequest { command: "npm test".into(), ..shown[0].clone() };
+    assert!(book.claim_server_start(ASKER, &forged).await.err().unwrap().contains("changed"));
+    let claim = book.claim_server_start(ASKER, &shown[0]).await.unwrap();
+    assert!(book.claim_server_start(ASKER, &shown[0]).await.err().unwrap().contains("being answered"));
+    book.close_server_start(ASKER, &shown[0], false).await.unwrap();
+    drop(claim);
+    assert!(book.claim_server_start(ASKER, &shown[0]).await.err().unwrap().contains("closed already"));
+    assert!(ask("web", "Please").await.unwrap_err().contains("declined"));
+
+    for server in ["a", "b", "c"] {
+        ask(server, "R").await.unwrap();
+    }
+    assert!(ask("d", "R").await.unwrap_err().contains("already wait"));
 }
 
 #[tokio::test]
@@ -794,5 +1027,88 @@ async fn the_token_is_in_no_argument_or_log_for_any_agent() {
         let approved = rendered.auto_allow_servers.contains(&SERVER_NAME.to_string())
             || rendered.args.iter().any(|a| a == "mcp__automatic-sessions" || a.contains("default_tools_approval_mode"));
         assert!(approved, "{:?}", agent);
+    }
+}
+
+// ── Proposed moves ───────────────────────────────────────────────────────
+
+fn to(project: &str) -> MoveSessionParams {
+    MoveSessionParams { project: project.into(), reason: "The task is about it".into() }
+}
+
+#[tokio::test]
+async fn a_session_has_one_proposed_move_open_and_a_declined_one_is_not_repeated() {
+    let (host, book) = book();
+    let asked = book.ask_move(ASKER, to("site")).await.unwrap();
+    assert_eq!(book.ask_move(ASKER, to("site")).await.unwrap(), asked, "a retried call");
+    assert!(book.ask_move(ASKER, to("docs")).await.unwrap_err().contains("already waits"));
+    assert_eq!(open_request_ids(&host.events.lock().unwrap()[ASKER]), vec![asked.request_id.clone()]);
+
+    let claim = book.claim_move(ASKER, &asked).await.unwrap();
+    assert!(book.claim_move(ASKER, &asked).await.is_err(), "a second click");
+    book.decline_move(ASKER, &asked).await.unwrap();
+    drop(claim);
+    assert!(book.claim_move(ASKER, &asked).await.is_err(), "it is closed");
+    assert!(book.ask_move(ASKER, to("site")).await.unwrap_err().contains("declined"));
+    assert!(book.ask_move(ASKER, to("docs")).await.is_ok());
+}
+
+#[tokio::test]
+async fn only_the_move_the_card_showed_can_be_answered() {
+    let (_, book) = book();
+    let asked = book.ask_move(ASKER, to("site")).await.unwrap();
+    let shown = MoveRequest { folder: "/work/other".into(), ..asked.clone() };
+    assert!(book.claim_move(ASKER, &shown).await.err().unwrap().contains("changed"));
+    assert!(book.claim_move("another-session", &asked).await.is_err());
+    assert!(book.claim_move(ASKER, &asked).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_move_reason_that_hides_text_is_refused() {
+    let (_, book) = book();
+    for reason in ["two\nlines", "a\u{202E}b", "a\u{3164}b", ""] {
+        let params = MoveSessionParams { reason: reason.into(), ..to("site") };
+        assert!(book.ask_move(ASKER, params).await.is_err(), "{:?}", reason);
+    }
+}
+
+// ── Requested work types ─────────────────────────────────────────────────
+
+fn change_to(work_type: &str) -> WorkTypeParams {
+    WorkTypeParams { work_type: work_type.into(), reason: "The question became a bug".into() }
+}
+
+#[tokio::test]
+async fn a_session_has_one_work_type_request_open_and_a_declined_one_is_not_repeated() {
+    let (_, book) = book();
+    let asked = book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap();
+    assert_eq!(book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap(), asked, "a retried call");
+    assert!(book.ask_work_type(ASKER, change_to("explore")).await.unwrap_err().contains("already waits"));
+
+    let claim = book.claim_work_type(ASKER, &asked).await.unwrap();
+    assert!(book.claim_work_type(ASKER, &asked).await.is_err(), "a second click");
+    book.decline_work_type(ASKER, &asked).await.unwrap();
+    drop(claim);
+    assert!(book.claim_work_type(ASKER, &asked).await.is_err(), "it is closed");
+    assert!(book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap_err().contains("declined"));
+    assert!(book.ask_work_type(ASKER, change_to("explore")).await.is_ok());
+}
+
+#[tokio::test]
+async fn only_the_work_type_the_card_showed_can_be_answered() {
+    let (_, book) = book();
+    let asked = book.ask_work_type(ASKER, change_to("bug-fix")).await.unwrap();
+    let shown = WorkTypeRequest { work_type: "small-task".into(), ..asked.clone() };
+    assert!(book.claim_work_type(ASKER, &shown).await.err().unwrap().contains("changed"));
+    assert!(book.claim_work_type("another-session", &asked).await.is_err());
+    assert!(book.claim_work_type(ASKER, &asked).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_work_type_reason_that_hides_text_is_refused() {
+    let (_, book) = book();
+    for reason in ["two\nlines", "a\u{202E}b", "a\u{3164}b", ""] {
+        let params = WorkTypeParams { reason: reason.into(), ..change_to("bug-fix") };
+        assert!(book.ask_work_type(ASKER, params).await.is_err(), "{:?}", reason);
     }
 }

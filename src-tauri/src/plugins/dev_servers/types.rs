@@ -216,6 +216,10 @@ pub struct DevServerStatus {
     pub pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    /// The checkout the server was last started in: the project folder, or
+    /// an agent session's worktree. `None` when it has not been started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<String>,
     /// When the server was first configured (RFC 3339), copied from its
     /// `ServerConfig`. Lets the Tools "Servers" view sort by recency for a
     /// server that has not been started this session. `None` when the

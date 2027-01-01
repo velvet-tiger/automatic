@@ -140,6 +140,153 @@ fn read_only_and_archived_projects_are_refused() {
     assert!(requested_place(&key, Some("site")).unwrap_err().contains("There is none now"));
 }
 
+#[test]
+fn a_move_can_name_any_open_project_and_is_checked_again() {
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (key, folder) = registered(dir.path(), "shop", &[]);
+    let (other, other_folder) = registered(dir.path(), "site", &[]);
+    let asker = asker_in(&key, &folder);
+    let propose = |project: &str| proposed_move(&asker, &MoveSessionParams { project: project.into(), reason: "R".into() });
+
+    let request = propose("site").unwrap();
+    assert_eq!((request.project.as_str(), Path::new(&request.folder)), (other.as_str(), other_folder.as_path()));
+    assert!(check_move(&asker, &request).is_ok());
+    assert!(propose("shop").unwrap_err().contains("already in this project"));
+    assert_eq!(propose("nowhere").unwrap_err(), NO_SUCH_TARGET);
+    let worker = SessionRecord { orchestrator_id: Some("o1".into()), ..asker.clone() };
+    assert!(check_move(&worker, &request).is_err());
+    let forged = MoveRequest { project_name: "shop".into(), ..request.clone() };
+    assert!(check_move(&asker, &forged).unwrap_err().contains("moved or renamed"));
+
+    // The user hears why. The agent hears the same as for no such project.
+    crate::core::set_project_read_only(&other, true).unwrap();
+    assert_eq!(propose("site").unwrap_err(), NO_SUCH_TARGET);
+    assert!(check_move(&asker, &request).unwrap_err().contains("read-only"));
+    crate::core::set_project_read_only(&other, false).unwrap();
+    crate::core::set_project_archived(&other, true).unwrap();
+    assert_eq!(propose("site").unwrap_err(), NO_SUCH_TARGET);
+    assert!(check_move(&asker, &request).unwrap_err().contains("archived"));
+}
+
+#[test]
+fn an_approved_work_type_is_checked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = WorkTypeStore::at(dir.path().join("work-types.json")).list();
+    let params = WorkTypeParams { work_type: "Bug fix".into(), reason: "It is a bug".into() };
+    let request = requested(&list, None, &params, "w1".into()).unwrap();
+    let refusal = |record: SessionRecord, request: &WorkTypeRequest| check_work_type(&record, &list, request).unwrap_err();
+
+    assert!(check_work_type(&record(), &list, &request).is_ok());
+    assert!(refusal(SessionRecord { orchestrator_run: Some("o1".into()), ..record() }, &request).contains("orchestrator"));
+    assert!(refusal(SessionRecord { orchestrator_id: Some("o1".into()), ..record() }, &request).contains("orchestrator"));
+    assert!(refusal(SessionRecord { archived: true, ..record() }, &request).contains("archived"));
+    assert!(refusal(record(), &WorkTypeRequest { reason: "a\u{202E}b".into(), ..request.clone() }).contains("reason"));
+    let forged = WorkTypeRequest { work_type: "small-task".into(), ..request.clone() };
+    assert!(refusal(record(), &forged).contains("changed since"));
+}
+
+// ── Messaging orchestrators ──────────────────────────────────────────────
+
+#[test]
+fn a_sender_is_read_from_its_record_on_every_call() {
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (shop, folder) = registered(dir.path(), "shop", &[]);
+    let (site, _) = registered(dir.path(), "site", &[]);
+    let store = TranscriptStore::default_location().unwrap();
+    let id = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
+    let saved = |change: &dyn Fn(&mut SessionRecord)| {
+        let mut record = SessionRecord { id: id.into(), title: Some("Checkout".into()), ..asker_in(&shop, &folder) };
+        change(&mut record);
+        store.save_record(&record).unwrap();
+        session_sender(id)
+    };
+
+    let expected = SessionSender { session_id: id.into(), title: Some("Checkout".into()), project: shop.clone(), mode: PermissionMode::AllowAll };
+    assert_eq!(saved(&|_| {}).unwrap(), expected);
+    assert_eq!(saved(&|r| r.project = "shop".into()).unwrap(), expected, "a record can hold the project's name");
+    assert_eq!(saved(&|r| r.project = site.clone()).unwrap().project, site, "it moved");
+    assert!(saved(&|r| r.project = "gone".into()).unwrap_err().contains("no longer in Automatic"));
+    assert!(saved(&|r| r.archived = true).unwrap_err().contains("archived"));
+    assert!(saved(&|r| r.orchestrator_id = Some("o1".into())).unwrap_err().contains("orchestrator directs"));
+    assert!(saved(&|r| r.orchestrator_run = Some("o1".into())).unwrap_err().contains("orchestrator directs"));
+}
+
+// ── Dev servers ──────────────────────────────────────────────────────────
+
+#[cfg(unix)]
+#[test]
+fn a_session_runs_only_its_own_projects_saved_servers() {
+    use super::super::session_servers::{answer as answer_call, start_approved};
+    use crate::agent_sessions::server_tools::{ServerAnswer, ServerCheckout, ServerParams, StartServerParams};
+    use crate::plugins::dev_servers::{process, registry, PackageManager, ServerConfig, PLUGIN_ID};
+
+    let answer = |record: &SessionRecord, call: &ServerCall| {
+        answer_call(record, call).map(|answer| match answer {
+            ServerAnswer::Done(text) => text,
+            ServerAnswer::Ask(request) => panic!("it asked: {request:?}"),
+        })
+    };
+    let _home = crate::core::temp_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let (shop, folder) = registered(dir.path(), "shop", &[]);
+    let (site, _) = registered(dir.path(), "site", &[]);
+    let server = |name: &str| ServerConfig {
+        id: String::new(),
+        name: name.into(),
+        package_manager: PackageManager::Command,
+        script: "echo http://localhost:4391; sleep 30".into(),
+        subdirectory: String::new(),
+        port: None,
+        created_at: String::new(),
+    };
+    let web = registry::save_config(&shop, server("web")).unwrap();
+    let foreign = registry::save_config(&site, server("foreign")).unwrap();
+    let asker = asker_in(&shop, &folder);
+    let start = |server: &str| ServerCall::Start(StartServerParams { server: server.into(), checkout: ServerCheckout::Session, reason: "R".into() });
+    let stop = ServerCall::Stop(ServerParams { server: "web".into() });
+
+    assert!(answer(&asker, &ServerCall::List).unwrap_err().contains("plugin is off"));
+    crate::core::set_app_plugin_enabled(PLUGIN_ID, true).unwrap();
+    let listed = answer(&asker, &ServerCall::List).unwrap();
+    assert!(listed.contains("\"web\"") && !listed.contains("foreign"), "{listed}");
+    assert!(answer(&asker, &start(&foreign.id)).unwrap_err().contains("no saved dev server"));
+    let planning = SessionRecord { permission_mode: PermissionMode::Plan, ..asker.clone() };
+    assert!(answer(&planning, &start("web")).unwrap_err().contains("permission mode"));
+    let worker = SessionRecord { orchestrator_id: Some("o1".into()), ..asker.clone() };
+    assert!(answer(&worker, &ServerCall::List).unwrap_err().contains("orchestrator"));
+    let archived = SessionRecord { archived: true, ..asker.clone() };
+    assert!(answer(&archived, &ServerCall::List).unwrap_err().contains("archived"));
+
+    let started = answer(&asker, &start("web")).unwrap();
+    assert!(started.contains("\"running\":true") && started.contains("http://localhost:4391/"), "{started}");
+    assert_eq!(answer(&asker, &start("web")).unwrap(), started, "a repeat changes nothing");
+    assert!(answer(&asker, &stop).unwrap().contains("\"running\":false"));
+
+    // Outside Allow all, the same call starts nothing until the user agrees.
+    let asking = SessionRecord { permission_mode: PermissionMode::AcceptEdits, ..asker.clone() };
+    let ServerAnswer::Ask(request) = answer_call(&asking, &start("web")).unwrap() else { panic!("it did not ask") };
+    assert!(answer(&asking, &ServerCall::List).unwrap().contains("\"running\":false"));
+    let edited = registry::save_config(&shop, ServerConfig { script: "sleep 31".into(), ..web.clone() }).unwrap();
+    assert!(start_approved(&asking, &request).unwrap_err().contains("changed since"));
+    registry::save_config(&shop, ServerConfig { script: web.script.clone(), ..edited }).unwrap();
+    assert!(start_approved(&asking, &request).unwrap().contains("\"running\":true"));
+    assert!(answer(&asking, &stop).unwrap().contains("\"running\":false"), "a stop needs no approval");
+    process::forget(&web.id).unwrap();
+}
+
+#[test]
+fn a_started_server_is_announced_only_to_a_session_that_can_take_it() {
+    use SessionActivity::{Waiting, Working};
+    assert!(takes_server_news(&record(), Some(Waiting)) && takes_server_news(&record(), Some(Working)));
+    assert!(!takes_server_news(&record(), None), "it is not running");
+    assert!(!takes_server_news(&SessionRecord { paused: true, ..record() }, Some(Waiting)));
+    assert!(!takes_server_news(&SessionRecord { on_hold: true, ..record() }, Some(Waiting)));
+    let cursor = SessionRecord { agent: AgentKind::Cursor, ..record() };
+    assert!(takes_server_news(&cursor, Some(Waiting)) && !takes_server_news(&cursor, Some(Working)));
+}
+
 // ── Starting in a real repository ────────────────────────────────────────
 
 #[cfg(unix)]
@@ -147,6 +294,8 @@ mod starting {
     use super::*;
     use crate::agent_sessions::session_requests::Timing;
     use crate::agent_sessions::transcript::Recorder;
+    use crate::agent_sessions::session_requests::{SetWaitingParams, WaitingOn};
+    use crate::agent_sessions::waiting::WaitLoss;
     use sessions_cmd::PromptStatus;
     use std::collections::{HashMap, HashSet};
     use std::sync::Mutex;
@@ -192,6 +341,8 @@ mod starting {
         briefs: Mutex<HashMap<String, String>>,
         /// The user resumes a session as soon as it was stopped.
         resumes_after_stop: Mutex<bool>,
+        /// The orchestrator service. `None`: orchestrators are turned off.
+        service: Mutex<Option<Arc<Running>>>,
     }
 
     impl Sessions for Arc<FakeSessions> {
@@ -260,6 +411,11 @@ mod starting {
         }
 
         fn removed(&self) {}
+
+        fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
+            let service = self.service.lock().unwrap().clone();
+            Box::pin(async move { service.ok_or_else(|| "Orchestrators are turned off".to_string()) })
+        }
     }
 
     /// A trusted project in a real repository, with a session that asks.
@@ -331,6 +487,84 @@ mod starting {
             assert_eq!(git(&self.folder, &["worktree", "list"]).lines().count(), 1);
             assert_eq!(self.session_branches(), "");
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_messages_an_orchestrator_of_its_project_through_the_service() {
+        use crate::orchestrators::record::{Preset, Scope};
+        use crate::orchestrators::tools::tests::{fixture_with, FakeControl, ORCH};
+        let f = fixture();
+        assert!(f.book.orchestrators(ASKER).await.unwrap_err().contains("turned off"));
+        // The router reads this too, and drops the messages while it is off.
+        let mut settings = crate::core::read_settings().unwrap();
+        (settings.agent_sessions_enabled, settings.orchestrators_enabled) = (true, true);
+        crate::core::write_settings(&settings).unwrap();
+
+        let control = Arc::new(FakeControl::with_projects(&["shop-key"]));
+        let running = Hub::default().start(control, Arc::new(|_: &str| {})).await.unwrap();
+        let mut orchestrator = fixture_with(FakeControl::default(), Preset::TestManager).records.load(ORCH).unwrap();
+        orchestrator.scope = Scope::Project { key: "shop-key".into() };
+        orchestrator.policy.act_on_user_sessions.allow = true;
+        orchestrator.policy.send_message.allow = true;
+        running.records.insert(&orchestrator).unwrap();
+        *f.sessions.service.lock().unwrap() = Some(Arc::clone(&running));
+
+        assert!(f.book.orchestrators(ASKER).await.unwrap().contains(ORCH));
+        let message_as = |client: &str| SessionMessageParams { orchestrator_id: ORCH.into(), text: "Run the tests".into(), client_id: client.into() };
+        let message = || message_as("c1");
+        // The clean-up at the service's start holds the orchestrator's lock
+        // for a moment, and the refusal then says to try again.
+        let send = |client: &'static str| {
+            let book = Arc::clone(&f.book);
+            async move {
+                loop {
+                    match book.message_orchestrator(ASKER, message_as(client)).await {
+                        Err(e) if e.contains("Try again later with the same client_id") => tokio::time::sleep(Duration::from_millis(10)).await,
+                        settled => return settled.unwrap(),
+                    }
+                }
+            }
+        };
+        let waits = || -> Vec<SessionEvent> {
+            saved_events(ASKER).unwrap().into_iter().filter(|e| matches!(e, SessionEvent::WaitChanged { .. })).collect()
+        };
+        let set_mode = |mode: PermissionMode| {
+            let store = TranscriptStore::default_location().unwrap();
+            let record = store.load_record(ASKER).unwrap();
+            store.save_record(&SessionRecord { permission_mode: mode, ..record }).unwrap();
+        };
+        set_mode(PermissionMode::AllowAll);
+        assert!(send("c0").await.contains("Queued"));
+        assert_eq!(waits(), [], "no reply can reach a session in Allow all, so it does not wait for one");
+        set_mode(PermissionMode::Ask);
+        assert!(send("c1").await.contains("Queued"));
+        assert!(send("c1").await.contains("already sent"));
+        let ledger = running.ledgers.read(ORCH).unwrap();
+        assert_eq!(ledger.session_messages.len(), 2);
+        assert_eq!(ledger.session_messages[0].session_id, ASKER);
+        let waits = waits();
+        assert!(
+            matches!(&waits[..], [SessionEvent::WaitChanged { wait: SessionWait::Orchestrator { orchestrator_id, reason: None, .. } }] if orchestrator_id == ORCH),
+            "the message starts one wait, and its repeat none: {:?}",
+            waits
+        );
+
+        let store = TranscriptStore::default_location().unwrap();
+        let record = store.load_record(ASKER).unwrap();
+        let loss = |service: Option<&Running>| crate::commands::agent_sessions::wait_loss(&record, service);
+        assert!(record.wait.is_some());
+        assert_eq!(loss(Some(&running)), None);
+        assert_eq!(loss(None), Some(WaitLoss::Restarted), "without the service, nothing holds the message");
+        assert_eq!(crate::commands::agent_sessions::wait_loss(&SessionRecord { wait: None, ..record.clone() }, None), None);
+        let again = SetWaitingParams { on: WaitingOn::Orchestrator, orchestrator_id: Some(ORCH.into()), reason: "Second in the queue".into() };
+        assert!(f.book.set_waiting(ASKER, again).await.unwrap().contains("Triage"));
+        assert!(matches!(store.load_record(ASKER).unwrap().wait, Some(SessionWait::Orchestrator { reason: Some(r), .. }) if r == "Second in the queue"));
+        running.set_enabled(false);
+        assert_eq!(loss(Some(&running)), Some(WaitLoss::Off));
+
+        store.save_record(&SessionRecord { archived: true, ..record }).unwrap();
+        assert!(f.book.orchestrators(ASKER).await.unwrap_err().contains("archived"));
+        assert!(f.book.message_orchestrator(ASKER, message()).await.unwrap_err().contains("archived"));
     }
 
     #[tokio::test]
@@ -663,6 +897,10 @@ mod live_approval {
         }
 
         fn removed(&self) {}
+
+        fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
+            Box::pin(async { Err("Orchestrators are turned off".into()) })
+        }
     }
 
     /// Ask, approve, and check that the new session runs in its own worktree

@@ -174,13 +174,13 @@ describe("NewOrchestrator", () => {
     renderForm();
     await screen.findByLabelText("Playbook instructions");
     await waitFor(() => expect((screen.getByLabelText("Interact with sessions that the Orchestrator didn't start") as HTMLInputElement).checked).toBe(true));
-    expect((screen.getByLabelText("Send messages to the sessions it started") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Send messages to sessions") as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Permission mode for it and its sessions" }));
     const modes = (await screen.findAllByRole("option")).map((o) => o.textContent);
     expect(modes).not.toContain("Allow all");
     expect(modes).toContain("Plan");
     fireEvent.click(screen.getByRole("option", { name: "Plan" }));
-    fireEvent.click(screen.getByLabelText("Send messages to the sessions it started"));
+    fireEvent.click(screen.getByLabelText("Send messages to sessions"));
     fireEvent.click(screen.getByLabelText("Interact with sessions that the Orchestrator didn't start"));
 
     fireEvent.change(screen.getByPlaceholderText("Question helper"), { target: { value: "Helper" } });

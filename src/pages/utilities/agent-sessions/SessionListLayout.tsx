@@ -14,7 +14,8 @@ import SessionList from "./SessionList";
  * The terminal panel docks under the chat pane, beside the list.
  * While the right panel is open, the list narrows to keep the chat pane at
  * its minimum. The saved width is kept, so it comes back when the panel
- * closes.
+ * closes. The scrollbar's space is always reserved, so rows are as wide in a
+ * short list as in one that scrolls.
  */
 export default function SessionListLayout({ children }: { children: ReactNode }) {
   const [widths, setWidths] = useSessionColumnWidths();
@@ -26,7 +27,7 @@ export default function SessionListLayout({ children }: { children: ReactNode })
     <div className="flex h-full min-h-0">
       <div
         data-testid="session-list-column"
-        className="shrink-0 overflow-y-auto custom-scrollbar border-r border-border-strong/40 bg-bg-input py-3 px-3 ui2:border-line ui2:bg-transparent ui2:px-2 ui2:pt-2.5"
+        className="shrink-0 overflow-y-auto [scrollbar-gutter:stable] custom-scrollbar border-r border-border-strong/40 bg-bg-input py-3 px-3 ui2:border-line ui2:bg-transparent ui2:px-2 ui2:pt-2.5"
         style={{ width: listWidth }}
       >
         <SessionList />

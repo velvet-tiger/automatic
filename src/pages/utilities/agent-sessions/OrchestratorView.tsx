@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { AlertCircle, Pause, Pencil, Play, ShieldAlert, Trash2, Workflow, Zap } from "lucide-react";
+import { AlertCircle, Check, Copy, Pause, Pencil, Play, ShieldAlert, Trash2, Workflow, Zap } from "lucide-react";
 import type { SessionSummary } from "../../../lib/agentSessions";
 import { activityKind, isLiveStatus } from "../../../lib/orchestratorActivity";
 import { mergedRefresh } from "../../../lib/mergedRefresh";
@@ -42,6 +42,9 @@ import WaitingOnYou, { FIRST_ITEM, itemVersion, type WaitingView } from "./Waiti
 /** How often the open Work tab reads the Work list again, in milliseconds. */
 export const WORK_POLL_MS = 10_000;
 
+/** How long the Copy ID button says that it copied, in milliseconds. */
+export const COPIED_MS = 1_500;
+
 /** The orchestrator view's tabs. */
 export type OrchestratorTab = "conversation" | "work" | "notes" | "activity";
 
@@ -53,8 +56,9 @@ const TABS: { id: OrchestratorTab; label: string }[] = [
 ];
 
 /**
- * One orchestrator: a header with Run, Pause or Resume, Edit and Delete, then
- * full-width tabs. Conversation shows the live run's chat, from `runPanel`.
+ * One orchestrator: a header with Run, Pause or Resume, Edit, Copy ID and
+ * Delete, then full-width tabs. Copy ID copies the permanent id that agents
+ * use to message it. The id itself never shows. Conversation shows the live run's chat, from `runPanel`.
  * With no live run, a message box wakes the orchestrator, which starts a
  * new run. What the orchestrator waits on the user for shows right above
  * the message box (WaitingOnYou), live run or not. Work shows the
@@ -104,6 +108,8 @@ export default function OrchestratorView({
   const [switching, setSwitching] = useState<"pausing" | "resuming" | null>(null);
   // A Run call in flight. Its button stays disabled until the call ends.
   const [starting, setStarting] = useState(false);
+  // The id was just copied, so its button says so for a moment.
+  const [copied, setCopied] = useState(false);
   // Scope projects whose folders are not trusted, read with the ledger.
   const [untrusted, setUntrusted] = useState<UntrustedProject[]>([]);
   const [trustOpen, setTrustOpen] = useState(false);
@@ -217,6 +223,12 @@ export default function OrchestratorView({
     };
   }, [id, refreshLedger, refreshTrust]);
 
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
   if (orchestrator === null) {
     return (
       <div className="flex-1 flex items-center justify-center text-[13px] text-text-muted">
@@ -283,6 +295,16 @@ export default function OrchestratorView({
       () => (pausing ? pauseOrchestrator(id) : resumeOrchestrator(id)),
       () => setSwitching(null),
     );
+  };
+
+  const copyId = async () => {
+    setError(null);
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopied(true);
+    } catch (e: unknown) {
+      setError(`Could not copy the ID: ${plainText(String(e))}`);
+    }
   };
 
   const runNow = () => {
@@ -379,6 +401,9 @@ export default function OrchestratorView({
         )}
         <HeaderButton label="Edit" onClick={() => setEditing(true)}>
           <Pencil size={13} />
+        </HeaderButton>
+        <HeaderButton label={copied ? "Copied" : "Copy ID"} onClick={() => void copyId()}>
+          {copied ? <Check size={13} /> : <Copy size={13} />}
         </HeaderButton>
         {confirmDelete ? (
           <span className="flex items-center gap-1.5 text-[11px]">

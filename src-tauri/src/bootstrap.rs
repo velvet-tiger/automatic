@@ -10,8 +10,50 @@
 //! agent's next restart. `mcp-serve` now calls this synchronously before it
 //! starts serving; the GUI still runs it on a background thread so it never
 //! blocks the window from opening.
+//!
+//! The housekeeping takes seconds, and an agent waits for its MCP servers
+//! before its first turn. So the app marks the agent sessions it starts once
+//! its own housekeeping is done ([`housekeeping_mark`]), and their
+//! `mcp-serve` skips it ([`app_did_housekeeping`]).
+
+use std::ffi::OsStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{commands, core, sync};
+
+/// Set for the agent CLIs the app starts, which pass it on to `mcp-serve`.
+const HOUSEKEEPING_ENV: &str = "AUTOMATIC_HOUSEKEEPING_DONE";
+
+/// The build that ran the housekeeping. Another version has other bundled
+/// assets, and a debug build has another data folder, so neither counts.
+const BUILD: &str = if cfg!(debug_assertions) {
+    concat!(env!("CARGO_PKG_VERSION"), "-debug")
+} else {
+    env!("CARGO_PKG_VERSION")
+};
+
+static APP_HOUSEKEEPING_DONE: AtomicBool = AtomicBool::new(false);
+
+/// Record that this app process finished its startup housekeeping.
+pub fn mark_housekeeping_done() {
+    APP_HOUSEKEEPING_DONE.store(true, Ordering::Release);
+}
+
+/// The variable to set for an agent CLI this process starts, or `None` while
+/// the app's housekeeping still runs: `mcp-serve` then runs its own.
+pub fn housekeeping_mark() -> Option<(&'static str, &'static str)> {
+    APP_HOUSEKEEPING_DONE.load(Ordering::Acquire).then_some((HOUSEKEEPING_ENV, BUILD))
+}
+
+/// Whether the app that started this process's agent did the housekeeping,
+/// and is the same build as this process.
+pub fn app_did_housekeeping() -> bool {
+    is_this_build(std::env::var_os(HOUSEKEEPING_ENV).as_deref())
+}
+
+fn is_this_build(mark: Option<&OsStr>) -> bool {
+    mark.is_some_and(|mark| mark == BUILD)
+}
 
 /// Decide whether the bundled library must be re-seeded, given the version
 /// currently recorded in settings and the version compiled into the binary.
@@ -400,6 +442,24 @@ mod tests {
         persists_library_version, refresh_discover_files, reinstall_force,
     };
     use crate::core;
+
+    #[test]
+    fn only_a_mark_from_the_same_build_skips_the_housekeeping() {
+        use super::{is_this_build, BUILD};
+        assert!(is_this_build(Some(BUILD.as_ref())));
+        for other in ["", "1", "0.0.1", "0.0.1-debug"] {
+            assert!(!is_this_build(Some(other.as_ref())), "{other:?}");
+        }
+        assert!(!is_this_build(None), "an agent started outside the app");
+    }
+
+    #[test]
+    fn sessions_are_marked_only_after_the_housekeeping() {
+        use super::{housekeeping_mark, mark_housekeeping_done, BUILD, HOUSEKEEPING_ENV};
+        assert_eq!(housekeeping_mark(), None);
+        mark_housekeeping_done();
+        assert_eq!(housekeeping_mark(), Some((HOUSEKEEPING_ENV, BUILD)));
+    }
 
     #[test]
     fn the_library_version_is_recorded_only_after_a_complete_forced_install() {

@@ -46,8 +46,15 @@ pub enum PromptOrigin {
         message: Option<EngineMessage>,
     },
     /// An orchestrator wrote it to a worker: its brief, or a message.
+    /// `id` says which one, since two can share a name. It is `None` in
+    /// transcripts saved before it existed, and for an answer that goes in
+    /// as a message.
     #[serde(rename_all = "camelCase")]
-    Orchestrator { name: String },
+    Orchestrator {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        name: String,
+    },
     /// Automatic wrote it to a session the user resumed after a hold, to
     /// tell the agent what the hold cut off, or restarted after a pause.
     Automatic,
@@ -61,6 +68,10 @@ pub enum PromptOrigin {
     /// the user approved it. `title` is that session's title then.
     #[serde(rename_all = "camelCase")]
     Session { session_id: String, title: Option<String> },
+    /// The user switched the work type: Automatic's message with the new
+    /// instructions. The record takes `chosen` when the agent takes the
+    /// message, so the two cannot differ. `None`: the type adds nothing.
+    WorkType { chosen: Option<super::work_types::ChosenWorkType> },
 }
 
 /// A new session an agent asked the user to start. It holds every value the
@@ -104,6 +115,54 @@ pub struct SessionRequest {
     /// The new session's first message.
     pub prompt: String,
     /// Why, in the asking agent's words. Shown as theirs.
+    pub reason: String,
+}
+
+/// A move to another project that a session's agent proposed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveRequest {
+    pub request_id: String,
+    /// The project's key.
+    pub project: String,
+    pub project_name: String,
+    /// The project folder when the agent asked. The move is refused when the
+    /// project has moved since.
+    pub folder: String,
+    /// Why, in the agent's words. Shown as theirs.
+    pub reason: String,
+}
+
+/// A change of work type that a session's agent asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTypeRequest {
+    pub request_id: String,
+    /// The type's id, its name and what it is for, as they were when the
+    /// agent asked. The change is refused when they differ since.
+    pub work_type: String,
+    pub name: String,
+    pub summary: String,
+    /// The name of the type the session had.
+    pub current: String,
+    /// Why, in the agent's words. Shown as theirs.
+    pub reason: String,
+}
+
+/// A saved dev server that a session's agent asked to start. The start is
+/// refused when it would no longer run what the card showed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStartRequest {
+    pub request_id: String,
+    /// The saved server's id, and its name and command when asked.
+    pub server_id: String,
+    pub name: String,
+    pub command: String,
+    /// The code it runs, and the folder the command runs in.
+    pub checkout: super::server_tools::ServerCheckout,
+    pub folder: String,
+    /// Why, in the agent's words. Shown as theirs.
     pub reason: String,
 }
 
@@ -161,6 +220,8 @@ pub enum EngineEventKind {
     Answer,
     /// Another orchestrator sent a message with `orch_message`.
     OrchestratorMessage,
+    /// An ordinary session sent a message with `message_orchestrator`.
+    SessionMessage,
     /// A worker the orchestrator started sat idle with no finished work
     /// past its stall limit.
     Stalled,
@@ -188,7 +249,8 @@ pub struct EngineEventNote {
     pub option: Option<String>,
     /// For a message from another orchestrator: the sender's id and name,
     /// and the message as it wrote it. The chat shows it as a "From
-    /// <orchestrator>" card.
+    /// <orchestrator>" card. For a message from a session: the session's id
+    /// and title, with no name when it has no title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -420,12 +482,16 @@ pub enum SessionEvent {
     /// The user moved the session to another project. It now runs in
     /// `folder`, that project's folder, with a new CLI session; the user's
     /// next message carries the conversation over as text. `project_name`
-    /// is the project's name when it moved, for the chat to show.
+    /// is the project's name when it moved, for the chat to show. `running`
+    /// says the session was started again there. A stopped session stays
+    /// stopped. Transcripts from before the field have it false.
     #[serde(rename_all = "camelCase")]
     ProjectMoved {
         project: String,
         project_name: String,
         folder: String,
+        #[serde(default)]
+        running: bool,
     },
     /// The user renamed the session. Automatic makes this event itself; the
     /// CLI never sees it. It goes through the session so the record the
@@ -508,6 +574,11 @@ pub enum SessionEvent {
     /// (`Some(false)`), or cleared the mark (`None`), so it follows the
     /// detected state again. Automatic makes this event itself.
     CompleteMarked { complete: Option<bool> },
+    /// What the session waits for between turns changed: it messaged an
+    /// orchestrator, or its agent called `set_waiting`. Automatic makes
+    /// this event itself. The end of a wait has no event of its own: the
+    /// reply and the next turn end it (see [`super::waiting`]).
+    WaitChanged { wait: super::waiting::SessionWait },
     /// The session's worktree had been removed, and Automatic made it again
     /// at the same path so the session could resume. `branch` is the one
     /// checked out in it, which can be another than the session's own.
@@ -556,6 +627,30 @@ pub enum SessionEvent {
     /// The user answered a session request.
     #[serde(rename_all = "camelCase")]
     SessionRequestClosed { request_id: String, title: String, outcome: SessionRequestOutcome },
+    /// The agent proposed to move this session to another project. Nothing
+    /// moves until the user presses Move session. It stays open past the
+    /// turn's end and a restart, until a [`SessionEvent::MoveDeclined`] or
+    /// any [`SessionEvent::ProjectMoved`].
+    MoveRequested { request: MoveRequest },
+    /// The user declined a proposed move.
+    #[serde(rename_all = "camelCase")]
+    MoveDeclined { request_id: String, project: String, project_name: String },
+    /// The agent asked to change this session's work type. Nothing changes
+    /// until the user presses Change work type. It stays open past the
+    /// turn's end and a restart, until a [`SessionEvent::WorkTypeDeclined`]
+    /// or any message from [`PromptOrigin::WorkType`].
+    WorkTypeRequested { request: WorkTypeRequest },
+    /// The user declined a change of work type. `work_type` is its id.
+    #[serde(rename_all = "camelCase")]
+    WorkTypeDeclined { request_id: String, work_type: String, name: String },
+    /// The agent asked to start a saved dev server. Nothing starts until the
+    /// user presses Start server. It stays open past the turn's end and a
+    /// restart, until a [`SessionEvent::ServerStartClosed`].
+    ServerStartRequested { request: ServerStartRequest },
+    /// The user answered a request to start a dev server. `started`: it
+    /// runs. `false`: they declined.
+    #[serde(rename_all = "camelCase")]
+    ServerStartClosed { request_id: String, server_id: String, name: String, started: bool },
     /// The user ran a git action on the session's work from Automatic's
     /// own git panels, not through the agent. Automatic records it so the
     /// chat shows that it happened; the CLI never sees it.
@@ -1086,7 +1181,62 @@ mod tests {
             reason: "R".into(),
         };
         let closed = |outcome| SessionEvent::SessionRequestClosed { request_id: "r1".into(), title: "T".into(), outcome };
+        let move_request = MoveRequest {
+            request_id: "m1".into(),
+            project: "shop-key".into(),
+            project_name: "Shop".into(),
+            folder: "/work/shop".into(),
+            reason: "R".into(),
+        };
+        let work_type_request = WorkTypeRequest {
+            request_id: "w1".into(),
+            work_type: "bug-fix".into(),
+            name: "Bug fix".into(),
+            summary: "S".into(),
+            current: "Explore".into(),
+            reason: "R".into(),
+        };
+        let server_request = ServerStartRequest {
+            request_id: "d1".into(),
+            server_id: "web-id".into(),
+            name: "web".into(),
+            command: "npm run dev".into(),
+            checkout: crate::agent_sessions::server_tools::ServerCheckout::Session,
+            folder: "/work/shop".into(),
+            reason: "R".into(),
+        };
         let cases = [
+            (
+                SessionEvent::ServerStartRequested { request: server_request },
+                json!({ "type": "serverStartRequested", "request": {
+                    "requestId": "d1", "serverId": "web-id", "name": "web", "command": "npm run dev",
+                    "checkout": "session", "folder": "/work/shop", "reason": "R",
+                } }),
+            ),
+            (
+                SessionEvent::ServerStartClosed { request_id: "d1".into(), server_id: "web-id".into(), name: "web".into(), started: true },
+                json!({ "type": "serverStartClosed", "requestId": "d1", "serverId": "web-id", "name": "web", "started": true }),
+            ),
+            (
+                SessionEvent::WorkTypeRequested { request: work_type_request },
+                json!({ "type": "workTypeRequested", "request": {
+                    "requestId": "w1", "workType": "bug-fix", "name": "Bug fix", "summary": "S", "current": "Explore", "reason": "R",
+                } }),
+            ),
+            (
+                SessionEvent::WorkTypeDeclined { request_id: "w1".into(), work_type: "bug-fix".into(), name: "Bug fix".into() },
+                json!({ "type": "workTypeDeclined", "requestId": "w1", "workType": "bug-fix", "name": "Bug fix" }),
+            ),
+            (
+                SessionEvent::MoveRequested { request: move_request },
+                json!({ "type": "moveRequested", "request": {
+                    "requestId": "m1", "project": "shop-key", "projectName": "Shop", "folder": "/work/shop", "reason": "R",
+                } }),
+            ),
+            (
+                SessionEvent::MoveDeclined { request_id: "m1".into(), project: "shop-key".into(), project_name: "Shop".into() },
+                json!({ "type": "moveDeclined", "requestId": "m1", "project": "shop-key", "projectName": "Shop" }),
+            ),
             (
                 SessionEvent::SessionRequested { request },
                 json!({ "type": "sessionRequested", "request": {
@@ -1125,6 +1275,10 @@ mod tests {
         let saved = serde_json::to_value(&origin).unwrap();
         assert_eq!(saved, json!({ "kind": "session", "sessionId": "s0", "title": "Checkout" }));
         assert_eq!(serde_json::from_value::<PromptOrigin>(saved).unwrap(), origin);
+        let switched = PromptOrigin::WorkType { chosen: None };
+        let saved = serde_json::to_value(&switched).unwrap();
+        assert_eq!(saved, json!({ "kind": "workType", "chosen": null }));
+        assert_eq!(serde_json::from_value::<PromptOrigin>(saved).unwrap(), switched);
     }
 
     /// `src/lib/agentSessions.ts` mirrors this shape by hand.
@@ -1191,9 +1345,17 @@ mod tests {
                 SessionEvent::UserPrompt {
                     text: "brief".into(),
                     attachments: vec![],
-                    origin: Some(PromptOrigin::Orchestrator { name: "Dispatcher".into() }),
+                    origin: Some(PromptOrigin::Orchestrator { id: None, name: "Dispatcher".into() }),
                 },
                 json!({ "type": "userPrompt", "text": "brief", "origin": { "kind": "orchestrator", "name": "Dispatcher" } }),
+            ),
+            (
+                SessionEvent::UserPrompt {
+                    text: "done".into(),
+                    attachments: Vec::new(),
+                    origin: Some(PromptOrigin::Orchestrator { id: Some("o1".into()), name: "Dispatcher".into() }),
+                },
+                json!({ "type": "userPrompt", "text": "done", "origin": { "kind": "orchestrator", "id": "o1", "name": "Dispatcher" } }),
             ),
             (
                 SessionEvent::UserPrompt { text: "conflict".into(), attachments: vec![], origin: Some(PromptOrigin::MergeQueue) },
@@ -1249,8 +1411,8 @@ mod tests {
                 json!({ "type": "agentChanged", "agent": "claude", "plan": "0123456789abcdef0123456789abcdef", "model": null, "effort": null }),
             ),
             (
-                SessionEvent::ProjectMoved { project: "k1".into(), project_name: "Shop".into(), folder: "/work/shop".into() },
-                json!({ "type": "projectMoved", "project": "k1", "projectName": "Shop", "folder": "/work/shop" }),
+                SessionEvent::ProjectMoved { project: "k1".into(), project_name: "Shop".into(), folder: "/work/shop".into(), running: true },
+                json!({ "type": "projectMoved", "project": "k1", "projectName": "Shop", "folder": "/work/shop", "running": true }),
             ),
             (
                 SessionEvent::Renamed { title: "Fix the build".into() },
@@ -1370,6 +1532,12 @@ mod tests {
             (
                 SessionEvent::CompleteMarked { complete: None },
                 json!({ "type": "completeMarked", "complete": null }),
+            ),
+            (
+                SessionEvent::WaitChanged {
+                    wait: crate::agent_sessions::waiting::SessionWait::User { reason: "Pick a colour".into() },
+                },
+                json!({ "type": "waitChanged", "wait": { "on": "user", "reason": "Pick a colour" } }),
             ),
             (
                 SessionEvent::GitActed {

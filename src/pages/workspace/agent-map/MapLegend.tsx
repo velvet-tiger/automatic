@@ -2,7 +2,8 @@ import { activityColour, type MapActivity } from "../../../lib/agentMap";
 
 const ACTIVITIES: readonly { activity: MapActivity; label: string }[] = [
   { activity: "working", label: "Working" },
-  { activity: "waiting", label: "Waiting" },
+  { activity: "waiting", label: "Your turn" },
+  { activity: "onOthers", label: "Waiting on others" },
   { activity: "needsYou", label: "Needs you" },
   { activity: "onHold", label: "On hold" },
   { activity: "paused", label: "Paused" },

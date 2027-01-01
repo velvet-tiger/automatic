@@ -70,6 +70,10 @@ import {
   typeOther,
   type Question,
   type SessionSummary,
+  type SessionWait,
+  type WaitLoss,
+  waitingSince,
+  waitLabel,
   contextPercent,
   contextSegments,
   deferredParts,
@@ -149,6 +153,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { type: "userPrompt", text: "Fix the build", origin: { kind: "orchestrator", name: "Dispatcher" } },
       { type: "userPrompt", text: "You were held and resumed.", origin: { kind: "automatic" } },
       { type: "userPrompt", text: "Your branch conflicts.", origin: { kind: "mergeQueue" } },
+      { type: "userPrompt", text: "The work type changed.", origin: { kind: "workType", chosen: null } },
       { type: "userPrompt", text: "Status?" },
     ]);
     expect(view.entries).toEqual([
@@ -157,6 +162,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { kind: "orchestrator", text: "Fix the build", name: "Dispatcher" },
       { kind: "orchestrator", text: "You were held and resumed.", name: "Automatic" },
       { kind: "orchestrator", text: "Your branch conflicts.", name: "Automatic" },
+      { kind: "orchestrator", text: "The work type changed.", name: "Automatic" },
       { kind: "user", text: "Status?", attachments: [] },
     ]);
     expect(hasConversation(replay([{ type: "userPrompt", text: "go", origin: { kind: "engine" } }]))).toBe(true);
@@ -176,6 +182,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
         { kind: "schedule" },
         { kind: "runNow" },
         { kind: "userMessage", userText: "Use main" },
+        { kind: "sessionMessage", fromId: "s1", fromName: "Checkout", messageText: "Run the tests" },
       ] as const
     ).map((e) => engineEventText(e, label));
     expect(words).toEqual([
@@ -188,6 +195,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       "Task w7 has stalled",
       "The schedule came round",
       "You asked it to run now",
+      null,
       null,
     ]);
   });
@@ -240,6 +248,9 @@ describe("applyEvent", () => {
     const before = replay([{ type: "userPrompt", text: "the build is broken" }]);
     expect(replay([{ type: "autoNamed", title: "Fix the build", replaces: "the build is broken" }], before)).toEqual(before);
     expect(LIST_CHANGING_EVENTS.has("autoNamed")).toBe(true);
+    // Both can change what an idle session waits for.
+    expect(LIST_CHANGING_EVENTS.has("waitChanged")).toBe(true);
+    expect(LIST_CHANGING_EVENTS.has("modeChanged")).toBe(true);
   });
 
   it("leaves the conversation alone for the work state and the complete mark", () => {
@@ -1091,11 +1102,12 @@ describe("session groups", () => {
     backgroundTasks: 0,
   });
 
-  it("shows the groups as needs you, waiting, working, paused, on hold, complete, then earlier", () => {
+  it("shows the groups as needs you, your turn, working, waiting on others, paused, on hold, complete, then earlier", () => {
     expect(SESSION_GROUPS.map((group) => group.key)).toEqual([
       "needsYou",
       "waiting",
       "working",
+      "onOthers",
       "paused",
       "onHold",
       "complete",
@@ -1131,13 +1143,65 @@ describe("session groups", () => {
     expect(sessionState(background)).toBe("working");
     expect(sessionDotState(background)).toBe("working");
     expect(groupSessions([background]).working).toEqual([background]);
-    expect(countSessions([background])).toEqual({ needsYou: 0, working: 1, waiting: 0, total: 1 });
+    expect(countSessions([background])).toEqual({ needsYou: 0, working: 1, waiting: 0, onOthers: 0, total: 1 });
     expect(sessionState({ ...background, awaitedBackgroundTasks: 0 })).toBe("waiting");
     expect(canPause({ ...background, awaitedBackgroundTasks: 0 })).toBe(true);
     expect(sessionState({ ...background, activity: "question" })).toBe("needsYou");
     expect(sessionDotState({ ...background, paused: true })).toBe("paused");
     expect(sessionDotState({ ...background, onHold: true })).toBe("onHold");
     expect(sessionState({ ...background, running: false, activity: null })).toBeNull();
+  });
+
+  it("sets a session that awaits an orchestrator's reply apart from the user's turn", () => {
+    const asked: SessionSummary = {
+      ...session("asked", true, "waiting"),
+      wait: { on: "orchestrator", orchestratorId: "o", name: "Test Manager", since: "2026-12-07T01:00:00Z" },
+    };
+    expect(sessionState(asked)).toBe("onOthers");
+    expect(sessionDotState(asked)).toBe("onOthers");
+    expect(groupSessions([asked, session("idle", true, "waiting")])).toMatchObject({ onOthers: [asked], waiting: [{ id: "idle" }] });
+    expect(countSessions([asked])).toEqual({ needsYou: 0, working: 0, waiting: 0, onOthers: 1, total: 1 });
+    expect(waitLabel(asked)).toBe("Waiting on Test Manager");
+    expect(waitingSince(asked)).toBe("2026-12-07T01:00:00Z");
+    // What the session does now, and what the user set, still win.
+    expect(sessionState({ ...asked, activity: "working" })).toBe("working");
+    expect(sessionState({ ...asked, activity: "question" })).toBe("needsYou");
+    expect(sessionState({ ...asked, backgroundTasks: 1 })).toBe("working");
+    expect(sessionDotState({ ...asked, onHold: true })).toBe("onHold");
+    expect(sessionDotState({ ...asked, paused: true })).toBe("paused");
+    expect(sessionState({ ...asked, running: false, activity: null })).toBeNull();
+    expect(waitLabel({ ...asked, activity: "working" })).toBeNull();
+  });
+
+  it("gives a session back to the user when the reply can no longer come, and says why", () => {
+    const wait: SessionWait = { on: "orchestrator", orchestratorId: "o", name: "Test Manager", since: "2026-12-07T01:00:00Z", reason: "Second in the queue" };
+    const asked = { ...session("asked", true, "waiting"), wait };
+    expect(waitLabel(asked)).toBe("Waiting on Test Manager. Agent: “Second in the queue”");
+    const texts: Record<WaitLoss, string> = {
+      paused: "Test Manager is paused",
+      wasPaused: "Test Manager was paused before it replied",
+      deleted: "Test Manager was deleted",
+      cannotReply: "Test Manager may not message this session",
+      off: "Orchestrators were turned off before Test Manager replied",
+      overdue: "Test Manager has not replied for 30 minutes",
+      missed: "A message from Test Manager could not be delivered",
+      restarted: "Automatic restarted before Test Manager replied",
+    };
+    for (const loss of Object.keys(texts) as WaitLoss[]) {
+      const lost = { ...asked, waitLost: loss };
+      expect(sessionState(lost)).toBe("waiting");
+      expect(waitLabel(lost)).toBe(texts[loss]);
+      expect(waitingSince(lost)).toBe("2026-12-07T00:00:00Z");
+    }
+  });
+
+  it("believes an agent that says it needs the user, also while a task runs", () => {
+    const asks = { ...session("asks", true, "waiting"), wait: { on: "user", reason: "Pick a colour" } as const };
+    expect(sessionState(asks)).toBe("waiting");
+    expect(sessionState({ ...asks, backgroundTasks: 1 })).toBe("waiting");
+    expect(sessionState({ ...asks, activity: "working" })).toBe("working");
+    expect(waitLabel(asks)).toBe("Agent: “Pick a colour”");
+    expect(waitLabel(session("idle", true, "waiting"))).toBeNull();
   });
 
   it("gives the dot the session's state, or On hold when the user held it", () => {
@@ -1149,7 +1213,9 @@ describe("session groups", () => {
     expect(sessionDotState({ ...session("held-ended", false, null), onHold: true })).toBe("onHold");
   });
 
-  it("picks the most urgent state, with waiting above working", () => {
+  it("picks the most urgent state, with waiting above working and waiting on others last", () => {
+    expect(mostUrgentState(["onOthers", "working"])).toBe("working");
+    expect(mostUrgentState(["onOthers", null])).toBe("onOthers");
     expect(mostUrgentState(["working", "waiting"])).toBe("waiting");
     expect(mostUrgentState(["working", null, "needsYou"])).toBe("needsYou");
     expect(mostUrgentState(["working"])).toBe("working");
@@ -1207,7 +1273,7 @@ describe("orchestrated work in the session list", () => {
     expect(sessionState(session("queued", { workStage: "mergeQueue" }))).toBe("working");
     expect(sessionState(session("merged", { workStage: "done" }))).toBe("waiting");
     expect(sessionState(session("asks", { workStage: "review", activity: "needsApproval" }))).toBe("needsYou");
-    expect(countSessions([staged, session("idle")])).toEqual({ needsYou: 0, working: 1, waiting: 1, total: 2 });
+    expect(countSessions([staged, session("idle")])).toEqual({ needsYou: 0, working: 1, waiting: 1, onOthers: 0, total: 2 });
     const ranked = groupSessionsByProject(
       [session("a", { project: "k1", workStage: "review" }), session("b", { project: "k2" })],
       (key) => key,
@@ -1394,7 +1460,7 @@ describe("paused sessions", () => {
     expect(sessionDotState({ ...base, onHold: true })).toBe("onHold");
     expect(pauseLabel(base)).toBe("Paused");
     expect(pauseLabel({ ...base, activity: "working" })).toBe("Pausing");
-    expect(countSessions([base])).toEqual({ needsYou: 0, working: 0, waiting: 0, total: 1 });
+    expect(countSessions([base])).toEqual({ needsYou: 0, working: 0, waiting: 0, onOthers: 0, total: 1 });
     expect(isSetAside({ ...base, activity: "question" })).toBe(false);
   });
 
@@ -1926,7 +1992,7 @@ describe("countSessions", () => {
         live("idle", "waiting"),
         session("ended"),
       ]),
-    ).toEqual({ needsYou: 2, working: 1, waiting: 1, total: 5 });
+    ).toEqual({ needsYou: 2, working: 1, waiting: 1, onOthers: 0, total: 5 });
   });
 
   it("leaves held sessions out of the state counts but keeps them in the total", () => {
@@ -1934,12 +2000,13 @@ describe("countSessions", () => {
       needsYou: 0,
       working: 0,
       waiting: 0,
+      onOthers: 0,
       total: 1,
     });
   });
 
   it("counts nothing for no sessions", () => {
-    expect(countSessions([])).toEqual({ needsYou: 0, working: 0, waiting: 0, total: 0 });
+    expect(countSessions([])).toEqual({ needsYou: 0, working: 0, waiting: 0, onOthers: 0, total: 0 });
   });
 });
 
@@ -2335,6 +2402,20 @@ describe("plans", () => {
         text: "Moved to Shop. The agent now works in /work/shop. Your next message sends it the conversation so far.",
       },
     ]);
+  });
+
+  it("shows a moved session as running only when it was started again", () => {
+    const ended = applyEvent(EMPTY_SESSION, { type: "exited", code: 0, requested: true });
+    const move = { type: "projectMoved", project: "k1", projectName: "Shop", folder: "/work/shop" } as const;
+
+    const restarted = applyEvent(ended, { ...move, running: true });
+    expect(restarted.exited).toBe(false);
+    expect(restarted.entries).toHaveLength(1);
+
+    for (const stopped of [applyEvent(ended, { ...move, running: false }), applyEvent(ended, move)]) {
+      expect(stopped.exited).toBe(true);
+      expect(stopped.entries).toHaveLength(2);
+    }
   });
 
   it("keeps the plan a switch moved to", () => {

@@ -156,6 +156,11 @@ pub struct Settings {
     /// it off in Settings > Workspace.
     #[serde(default = "default_archive_removes_worktree")]
     pub agent_sessions_archive_removes_worktree: bool,
+    /// Delete an archived session once it has gone unused for this many
+    /// days. `None`, the default, keeps archived sessions until the user
+    /// deletes them. Read it through [`Settings::archived_session_days`].
+    #[serde(default)]
+    pub agent_sessions_delete_archived_after_days: Option<u32>,
     /// Whether a system notification tells the user when an agent session
     /// finishes a turn or waits for them, while Automatic is in the
     /// background. On by default.
@@ -673,6 +678,7 @@ impl Default for Settings {
             agent_map_enabled: false,
             agent_sessions_auto_archive_complete: false,
             agent_sessions_archive_removes_worktree: true,
+            agent_sessions_delete_archived_after_days: None,
             session_notifications_enabled: true,
             agent_session_defaults: SessionDefaults::default(),
             agent_session_naming: SessionNaming::default(),
@@ -681,6 +687,19 @@ impl Default for Settings {
             pull_requests_refresh_open_minutes: default_pull_requests_refresh_open_minutes(),
             pull_requests_refresh_closed_minutes: default_pull_requests_refresh_closed_minutes(),
         }
+    }
+}
+
+/// The periods, in days, after which archived sessions can be deleted.
+pub const ARCHIVED_SESSION_DAYS: [u32; 3] = [14, 30, 90];
+
+impl Settings {
+    /// The days an archived session is kept unused before it is deleted, or
+    /// `None` to keep it. A saved number that is not one Automatic offers,
+    /// such as 0 typed by hand, also keeps it: a deleted session cannot be
+    /// brought back.
+    pub fn archived_session_days(&self) -> Option<u32> {
+        self.agent_sessions_delete_archived_after_days.filter(|days| ARCHIVED_SESSION_DAYS.contains(days))
     }
 }
 
@@ -1556,6 +1575,22 @@ mod tests {
         s.agent_sessions_archive_removes_worktree = false;
         write_at(dir.path(), &s).expect("write");
         assert!(!read_at(dir.path()).expect("read").agent_sessions_archive_removes_worktree);
+    }
+
+    #[test]
+    fn archived_sessions_are_kept_until_the_user_picks_an_offered_period() {
+        let dir = tmp();
+        // A settings.json from before the setting has no such field.
+        let raw = r#"{"sync_mode":"symlink","agent_sessions_enabled":true}"#;
+        fs::write(settings_path(dir.path()), raw).expect("write legacy");
+        assert_eq!(read_at(dir.path()).expect("read").archived_session_days(), None);
+
+        let mut s = Settings::default();
+        for (saved, used) in [(None, None), (Some(0), None), (Some(1), None), (Some(14), Some(14)), (Some(90), Some(90))] {
+            s.agent_sessions_delete_archived_after_days = saved;
+            write_at(dir.path(), &s).expect("write");
+            assert_eq!(read_at(dir.path()).expect("read").archived_session_days(), used);
+        }
     }
 
     #[test]

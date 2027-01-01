@@ -83,6 +83,7 @@ import SessionDot from "./SessionDot";
 import EngineMessageCard, { OrchestratorMessageCard, SubagentMessageCard, type EngineLinks } from "./EngineMessageCard";
 import UserBubble from "./UserBubble";
 import NoticeLine from "./NoticeLine";
+import MoveRequestCard from "./MoveRequestCard";
 import SessionRequestCard from "./SessionRequestCard";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
 import { addAttachments, type ComposerAttachment } from "./attachments";
@@ -95,6 +96,9 @@ import SessionFileRefActions from "./SessionFileRefActions";
 import SubagentGroup, { revealSubagent } from "./SubagentGroup";
 import UsageBars from "./UsageBars";
 import VerbositySelect from "./VerbositySelect";
+import ServerStartCard from "./ServerStartCard";
+import WorkTypeRequestCard from "./WorkTypeRequestCard";
+import WorkTypeSelect from "./WorkTypeSelect";
 import { useFileDrop } from "./useFileDrop";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
@@ -162,6 +166,7 @@ export default function SessionPanel({
   onResume,
   onRestartTurn,
   onSetPaused,
+  onSetWorkType,
   onArchive,
   onRename,
   aboveComposer = null,
@@ -229,6 +234,10 @@ export default function SessionPanel({
    * Settles once that is done or has failed. Undefined hides both, as for
    * an orchestrator run. */
   onSetPaused?: (paused: boolean) => Promise<void>;
+  /** Switch the session to the work type with this id, which sends its agent
+   * the new instructions. Settles once that is done or has failed. Undefined
+   * shows the type without a picker, as for an orchestrator run. */
+  onSetWorkType?: (workType: string) => Promise<void>;
   /** Archive this session, from the Next Step bar. */
   onArchive: () => void;
   /** Give this session a new name. */
@@ -259,7 +268,7 @@ export default function SessionPanel({
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [memoryText, setMemoryText] = useState<string | null>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
-  const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest } = useFollowLatest(conversationRef);
+  const { following, onScroll, onWheel, onKeyDown, follow, jumpToLatest, stopFollowing } = useFollowLatest(conversationRef);
   const running = session.running && !view.exited;
   // A session that moved project or switched agent has no CLI session yet;
   // Resume starts a new one, and the next message hands over.
@@ -458,6 +467,22 @@ export default function SessionPanel({
     setSettingPause(true);
     void onSetPaused(next).finally(() => setSettingPause(false));
   };
+  const [settingWorkType, setSettingWorkType] = useState(false);
+  const pickWorkType = (workType: string) => {
+    if (!onSetWorkType || settingWorkType) return;
+    jumpToLatest();
+    setSettingWorkType(true);
+    void onSetWorkType(workType).finally(() => setSettingWorkType(false));
+  };
+  // The switch is a message: it would end a pause, and stop a Cursor turn.
+  const workTypeBlocked = !running
+    ? "Resume the session to change its work type."
+    : session.paused
+      ? "The session is paused. Restart it to change its work type."
+      : !canStartTurn && !canSteer
+        ? "You can change the work type when the agent finishes its turn."
+        : null;
+  const canSetWorkType = workTypeBlocked === null && !settingWorkType;
   const hasWork = turnRunning || (running && (subagentsRunning.length > 0 || session.backgroundTasks > 0 || session.retryPending === true));
   const pausable = onSetPaused !== undefined && hasWork && !session.paused && !session.onHold && !settingPause;
   const nextStepWanted =
@@ -568,7 +593,7 @@ export default function SessionPanel({
   // settles after the turn's end has scrolled, so it would land out of view.
   useEffect(() => {
     follow();
-  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.turnActive, nextStep]);
+  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.workTypeRequest, view.serverStarts, view.turnActive, nextStep]);
   // An error answers something the user did, and shows below the last
   // message. Out of view, their click would seem to do nothing, so it is
   // shown even when they were reading earlier text.
@@ -766,6 +791,26 @@ export default function SessionPanel({
                   onAnswer={(answer) => onAnswerSessionRequest(pending.request, answer)}
                 />
               ))}
+              {view.moveRequest && (
+                <MoveRequestCard
+                  key={view.moveRequest.requestId}
+                  sessionId={session.id}
+                  request={view.moveRequest}
+                  mode={mode}
+                  working={view.turnActive}
+                />
+              )}
+              {view.workTypeRequest && (
+                <WorkTypeRequestCard
+                  key={view.workTypeRequest.requestId}
+                  sessionId={session.id}
+                  request={view.workTypeRequest}
+                  blocked={workTypeBlocked}
+                />
+              )}
+              {view.serverStarts.map((request) => (
+                <ServerStartCard key={request.requestId} sessionId={session.id} request={request} />
+              ))}
               {compacting && (
                 <p className="flex items-center gap-2 text-[13px] text-text-muted">
                   <Loader2 size={13} className="animate-spin" />
@@ -918,7 +963,10 @@ export default function SessionPanel({
               left={
                 <>
                   <FooterLabel icon={<Folder size={13} className="shrink-0" />}>{orchestratorScope ?? projectName}</FooterLabel>
-                  {session.workType && (
+                  {onSetWorkType && (
+                    <WorkTypeSelect name={session.workType?.name ?? null} onChange={pickWorkType} disabled={!canSetWorkType} />
+                  )}
+                  {!onSetWorkType && session.workType && (
                     <FooterLabel icon={<Briefcase size={13} className="shrink-0" />} title={`Work type: ${session.workType.name}`}>
                       {session.workType.name}
                     </FooterLabel>
@@ -990,7 +1038,7 @@ export default function SessionPanel({
           changes={orchestratorScope === null ? { sessionId: session.id, projectKey: session.project, agent: session.agent, repositories: session.repositories, turnActive: turnRunning } : null}
           subagents={sidebarSubagents(view.entries)}
           onShowSubagent={(id) => {
-            if (conversationRef.current) revealSubagent(conversationRef.current, id);
+            if (conversationRef.current && revealSubagent(conversationRef.current, id)) stopFollowing();
           }}
         >
           <PinnedPanels />
@@ -1003,6 +1051,7 @@ export default function SessionPanel({
           projectName={projectName}
           agent={agent}
           args={input}
+          onArgsChange={setInput}
           canRun={canStartTurn}
           blockedReason={
             running ? "Wait for the agent to finish its turn, then run a skill." : "This session has ended."
