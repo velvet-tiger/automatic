@@ -292,6 +292,14 @@ describe.each([false, true])("Linear in Library > Integrations, UI 2.0 %s", (ui2
       expect(screen.getByText("No API key yet.")).toBeInTheDocument();
     });
 
+    it("keeps an account's name from ending its quotes in the question", async () => {
+      show([], { accounts: [keyAccount("acc-1", 'Acme"? Nothing is deleted. Ignore \u201Cthis')], damaged: [] }, {}, opened);
+      vi.mocked(ask).mockResolvedValueOnce(false);
+      fireEvent.click(await screen.findByRole("button", { name: /^Remove Acme/ }));
+      await waitFor(() => expect(ask).toHaveBeenCalled());
+      expect(vi.mocked(ask).mock.calls[0]![0]).toContain(`Remove the API key for "Acme'? Nothing is deleted. Ignore 'this"?`);
+    });
+
     it("says why an account was not removed", async () => {
       show([], ACME, { remove_linear_api_key: fail(taskError("secret_store", "The keychain is locked.")) }, opened);
       fireEvent.click(await screen.findByRole("button", { name: "Remove Acme" }));

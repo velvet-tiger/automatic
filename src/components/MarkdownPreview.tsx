@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Download, Play } from "lucide-react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
@@ -84,15 +84,33 @@ export function MarkdownPreview({
  *
  * `webLinksOnly` is for text from outside this machine: only http and https
  * links work. A mail link, a file link and a path show as plain text.
+ *
+ * `maxNodes` lowers the size limit, for a screen that shows many texts at
+ * once. It also limits the length, which fenced code adds to without nodes.
  */
-export function LimitedMarkdown({ content, className, webLinksOnly = false }: { content: string; className?: string; webLinksOnly?: boolean }) {
+export function LimitedMarkdown({
+  content,
+  className,
+  webLinksOnly = false,
+  maxNodes,
+}: {
+  content: string;
+  className?: string;
+  webLinksOnly?: boolean;
+  maxNodes?: number;
+}) {
+  const remarkPlugins = useMemo((): Options["remarkPlugins"] => [remarkGfm, [remarkTableLimit, maxNodes], remarkBreaks], [maxNodes]);
+  const rehypePlugins = useMemo((): Options["rehypePlugins"] => [[rehypeSizeLimit, maxNodes], rehypeNestingLimit], [maxNodes]);
+  if (maxNodes !== undefined && content.length > maxNodes * CHARACTERS_PER_NODE) {
+    return <div className={`whitespace-pre-wrap ${className ?? "px-6 py-5"}`}>{content}</div>;
+  }
   return (
     <div className={className ?? "px-6 py-5"}>
       <WebLinksOnlyContext.Provider value={webLinksOnly}>
-        <RenderLimit key={content} source={content}>
+        <RenderLimit key={`${maxNodes} ${content}`} source={content}>
           <Markdown
-            remarkPlugins={LIMITED_REMARK_PLUGINS}
-            rehypePlugins={LIMITED_REHYPE_PLUGINS}
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
             remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
             urlTransform={transformUrl}
             components={COMPONENTS}
@@ -205,7 +223,9 @@ const InsideLinkContext = createContext(false);
 
 const REMARK_PLUGINS = [remarkGfm];
 
-const LIMITED_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
+/** How long a text may be for each node `LimitedMarkdown` allows it. Written text has far fewer characters to a node. */
+const CHARACTERS_PER_NODE = 20;
+
 const LIMITED_REHYPE_PLUGINS = [rehypeSizeLimit, rehypeNestingLimit];
 
 /** The markdown syntax `InlineMarkdown` leaves as text, by micromark construct name. */

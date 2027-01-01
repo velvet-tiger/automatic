@@ -113,11 +113,24 @@ describe.each([false, true])("Tasks area, UI 2.0 %s", (ui2) => {
       expect(drawer.getByText(text)).toBeInTheDocument();
     }
     expect(drawer.getByText("This task has older comments. Open it in Linear to read them.")).toBeInTheDocument();
+    // Read only: nothing here changes the task, not even a control that is turned off.
+    expect(drawer.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Open in Linear", "Close"]);
+    for (const role of ["textbox", "combobox", "listbox", "checkbox"]) expect(drawer.queryByRole(role)).toBeNull();
     fireEvent.click(drawer.getByRole("button", { name: "Open in Linear" }));
     expect(openUrl).toHaveBeenCalledWith("https://linear.app/acme/issue/A-1");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("complementary")).toBeNull();
     expect(button("Fix the cart")).toHaveFocus();
+  });
+
+  it("still says why the list is not read after a task met a rate limit and its drawer closed", async () => {
+    const until = new Date(Date.now() + 60 * 60_000).toISOString();
+    show({ read_project_task: fail(taskError("rate_limited", "Linear asks Automatic to wait.", until)) });
+    fireEvent.click(await screen.findByText("Fix the cart"));
+    await waitFor(() => expect(button("Refresh")).toBeDisabled());
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Showing tasks from .*Linear asks Automatic to wait\./);
   });
 
   it("shows the first task beside the list, and does not read another for each letter typed", async () => {
@@ -159,6 +172,27 @@ describe.each([false, true])("Tasks area, UI 2.0 %s", (ui2) => {
     expect(screen.getByText("Fix the cart")).toBeInTheDocument();
     fireEvent.click(button("Try again"));
     await waitFor(() => expect(calls("list_project_tasks")).toHaveLength(3));
+  });
+
+  it("keeps the last list, its age and the reason when the tracker cannot be read on opening again", async () => {
+    const old = { list_project_tasks: taskList(TASKS, { fetched_at: new Date(Date.now() - 5 * 60_000).toISOString() }) };
+    const { unmount } = show(old);
+    await screen.findByText("Fix the cart");
+    unmount();
+    let broken = true;
+    show({
+      ...old,
+      read_project_task_tracker: () => (broken ? Promise.reject(taskError("failed", "The project's file is in use.")) : TRACKER),
+    });
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Showing tasks from 5 min ago. The project's file is in use.");
+    expect(screen.getByText("Fix the cart")).toBeInTheDocument();
+
+    broken = false;
+    await waitFor(() => expect(button("Try again")).toBeEnabled());
+    fireEvent.click(button("Try again"));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByText("Fix the cart")).toBeInTheDocument();
   });
 
   it("keeps the list and turns Refresh off during a rate limit", async () => {

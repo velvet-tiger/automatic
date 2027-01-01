@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { ReactNode } from "react";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { taskList, TRACKER } from "../../../plugins/tasks/fixtures";
 import { clearTasks } from "../../../plugins/tasks/tasksStore";
 import { refreshPlugins } from "../../../plugins/usePlugin";
 import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
@@ -104,7 +105,8 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
 /** Set the Enable agents setting, the Dev Servers, GitHub, Git, Scripts and Tasks plugins, and load them. */
 async function setAgents(enabled: boolean, servers = false, pulls = false, git = false, scripts = false, tasks = false) {
   mockInvoke({
-    read_project_task_tracker: null,
+    read_project_task_tracker: tasks ? TRACKER : null,
+    list_project_tasks: taskList([]),
     list_linear_key_accounts: { accounts: [], damaged: [] },
     read_settings: { agent_sessions_enabled: enabled },
     list_app_plugins: [
@@ -169,12 +171,16 @@ describe("the Tasks area", () => {
 
   it("sits before Settings, and goes with its reads when the plugin is turned off", async () => {
     await setAgents(false, false, false, false, false, true);
+    vi.useFakeTimers();
     renderAreas({ area: "tasks" });
     const names = within(screen.getByRole("group", { name: "Project area" })).getAllByRole("button").map((b) => b.textContent);
     expect(names).toEqual(["Tasks", "Settings"]);
-    await vi.waitFor(() => expect(taskCalls()).toContain("read_project_task_tracker"));
+    const lists = () => taskCalls().filter((command) => command === "list_project_tasks").length;
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(lists()).toBe(1);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(lists()).toBe(2);
 
-    vi.useFakeTimers();
     await setAgents(false);
     invokeMock.mockClear();
     await act(async () => {

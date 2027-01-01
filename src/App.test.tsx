@@ -11,6 +11,8 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "./l
 import { loadAgentMapEnabled, resetAgentMapEnabledForTests } from "./lib/agentMapSetting";
 import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
 import { refreshPlugins, resetPluginsForTests } from "./plugins/usePlugin";
+import { clearTasks, projectTasks, refreshTasks } from "./plugins/tasks/tasksStore";
+import { task, taskList } from "./plugins/tasks/fixtures";
 import type { ScopeKeysState } from "./lib/sessionScope";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
 import { INBOX_STORAGE_KEY } from "./plugins/github-prs/inboxStore";
@@ -293,9 +295,14 @@ describe("App Workspace navigation", () => {
     expect(screen.getByRole("heading", { name: "Integrations page" })).toBeInTheDocument();
   });
 
-  it("offers no way back to Tasks once the plugin is off", async () => {
+  it("offers no way back to Tasks once the plugin is off, and drops the tasks it read", async () => {
     const plugins = (tasks: boolean) =>
-      mockInvoke({ ...appRoutes(false, false, true), list_app_plugins: [{ id: "tasks", enabled: tasks }] });
+      mockInvoke({
+        ...appRoutes(false, false, true),
+        list_app_plugins: [{ id: "tasks", enabled: tasks }],
+        list_project_tasks: taskList([task("A-1")]),
+      });
+    clearTasks();
     plugins(true);
     await act(() => refreshPlugins());
     render(<App />);
@@ -303,9 +310,12 @@ describe("App Workspace navigation", () => {
     await openFromTree("key-a");
     fireEvent.click(screen.getByRole("button", { name: "manage keys" }));
     expect(screen.getByText("tasks project: key-a")).toBeInTheDocument();
+    await act(() => refreshTasks("key-a", { asked: true }));
+    expect(projectTasks("key-a").list).not.toBeNull();
     plugins(false);
     await act(() => refreshPlugins());
     expect(screen.getByText("tasks project: none")).toBeInTheDocument();
+    expect(projectTasks("key-a").list).toBeNull();
   });
 
   it("keeps the project tree one width in every area, activates sessions only in a Sessions area, and never remounts the tree", async () => {

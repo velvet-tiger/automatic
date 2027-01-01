@@ -41,7 +41,11 @@ export function TasksView({
 }) {
   useTasksRefresh(projectKey);
   useTick(AGE_TICK_MS);
-  const { list, loading, error, hold, open } = useProjectTasks(projectKey);
+  const { list, loading, error: listError, trackerError, hold, open } = useProjectTasks(projectKey);
+  const limited = hold?.kind === "rate" && hold.until > Date.now();
+  // A hold that the open task met stops the list too, so its reason shows here.
+  const held = limited || hold?.kind === "keychain" ? (hold?.error ?? null) : null;
+  const error = listError ?? held ?? trackerError;
   const { accounts } = useLinearAccounts();
   const [layout, setLayout] = useState(loadTaskLayout);
   const [view, setView] = useState<TaskView>("mine");
@@ -76,7 +80,6 @@ export function TasksView({
   };
   const refresh = () => void refreshTasks(projectKey, { asked: true });
   const otherAccount = (accounts?.accounts ?? []).some((account) => account.id !== tracker.account);
-  const limited = hold?.kind === "rate" && hold.until > Date.now();
   const shownTask = open !== null && open.id === shownId ? open : null;
   const row = list?.tasks.find((task) => task.id === shownId) ?? null;
   const detail = shownTask !== null && (

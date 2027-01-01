@@ -85,6 +85,39 @@ describe("reading the list", () => {
   });
 });
 
+describe("reading the tracker again", () => {
+  it("keeps the tracker and its list when that fails, and after a retry that works", async () => {
+    await loaded();
+    routes({ read_project_task_tracker: fail(taskError("failed")) });
+    await loadTracker(KEY);
+    const kept = { tracker: { status: "chosen", tracker: TRACKER }, list: LIST };
+    expect(projectTasks(KEY)).toMatchObject({ ...kept, trackerError: taskError("failed") });
+
+    routes({ list_project_tasks: fail(taskError("unreachable")) });
+    await refreshTasks(KEY, { asked: true });
+    expect(projectTasks(KEY)).toMatchObject({ ...kept, trackerError: null, error: taskError("unreachable") });
+    const reads = count("read_project_task_tracker");
+    await refreshTasks(KEY, { asked: true });
+    expect(count("read_project_task_tracker")).toBe(reads);
+  });
+
+  it("clears the list when the retry finds another tracker", async () => {
+    await loaded();
+    routes({ read_project_task_tracker: fail(taskError("failed")) });
+    await loadTracker(KEY);
+    routes({ read_project_task_tracker: OTHER });
+    await loadTracker(KEY);
+    expect(projectTasks(KEY)).toMatchObject({ tracker: { status: "chosen", tracker: OTHER }, trackerError: null, list: null });
+  });
+
+  it("asks for a new choice when the saved settings are damaged", async () => {
+    await loaded();
+    routes({ read_project_task_tracker: fail(taskError("unreadable_settings")) });
+    await loadTracker(KEY);
+    expect(projectTasks(KEY).tracker).toEqual({ status: "failed", error: taskError("unreadable_settings") });
+  });
+});
+
 describe("late answers", () => {
   it.each(["resolve", "reject"] as const)("ignores one for the tracker the project left (%s)", async (how) => {
     const late = deferred<TaskList>();
@@ -103,6 +136,36 @@ describe("late answers", () => {
     else late.reject(taskError("rate_limited"));
     await read;
     expect(projectTasks(KEY)).toMatchObject({ list: next, error: null, hold: null });
+  });
+
+  it.each([
+    ["the key is another user's", () => replaceAccountKey(keyAccount("acc-1"), "k"), null],
+    ["the account is removed", () => removeAccount("acc-1"), LIST],
+  ])("ignores one asked for before %s", async (_name, change, kept) => {
+    const late = deferred<TaskList>();
+    await loaded();
+    routes({
+      list_project_tasks: () => late.promise,
+      replace_linear_api_key: keyAccount("acc-1", "Acme", { user: { id: "ana", name: "Ana" } }),
+      remove_linear_api_key: { projects: [], warning: null },
+    });
+    const read = refreshTasks(KEY, { asked: false });
+    await change();
+    late.resolve(taskList([task("OLD-1")]));
+    await read;
+    expect(projectTasks(KEY).list).toBe(kept);
+  });
+
+  it("gives an answer only to the project it was asked for", async () => {
+    const late = deferred<TaskList>();
+    const other = taskList([task("B-1")]);
+    routes({ list_project_tasks: (args: InvokeArgs) => (args?.project === KEY ? late.promise : other) });
+    const read = refreshTasks(KEY, { asked: true });
+    await refreshTasks("key-b", { asked: true });
+    late.resolve(LIST);
+    await read;
+    expect(projectTasks("key-b").list).toBe(other);
+    expect(projectTasks(KEY).list).toBe(LIST);
   });
 
   it("ignores the detail of a task the user left", async () => {

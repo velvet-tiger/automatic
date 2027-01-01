@@ -63,17 +63,17 @@ export function rehypeNestingLimit() {
 
 /**
  * Remark plugin, for use after `remark-gfm`: throw a `RangeError` when the
- * tables would fill more than `MAX_NODES` cells. The step to HTML creates the
+ * tables would fill more than `max` cells. The step to HTML creates the
  * padded cells, and a 31 KB table can use all memory there.
  */
-export function remarkTableLimit() {
+export function remarkTableLimit(max: number = MAX_NODES) {
   return (tree: MarkdownRoot) => {
     const pending: MarkdownContent[] = [...tree.children];
     let cells = 0;
     for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
       if (node.type === "table") {
         cells += (node.children[0]?.children.length ?? 0) * node.children.length;
-        if (cells > MAX_NODES) throw new RangeError(`The tables have more than ${MAX_NODES} cells.`);
+        if (cells > max) throw new RangeError(`The tables have more than ${max} cells.`);
       } else if ("children" in node) {
         for (const child of node.children) pending.push(child);
       }
@@ -81,14 +81,14 @@ export function remarkTableLimit() {
   };
 }
 
-/** Rehype plugin, for use before the costly plugins: throw a `RangeError` when the tree has more than `MAX_NODES` nodes. */
-export function rehypeSizeLimit() {
+/** Rehype plugin, for use before the costly plugins: throw a `RangeError` when the tree has more than `max` nodes. */
+export function rehypeSizeLimit(max: number = MAX_NODES) {
   return (tree: Root) => {
     const pending: RootContent[] = [...tree.children];
     let count = 0;
     for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
       count += 1;
-      if (count > MAX_NODES) throw new RangeError(`The text makes more than ${MAX_NODES} nodes.`);
+      if (count > max) throw new RangeError(`The text makes more than ${max} nodes.`);
       if (node.type === "element") for (const child of node.children) pending.push(child);
     }
   };

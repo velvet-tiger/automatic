@@ -61,10 +61,10 @@ export function TaskDetailPane({
                 {detail.comments.length === 0 && <p className="text-[12px] text-text-muted">No comments.</p>}
                 {commentThreads(detail.comments).map(({ comment, replies }) => (
                   <div key={comment.id} className={`${BOX} px-4 py-2.5 space-y-3`}>
-                    <Comment comment={comment} />
+                    <Comment comment={comment} sharedBy={detail.comments.length} />
                     {replies.map((reply) => (
                       <div key={reply.id} className="ml-3 border-l border-border-strong/40 ui2:border-line pl-3">
-                        <Comment comment={reply} />
+                        <Comment comment={reply} sharedBy={detail.comments.length} />
                       </div>
                     ))}
                   </div>
@@ -109,7 +109,8 @@ function Facts({ task, narrow }: { task: Task; narrow: boolean }) {
   );
 }
 
-function Comment({ comment }: { comment: TaskComment }) {
+/** @param sharedBy how many comments share the size limit */
+function Comment({ comment, sharedBy }: { comment: TaskComment; sharedBy: number }) {
   return (
     <article className="text-[12px]">
       <p className="text-[11px] text-text-muted">
@@ -119,7 +120,7 @@ function Comment({ comment }: { comment: TaskComment }) {
           {age(comment.created_at)}
         </time>
       </p>
-      <TaskText text={comment.body} />
+      <TaskText text={comment.body} sharedBy={sharedBy} />
     </article>
   );
 }

@@ -45,6 +45,8 @@ export interface OpenTask {
 
 export interface ProjectTasks {
   tracker: TrackerState;
+  /** Why the chosen tracker could not be read again. It stays in use, with its list, until a read says otherwise. */
+  trackerError: TaskError | null;
   /** The last list that was read, or null. */
   list: TaskList | null;
   loading: boolean;
@@ -58,6 +60,7 @@ export interface ProjectTasks {
 
 const EMPTY: ProjectTasks = {
   tracker: { status: "loading" },
+  trackerError: null,
   list: null,
   loading: false,
   error: null,
@@ -119,6 +122,7 @@ function startOver(entry: Entry, patch: Partial<ProjectTasks>): void {
 function adoptTracker(entry: Entry, tracker: TaskTracker | null): void {
   startOver(entry, {
     tracker: tracker === null ? { status: "none" } : { status: "chosen", tracker },
+    trackerError: null,
     list: null,
     error: null,
     open: null,
@@ -150,15 +154,24 @@ function activeHold({ hold }: ProjectTasks): Hold | null {
 
 // ── Reading ──────────────────────────────────────────────────────────────────
 
-/** Read which tracker the project uses. Another one than before clears what it gave. Never rejects. */
+/**
+ * Read which tracker the project uses. Another one than before clears what it
+ * gave. A failed read keeps a chosen tracker and its list, unless the saved
+ * settings are damaged and need a new choice. Never rejects.
+ */
 export async function loadTracker(key: string): Promise<void> {
   const entry = entryOf(key);
   const version = entry.version;
   try {
     const tracker = await readTracker(key);
-    if (isCurrent(key, entry, version) && !isSameTracker(entry.state.tracker, tracker)) adoptTracker(entry, tracker);
-  } catch (error: unknown) {
-    if (isCurrent(key, entry, version)) change(entry, { tracker: { status: "failed", error: toTaskError(error) } });
+    if (!isCurrent(key, entry, version)) return;
+    if (!isSameTracker(entry.state.tracker, tracker)) adoptTracker(entry, tracker);
+    else if (entry.state.trackerError !== null) change(entry, { trackerError: null });
+  } catch (raised: unknown) {
+    if (!isCurrent(key, entry, version)) return;
+    const error = toTaskError(raised);
+    if (entry.state.tracker.status === "chosen" && error.kind !== "unreadable_settings") change(entry, { trackerError: error });
+    else change(entry, { tracker: { status: "failed", error }, trackerError: null });
   }
 }
 
@@ -166,10 +179,12 @@ export async function loadTracker(key: string): Promise<void> {
  * Read the list, then the open task. Callers that arrive while a read runs
  * share it, and nothing is sent while a hold is active. `asked` is for a read
  * the user started, by opening Tasks or pressing Refresh: only that ends a
- * keychain hold. Never rejects.
+ * keychain hold. After a failed read of the tracker, each call reads that
+ * again too: it is a local file, so no hold applies to it. Never rejects.
  */
 export function refreshTasks(key: string, { asked }: { asked: boolean }): Promise<void> {
   const entry = entryOf(key);
+  if (entry.state.trackerError !== null) void loadTracker(key);
   if (entry.running !== null) return entry.running;
   const hold = activeHold(entry.state);
   if (hold !== null && !(asked && hold.kind === "keychain")) return Promise.resolve();

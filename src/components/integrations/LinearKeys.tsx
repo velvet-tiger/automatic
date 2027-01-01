@@ -13,11 +13,14 @@ import { LIST_BOX, REMOVE_BUTTON, ROW_BUTTON, SECTION_LABEL } from "./styles";
 
 const LOST_PROJECTS = "Projects that use it stop showing tasks until you choose another account.";
 
+/** A name for use between double quotes, which one of its own could end early. */
+const quoted = (name: string) => `"${dialogName(name).replace(/["\u201C-\u201F\u00AB\u00BB\uFF02]/g, "'")}"`;
+
 /** What removing an account does. A damaged one, which is null, has no name to show. */
 function removeQuestion(account: KeyAccount | null): string {
   return account === null
     ? `Remove this damaged Linear account?\n\nAutomatic cannot read its name. It deletes the saved key and cannot get it back. ${LOST_PROJECTS}`
-    : `Remove the API key for "${dialogName(account.label)}"?\n\nAutomatic deletes it from your keychain and cannot get it back. ${LOST_PROJECTS}`;
+    : `Remove the API key for ${quoted(account.label)}?\n\nAutomatic deletes it from your keychain and cannot get it back. ${LOST_PROJECTS}`;
 }
 
 function removedNotice({ projects, warning }: RemovedKeyAccount): string | null {

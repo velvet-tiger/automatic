@@ -38,6 +38,33 @@ function show(where: "description" | "comment") {
   );
 }
 
+describe("a task with many costly comments", () => {
+  // Under the limits for one text: 150 columns, which every short row is padded to.
+  const table = `${"|a".repeat(150)}\n${"|-".repeat(150)}\n${"|b\n".repeat(160)}`;
+  const showComments = (bodies: string[]) => {
+    const detail = detailOf(task("A-1"), { comments: bodies.map((body, index) => comment(`c${index}`, { body })) });
+    return render(
+      <TaskDetailPane task={null} open={{ id: "id-A-1", detail, loading: false, error: null }} otherAccount={false} onStep={() => {}} />,
+    );
+  };
+
+  it("shows them as written, and a small one still as markdown", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { container } = showComments([...Array.from({ length: 30 }, () => table), "**small**"]);
+    expect(container.querySelectorAll("td")).toHaveLength(0);
+    expect(container.textContent).toContain("|a|a|a");
+    expect(container.querySelector("strong")).toHaveTextContent("small");
+    vi.mocked(console.error).mockRestore();
+  });
+
+  it("counts long code too, and keeps its line breaks", () => {
+    const code = `\`\`\`\n${"const a = 1;\n".repeat(2000)}\`\`\``;
+    const { container } = showComments(Array.from({ length: 30 }, () => code));
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.querySelector(".whitespace-pre-wrap")).toHaveTextContent("const a = 1;");
+  });
+});
+
 describe.each(["description", "comment"] as const)("hostile markdown in a %s", (where) => {
   beforeEach(() => vi.mocked(openUrl).mockClear());
 

@@ -330,12 +330,12 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 **Rules to keep**
 
 - Tasks are held in memory only. Nothing about a task is written to disk or browser storage. Only the last layout, List or Table, is saved.
-- A failed read keeps the last list, with its age and the reason. It never shows as an empty list.
+- A failed read keeps the last list, with its age and the reason. It never shows as an empty list. This includes a failed read of the project's tracker setting.
 - Automatic reads when Tasks opens, when the window gets focus, on Refresh, and every minute while Tasks shows. It does not read before a rate limit ends. After a keychain failure, only the user starts the next read, because a read can show the keychain dialog again.
 - An answer for a tracker, account or key that is no longer in use is dropped.
 - `integrations-changed` is sent when a key command fails too. It may only reload the list of accounts.
 - A key exists in the screens only as the value of one password field. Never put it in React state, a store, a log, an error or a URL. `toTaskError` replaces every error it does not know, because Tauri's own text can repeat an argument.
-- Task text is untrusted. Show it with `LimitedMarkdown` and `webLinksOnly`: no raw HTML, no images loaded, and links only to `http` and `https`, in the system browser. The app's CSP allows remote images, so this component is the only barrier.
+- Task text is untrusted. Show it with `LimitedMarkdown` and `webLinksOnly`: no raw HTML, no images loaded, and links only to `http` and `https`, in the system browser. The app's CSP allows remote images, so this component is the only barrier. A task's comments share one size limit, so many costly ones cannot freeze the window. Text over the limit shows as written.
 
 ## Dev Servers: agent sessions
 
