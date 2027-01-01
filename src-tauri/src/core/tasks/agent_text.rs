@@ -128,6 +128,12 @@ fn shown(data: &Value) -> String {
     HIDDEN.replace_all(&format!("{data:#}"), |found: &regex::Captures| escaped(&found[0])).into_owned()
 }
 
+/// `text` without the characters that do not show, for a name that is shown
+/// beside a button. They could make it read as another one.
+pub(super) fn without_hidden(text: &str) -> String {
+    HIDDEN.replace_all(text, "").into_owned()
+}
+
 fn escaped(text: &str) -> String {
     text.encode_utf16().map(|unit| format!("\\u{unit:04x}")).collect()
 }

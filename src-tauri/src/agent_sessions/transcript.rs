@@ -171,6 +171,11 @@ pub struct SessionRecord {
     /// the task. `None` in records saved before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_link: Option<crate::core::tasks::TaskLink>,
+    /// RFC 3339. When `task_link` was made, so a pull request that was open
+    /// before then does not change the task's status. `None` without a link,
+    /// and for a link made before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_linked_at: Option<String>,
     /// The work type the user chose or last switched to, with its text as it was then, so a
     /// resume or a change of agent keeps it after the type is edited or
     /// deleted. `None` for General, and in records saved before it existed.
@@ -362,7 +367,7 @@ impl TranscriptStore {
     }
 
     /// Save `record` as a launch does. The saved record's `title`,
-    /// `title_from_message` and `task_link` win over `record`'s, since a
+    /// `title_from_message`, `task_link` and `task_linked_at` win over `record`'s, since a
     /// model's name, a rename or a link made while the session was stopped is
     /// saved there, and the copy the launch holds may be older. A session with no readable saved record
     /// is saved as it is. The read and the save happen under the record lock.
@@ -381,6 +386,7 @@ impl TranscriptStore {
                 title: saved.title,
                 title_from_message: saved.title_from_message,
                 task_link: saved.task_link,
+                task_linked_at: saved.task_linked_at,
                 ..record.clone()
             },
             None => record.clone(),
@@ -691,6 +697,7 @@ impl SessionRecord {
             requested_by: None,
             external_ref: None,
             task_link: None,
+            task_linked_at: None,
             work_type: None,
             orchestrator_run: None,
             reviews: None,
@@ -782,6 +789,15 @@ impl SessionRecord {
     /// first message. A model's name no longer replaces it.
     pub fn renamed(&self, title: &str) -> SessionRecord {
         SessionRecord { title: Some(title.to_string()), title_from_message: false, ..self.clone() }
+    }
+
+    /// The record linked to `link` at `now`, in place of any other task, or
+    /// to none. The same link again keeps its time.
+    pub fn linked_to(&self, link: Option<crate::core::tasks::TaskLink>, now: &str) -> SessionRecord {
+        if self.task_link == link {
+            return self.clone();
+        }
+        SessionRecord { task_linked_at: link.is_some().then(|| now.to_string()), task_link: link, ..self.clone() }
     }
 
     /// The record taken off hold: no longer held, by no one, for no
@@ -916,10 +932,7 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             complete_override: *complete,
             ..record.clone()
         }),
-        SessionEvent::TaskLinkChanged { link } if record.task_link != *link => Some(SessionRecord {
-            task_link: link.clone(),
-            ..record.clone()
-        }),
+        SessionEvent::TaskLinkChanged { link } if record.task_link != *link => Some(record.linked_to(link.clone(), now)),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
             permission_mode: *mode,
             ..record.clone()
@@ -1129,6 +1142,7 @@ mod tests {
             requested_by: None,
             external_ref: None,
             task_link: None,
+            task_linked_at: None,
             work_type: None,
             orchestrator_run: None,
             reviews: None,
@@ -2112,5 +2126,37 @@ mod tests {
         assert_eq!(named["type"], "inRepository");
         assert_eq!(named["repository"], "crm");
         assert_eq!(named["event"]["type"], "completeMarked");
+    }
+
+    #[test]
+    fn a_link_keeps_the_time_it_was_made() {
+        let link = |task: &str| {
+            let (tracker, account, key) = ("linear".into(), "a1".into(), "SHOP-142".into());
+            Some(crate::core::tasks::TaskLink { tracker, account, task_id: task.into(), key })
+        };
+        let first = over_repositories().linked_to(link("t1"), "then");
+        assert_eq!(first.task_linked_at.as_deref(), Some("then"));
+        assert_eq!(first.linked_to(link("t1"), "now"), first, "the same link");
+        assert_eq!(first.linked_to(link("t2"), "now").task_linked_at.as_deref(), Some("now"));
+        assert_eq!(first.linked_to(None, "now").task_linked_at, None);
+        // A record an older version saved has no time.
+        let mut old = serde_json::to_value(&first).unwrap();
+        old.as_object_mut().unwrap().remove("taskLinkedAt").expect("the field");
+        let old: SessionRecord = serde_json::from_value(old).unwrap();
+        assert_eq!((old.task_linked_at, old.task_link), (None, link("t1")));
+    }
+
+    #[test]
+    fn an_event_of_a_later_version_is_skipped_and_keeps_its_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        store.append_event(ID, &SavedEvent { seq: 1, event: SessionEvent::TurnStarted }).unwrap();
+        let path = store.transcript_path(ID).unwrap();
+        let later = r#"{"seq":2,"event":{"type":"fromALaterVersion","id":"x"}}"#;
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}{later}\n")).unwrap();
+        assert_eq!(store.last_seq(ID).unwrap(), 2);
+        let seen: Vec<_> = store.read_events(ID).unwrap().into_iter().map(|saved| saved.event).collect();
+        assert_eq!(seen, [SessionEvent::TurnStarted]);
     }
 }

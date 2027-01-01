@@ -278,6 +278,11 @@ pub trait SessionControl: Send + Sync {
     /// What the hold cut off stays on the record. Sends nothing:
     /// [`super::tools::Toolbox::release_held`] tells it to carry on.
     fn release_worker(&self, session_id: String, by: String, reason: Option<HoldReason>) -> Pending<'_, ()>;
+    /// An orchestrator is about to merge session `session_id`'s branch. A
+    /// press of Merge by the user that still waits for it ends first.
+    fn merge_starts(&self, _session_id: String) -> Pending<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// End a worker if it runs and archive it.
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()>;
     /// After an archived worker's branch is merged, remove the worktree

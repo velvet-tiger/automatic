@@ -25,17 +25,23 @@ pub async fn github_clear_token() -> Result<GitHubStatus, String> {
     github::clear_token().await
 }
 
-/// Every open pull request involving the signed-in user.
+/// Every open pull request involving the signed-in user. One that a session
+/// opened for a task may change the task's status.
 #[tauri::command]
-pub async fn github_inbox() -> Result<Inbox, String> {
-    github::inbox().await
+pub async fn github_inbox(app: tauri::AppHandle) -> Result<Inbox, String> {
+    let inbox = github::inbox().await?;
+    super::task_status::pulls_listed(&app, &inbox.pulls);
+    Ok(inbox)
 }
 
 /// Every open pull request in the github.com repositories of the project
-/// with key `project` (see `ProjectTag::key`).
+/// with key `project` (see `ProjectTag::key`). As for [`github_inbox`], it
+/// may change a task's status.
 #[tauri::command]
-pub async fn github_project_pulls(project: String) -> Result<ProjectPulls, String> {
-    github::project_pulls(project).await
+pub async fn github_project_pulls(app: tauri::AppHandle, project: String) -> Result<ProjectPulls, String> {
+    let found = github::project_pulls(project).await?;
+    super::task_status::pulls_listed(&app, &found.pulls);
+    Ok(found)
 }
 
 /// One pull request's description, checks, reviews and merge options.

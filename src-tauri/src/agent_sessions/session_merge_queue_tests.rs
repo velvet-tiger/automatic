@@ -20,6 +20,9 @@ struct TestWork {
     events: Mutex<Vec<(String, SessionEvent)>>,
     sent: Mutex<Vec<(String, Vec<String>)>>,
     archived: Mutex<Vec<String>>,
+    /// The sessions with nothing left to merge: whether the merge was a new
+    /// one, and whether the box was ticked.
+    merged: Mutex<Vec<(String, bool, bool)>>,
     /// The queue in which the user presses "Archive when done" during each merge.
     archive_mid_merge: Mutex<Option<Arc<SessionMergeQueue>>>,
 }
@@ -80,11 +83,16 @@ impl QueueWork for TestWork {
         self.archived.lock().unwrap().push(session_id.into());
     }
 
+    async fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
+        let commit = crate::agent_sessions::task_moves::merged_commit(events);
+        self.merged.lock().unwrap().push((session_id.into(), commit.is_some(), tick.is_some()));
+    }
+
     fn changed(&self) {}
 }
 
 fn item(session: &str, work: QueuedBranch) -> QueueItem {
-    QueueItem { session_id: session.into(), work, added_at: "2026-12-23T00:00:00Z".into(), waiting: None, agent_can_fix: false, archive_after: false, repositories: Vec::new() }
+    QueueItem { session_id: session.into(), work, added_at: "2026-12-23T00:00:00Z".into(), waiting: None, agent_can_fix: false, archive_after: false, move_task: None, repositories: Vec::new() }
 }
 
 fn plain(session: &str, head: &str) -> QueueItem {
@@ -113,6 +121,7 @@ fn setup(sessions: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<SessionMerg
         events: Mutex::default(),
         sent: Mutex::default(),
         archived: Mutex::default(),
+        merged: Mutex::default(),
         archive_mid_merge: Mutex::default(),
     };
     (dir, queue, Arc::new(work))
@@ -214,6 +223,31 @@ async fn a_restart_goes_on_with_the_saved_queue_and_settles_what_was_merged() {
     assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
     assert_eq!(work.log(), ["one: nothing to do", "two: merged"]);
     assert!(queue.projects().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_ticked_box_goes_with_the_merge_that_finishes_the_work() {
+    let (dir, queue, work) = setup(&[("one", "a.txt", "one's\n"), ("conflict", "a.txt", "two's\n"), ("plain", "c.txt", "c\n")]);
+    let tick = MoveTask { task_id: "t1".into(), status_id: "done".into(), even_if_others_open: false };
+    for name in ["one", "conflict"] {
+        let queued = queue.items(PROJECT).unwrap().into_iter().find(|i| i.session_id == name).unwrap();
+        let ticked = QueueItem { move_task: Some(tick.clone()), ..queued };
+        assert!(queue.add(PROJECT, ticked.clone()).unwrap(), "the box changes the queue");
+        assert!(!queue.add(PROJECT, ticked).unwrap());
+    }
+    // A queue saved and read again keeps the box.
+    let queue = { drop(queue); queue_in(&dir) };
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(*work.merged.lock().unwrap(), [("one".to_string(), true, true), ("plain".to_string(), true, false)]);
+}
+
+#[tokio::test]
+async fn work_that_was_merged_before_names_no_new_merge() {
+    let (_dir, queue, work) = setup(&[("one", "b.txt", "b\n")]);
+    let first = queue.items(PROJECT).unwrap().remove(0);
+    assert!(matches!(work.repo.merge_when("one", &first.work, || true), QueueStep::Settled(SessionEvent::GitActed { .. })));
+    assert!(drain_pass(&queue, PROJECT, &work).await.unwrap());
+    assert_eq!(*work.merged.lock().unwrap(), [("one".to_string(), false, false)]);
 }
 
 /// Queue every session again, to be archived once merged.
@@ -464,6 +498,8 @@ impl QueueWork for ReleaseBlocked {
     }
 
     async fn archive(&self, _: &str) {}
+
+    async fn work_merged(&self, _: &str, _: &[SessionEvent], _: Option<MoveTask>) {}
 
     fn changed(&self) {}
 }

@@ -939,6 +939,9 @@ export type SessionEvent =
   | { type: "completeMarked"; complete: boolean | null }
   /** The user linked the session to a tracker task, or removed the link. */
   | { type: "taskLinkChanged"; link: TaskLink | null }
+  /** One step of a change of the status of the session's task in its
+   * tracker. Not shown in the chat. */
+  | ({ type: "taskStatusUpdated" } & TaskMove)
   /** The session messaged an orchestrator, or its agent said what it waits
    * for. The list shows it. Not shown in the chat. */
   | { type: "waitChanged"; wait: SessionWait }
@@ -1055,6 +1058,52 @@ export interface SessionEventPayload {
 export interface SavedEvent {
   seq: number;
   event: SessionEvent;
+}
+
+/** A status of a task, as a change names it. */
+export interface TaskStatusName {
+  id: string;
+  name: string;
+}
+
+/** What changes the status of a session's task. */
+export type TaskMoveTrigger = "start" | "pullRequest" | "merge" | "unknown";
+
+/** Where a change stands. `sending` as the last step means that the result is not known. */
+export type TaskMoveStep =
+  | "pressed"
+  | "withdrawn"
+  | "offered"
+  | "declined"
+  | "sending"
+  | "done"
+  | "alreadyThere"
+  | "skipped"
+  | "failed"
+  | "unconfirmed"
+  | "undoing"
+  | "undone"
+  | "undoFailed"
+  | "unknown";
+
+/**
+ * One step of a change of a task's status. Every step of one change has the
+ * same `id`, and the last one is where it stands. Mirrors `TaskMove` in
+ * `src-tauri/src/agent_sessions/task_move_log.rs`. `reason` is a code of
+ * `MoveReason` in `src-tauri/src/core/tasks/status_rules.rs`.
+ */
+export interface TaskMove {
+  id: string;
+  trigger: TaskMoveTrigger;
+  link: TaskLink;
+  step: TaskMoveStep;
+  reason?: string;
+  from?: TaskStatusName;
+  to?: TaskStatusName;
+  mergeCommit?: string;
+  commits?: { repository?: string; commit: string }[];
+  tick?: { taskId: string; statusId: string; evenIfOthersOpen?: boolean };
+  atMs: number;
 }
 
 /** The tracker task a session is linked to. Mirrors `TaskLink` in
@@ -4203,6 +4252,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "workStateChanged":
     case "completeMarked":
     case "taskLinkChanged":
+    case "taskStatusUpdated":
     case "waitChanged":
       // The title, the background tasks, the work state, the complete
       // mark and the wait live in the session list, not in the conversation.

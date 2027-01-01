@@ -910,6 +910,129 @@ fn a_tracker_needs_an_account_and_a_project_that_exist() {
     assert_eq!(read_task_tracker("app").expect("read"), Some(tracker(&setup.account.id)));
 }
 
+// ── 7. When statuses change ──────────────────────────────────────────────────
+
+fn updates() -> StatusUpdates {
+    read_status_updates("app").expect("read").expect("a tracker").1
+}
+
+#[test]
+fn a_project_that_never_chose_offers_the_default_statuses() {
+    let _setup = set_up(vec![]);
+    assert_eq!(updates(), StatusUpdates::default());
+    assert_eq!(updates().mode, StatusUpdateMode::Offer);
+    assert_eq!(updates().on_merge, EventTarget::Default);
+}
+
+#[test]
+fn status_settings_survive_a_save_and_stay_out_of_the_repository() {
+    let setup = set_up(vec![]);
+    let by_team = [("team-1".to_string(), "status-MARK".to_string())].into();
+    let chosen = StatusUpdates {
+        mode: StatusUpdateMode::Always,
+        on_pull_request: EventTarget::NoChange,
+        on_merge: EventTarget::Statuses { by_team },
+        ..Default::default()
+    };
+    let saved = save_status_updates("app", &chosen).expect("save");
+    assert!(saved.since.is_some());
+    assert_eq!(StatusUpdates { since: None, ..saved.clone() }, chosen);
+    // The same settings again are not a new choice.
+    assert_eq!(save_status_updates("app", &chosen).expect("again"), saved);
+    let mut edited = reread();
+    edited.local_task_tracker = None;
+    save(&edited);
+    save_task_tracker("app", Some(&tracker(&setup.account.id))).expect("the same account");
+    assert_eq!(updates(), saved);
+    assert!(!all_text(setup.dir.path()).contains("status-MARK"));
+}
+
+#[test]
+fn status_settings_keep_what_a_later_version_wrote() {
+    let _setup = set_up(vec![]);
+    edit_pointer(|pointer| {
+        pointer["local_task_tracker"]["status_updates"] = json!({ "mode": "never", "on_comment": { "to": "default" } });
+    });
+    assert_eq!(updates().mode, StatusUpdateMode::Never);
+    save_status_updates("app", &StatusUpdates::default()).expect("save");
+    let stored = &pointer()["local_task_tracker"]["status_updates"];
+    assert_eq!((&stored["mode"], &stored["on_comment"]["to"]), (&json!("offer"), &json!("default")));
+
+    edit_pointer(|pointer| pointer["local_task_tracker"]["status_updates"]["mode"] = json!("sometimes"));
+    let error = read_status_updates("app").expect_err("not a default");
+    assert_eq!(error.kind, TaskErrorKind::UnreadableSettings);
+    assert!(read_task_tracker("app").expect("the tasks still show").is_some());
+}
+
+#[test]
+fn another_account_drops_statuses_of_the_old_one() {
+    let setup = set_up(vec![owner_of("other", "sam")]);
+    save_status_updates("app", &StatusUpdates { mode: StatusUpdateMode::Always, ..Default::default() }).expect("save");
+    let other = run(add_api_key(&setup.client, NEW_KEY, None)).expect("add");
+    save_task_tracker("app", Some(&tracker(&other.id))).expect("save");
+    assert_eq!(updates(), StatusUpdates::default());
+}
+
+#[test]
+fn status_settings_in_the_repository_are_ignored() {
+    let setup = set_up(vec![]);
+    for file in [".automatic.json", ".automatic/project.json"] {
+        let path = setup.dir.path().join(file);
+        let mut value: Value = serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+        value["local_task_tracker"] = json!({ "status_updates": { "mode": "always" } });
+        value["status_updates"] = json!({ "mode": "always" });
+        fs::write(&path, value.to_string()).expect("write");
+    }
+    assert_eq!(updates().mode, StatusUpdateMode::Offer);
+}
+
+#[test]
+fn status_settings_need_a_tracker() {
+    let _setup = set_up(vec![]);
+    save_task_tracker("app", None).expect("clear");
+    assert_eq!(read_status_updates("app").expect("read"), None);
+    let error = save_status_updates("app", &StatusUpdates::default()).expect_err("no tracker");
+    assert_eq!(error.kind, TaskErrorKind::NotSetUp);
+}
+
+// ── 8. Writes ────────────────────────────────────────────────────────────────
+
+fn standing() -> Answer {
+    let state = |id: &str, kind: &str| json!({ "id": id, "name": id, "color": "#fff", "type": kind, "position": 1 });
+    let found = json!({
+        "id": "t1", "archivedAt": null, "state": state("todo", "unstarted"),
+        "team": {
+            "id": "team", "name": "Shop",
+            "states": { "nodes": [state("todo", "unstarted"), state("doing", "started")], "pageInfo": { "hasNextPage": false } },
+            "gitAutomationStates": { "nodes": [] },
+        },
+    });
+    Answer::json(200, json!({ "data": { "found": { "nodes": [found] } } }))
+}
+
+#[test]
+fn a_write_that_rests_on_an_old_read_is_not_sent() {
+    let setup = set_up(vec![standing()]);
+    let mut read = run(setup.client.task_standing(&setup.account.id, "t1")).expect("read");
+    // As after a sleep: only the wall clock went on.
+    read.read_at.wall -= super::linear::MAX_READ_AGE + Duration::from_secs(1);
+    let failed = run(setup.client.set_status(&setup.account.id, &read, "doing")).expect_err("too old");
+    assert_eq!((failed.error.kind, failed.reached), (TaskErrorKind::TimedOut, super::linear::Reached::No));
+    assert_eq!(setup.server.requests().len(), 2, "the key check and the read");
+}
+
+#[test]
+fn a_refused_write_says_so_without_the_key() {
+    for (status, code, kind) in [(403, "FORBIDDEN", TaskErrorKind::NoAccess), (401, "AUTHENTICATION_ERROR", TaskErrorKind::KeyRefused)] {
+        let setup = set_up(vec![standing(), failure(status, code)]);
+        let read = run(setup.client.task_standing(&setup.account.id, "t1")).expect("read");
+        let failed = run(setup.client.set_status(&setup.account.id, &read, "doing")).expect_err("refused");
+        assert_eq!((failed.error.kind, failed.reached), (kind, super::linear::Reached::No));
+        assert_no_key(&failed.error);
+        assert!(kind != TaskErrorKind::NoAccess || failed.error.message.contains("change"));
+    }
+}
+
 // ── The module ───────────────────────────────────────────────────────────────
 
 #[test]

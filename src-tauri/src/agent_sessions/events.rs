@@ -582,6 +582,10 @@ pub enum SessionEvent {
     /// (`None`). Automatic makes this event itself, as
     /// [`SessionEvent::CompleteMarked`]. It holds no text of the task.
     TaskLinkChanged { link: Option<crate::core::tasks::TaskLink> },
+    /// One step of a change of the status of the session's task in its
+    /// tracker. Automatic makes this event itself. It holds ids and status
+    /// names, and no other text of the task. See [`super::task_move_log`].
+    TaskStatusUpdated(Box<super::task_move_log::TaskMove>),
     /// What the session waits for between turns changed: it messaged an
     /// orchestrator, or its agent called `set_waiting`. Automatic makes
     /// this event itself. The end of a wait has no event of its own: the
@@ -1546,6 +1550,29 @@ mod tests {
                         "link": { "tracker": "linear", "account": "a1", "taskId": "t1", "key": "SHOP-142" } }),
             ),
             (SessionEvent::TaskLinkChanged { link: None }, json!({ "type": "taskLinkChanged", "link": null })),
+            (
+                SessionEvent::TaskStatusUpdated(Box::new(crate::agent_sessions::task_move_log::TaskMove {
+                    id: "m1".into(),
+                    trigger: crate::core::tasks::MoveTrigger::PullRequest,
+                    link: crate::core::tasks::TaskLink {
+                        tracker: "linear".into(),
+                        account: "a1".into(),
+                        task_id: "t1".into(),
+                        key: "SHOP-142".into(),
+                    },
+                    step: crate::agent_sessions::task_move_log::MoveStep::Skipped,
+                    reason: Some(crate::core::tasks::MoveReason::NotForward),
+                    from: Some(crate::agent_sessions::task_move_log::StatusName { id: "s1".into(), name: "In Review".into() }),
+                    to: None,
+                    merge_commit: None,
+                    commits: Vec::new(),
+                    tick: None,
+                    at_ms: 5,
+                })),
+                json!({ "type": "taskStatusUpdated", "id": "m1", "trigger": "pullRequest",
+                        "link": { "tracker": "linear", "account": "a1", "taskId": "t1", "key": "SHOP-142" },
+                        "step": "skipped", "reason": "notForward", "from": { "id": "s1", "name": "In Review" }, "atMs": 5 }),
+            ),
             (
                 SessionEvent::ArchiveChanged { archived: true, by: ArchiveSource::SessionList },
                 json!({ "type": "archiveChanged", "archived": true, "by": "sessionList" }),

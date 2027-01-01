@@ -132,19 +132,24 @@ pub fn out_of_step(tasks: &[TaskFacts], sessions: &[LinkedSession]) -> Vec<OutOf
         .collect()
 }
 
+/// Whether a linked session whose work is at `work` says that the task may
+/// not be finished yet.
+pub fn holds_back(work: WorkState, archived: bool) -> bool {
+    match work {
+        WorkState::Merged => false,
+        WorkState::Unmerged | WorkState::Unknown => true,
+        // It may still be about to start.
+        WorkState::NoWork => !archived,
+    }
+}
+
 fn no_session(task: &TaskFacts) -> Option<OutOfStep> {
     // A teammate's sessions are on another computer.
     task.assigned_to_me.then(|| found(task, OutOfStepReason::NoSession, &[]))
 }
 
 fn all_merged(task: &TaskFacts, linked: &[&LinkedSession]) -> Option<OutOfStep> {
-    let holds_back = |session: &&&LinkedSession| match session.work.state {
-        WorkState::Merged => false,
-        WorkState::Unmerged | WorkState::Unknown => true,
-        // It may still be about to start.
-        WorkState::NoWork => !session.archived,
-    };
-    if linked.iter().any(|session| holds_back(&session)) {
+    if linked.iter().any(|session| holds_back(session.work.state, session.archived)) {
         return None;
     }
     let merged = in_state(linked, WorkState::Merged);

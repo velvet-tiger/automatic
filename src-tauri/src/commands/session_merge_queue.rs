@@ -22,6 +22,7 @@ use crate::agent_sessions::session_merge_queue::{
     conflict_message, run_queue, QueueItem, QueueRunners, QueueSnapshot, QueueWork, SessionMergeQueue, Standing, UnsentConflict,
     RETRY_AFTER,
 };
+use crate::agent_sessions::task_move_log::MoveTask;
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
 use crate::core::Project;
@@ -207,6 +208,8 @@ fn read_work(project: &str, session: &str) -> Result<(String, Work), String> {
 /// now, and start merging if nothing is ahead of it. A session already
 /// there keeps its place and takes its branch's new commits. With
 /// `archive_after`, the session is archived once its branch is merged.
+/// `move_task`, when given, is the ticked box that changes the status of the
+/// session's task then.
 #[tauri::command]
 pub async fn session_merge_queue_add(
     app: AppHandle,
@@ -214,12 +217,13 @@ pub async fn session_merge_queue_add(
     project: String,
     session: String,
     archive_after: bool,
+    move_task: Option<MoveTask>,
 ) -> Result<(), String> {
     let queue = queues.queue()?;
     let (ident, changed) = blocking(move || {
         let (ident, (work, repositories)) = read_work(&project, &session)?;
         let added_at = chrono::Utc::now().to_rfc3339();
-        let item = QueueItem { session_id: session, work, added_at, waiting: None, agent_can_fix: false, archive_after, repositories };
+        let item = QueueItem { session_id: session, work, added_at, waiting: None, agent_can_fix: false, archive_after, move_task, repositories };
         let changed = queue.add(&ident, item)?;
         Ok((ident, changed))
     })
@@ -485,6 +489,10 @@ impl QueueWork for AppQueueWork {
         }
     }
 
+    async fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
+        super::task_status::work_merged(&self.app, session_id, events, tick).await;
+    }
+
     fn changed(&self) {
         announce(&self.app, &self.project);
     }
@@ -577,6 +585,7 @@ mod tests {
             waiting: None,
             agent_can_fix: false,
             archive_after: false,
+            move_task: None,
             repositories: Vec::new(),
         }
     }
@@ -648,7 +657,7 @@ mod tests {
         let record = SessionRecord::new(&id, AgentKind::Claude, &project, &folder, &choice, PermissionMode::default(), "t");
         let record = SessionRecord { worktree_branch: Some(work.branch.clone()), ..record };
         TranscriptStore::default_location().unwrap().save_record(&record).unwrap();
-        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None, agent_can_fix: false, archive_after: false, repositories: Vec::new() };
+        let queued = QueueItem { session_id: id.clone(), work: work.clone(), added_at: "t".into(), waiting: None, move_task: None, agent_can_fix: false, archive_after: false, repositories: Vec::new() };
         let before = repo.main_state();
 
         crate::core::set_project_archived(&project, true).unwrap();

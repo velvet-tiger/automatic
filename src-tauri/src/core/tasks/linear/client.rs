@@ -13,12 +13,17 @@ use reqwest::header::{HeaderValue, AUTHORIZATION};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::queries::{self, KeyOwnerData, ProjectsData, Request, TaskData, TasksData};
+use super::queries::{
+    self, KeyOwnerData, ProjectStatusesData, ProjectsData, Request, SetStatusData, StandingData,
+    TaskData, TasksData,
+};
 use super::rate_limit::{wait_until, Waits};
 use super::INTEGRATION;
 use crate::core::integrations::{load_account_key, ApiKey, KeyOwner, NamedId};
 use crate::core::run_blocking;
-use crate::core::tasks::types::{TaskDetail, TaskError, TaskErrorKind, TaskList};
+use crate::core::tasks::types::{
+    ProjectStatuses, ReadAt, TaskDetail, TaskError, TaskErrorKind, TaskList, TaskStanding,
+};
 
 /// The only address a key is sent to.
 const API_URL: &str = "https://api.linear.app/graphql";
@@ -29,6 +34,9 @@ const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const USER_AGENT: &str = "Automatic";
 /// The longest project search sent, in characters.
 const MAX_SEARCH_CHARS: usize = 200;
+/// The oldest read a write may rest on. Linear has no way to change a task
+/// only while it is as it was read.
+pub(crate) const MAX_READ_AGE: Duration = Duration::from_secs(10);
 
 /// The Linear projects a key can see, for the setup screen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,7 +46,31 @@ pub struct LinearProjects {
     pub more: bool,
 }
 
-/// Reads Linear. It holds no key: each call loads the one of its account.
+/// Whether a change that failed can have reached the task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reached {
+    /// It was not sent, or Linear refused it outright.
+    No,
+    /// Linear answered with an error that does not say what it did.
+    Answered,
+    /// No answer that can be read came back.
+    Maybe,
+}
+
+/// Why a change failed.
+#[derive(Debug)]
+pub(crate) struct WriteError {
+    pub error: TaskError,
+    pub reached: Reached,
+}
+
+impl WriteError {
+    fn not_sent(error: TaskError) -> Self {
+        Self { error, reached: Reached::No }
+    }
+}
+
+/// Reads Linear, and changes the status of a task. It holds no key: each call loads the one of its account.
 pub struct LinearClient {
     http: reqwest::Client,
     url: String,
@@ -105,6 +137,51 @@ impl LinearClient {
         })
     }
 
+    /// The statuses of every team of the Linear project `project`.
+    pub(crate) async fn project_statuses(&self, account: &str, project: &str) -> Result<ProjectStatuses, TaskError> {
+        let data: ProjectStatusesData = self.read(account, &queries::project_statuses(project)).await?;
+        data.into_statuses().map_err(|()| too_many_statuses())?.ok_or_else(|| {
+            TaskError::new(
+                TaskErrorKind::SourceMissing,
+                "Linear no longer has this project, or your key cannot see it.",
+            )
+        })
+    }
+
+    /// Where the task `id` stands now, for a write.
+    pub(crate) async fn task_standing(&self, account: &str, id: &str) -> Result<TaskStanding, TaskError> {
+        let key = self.ready_key(account).await?;
+        // Before the request, so the age counts the time it took.
+        let read_at = ReadAt::now();
+        let data: StandingData = self.send(&key, Some(account), &queries::task_standing(id)).await?;
+        data.into_standing(read_at).map_err(|()| too_many_statuses())?.ok_or_else(|| {
+            TaskError::new(
+                TaskErrorKind::NotFound,
+                "Linear no longer has this task, or your key cannot see it.",
+            )
+        })
+    }
+
+    /// Give the task of `standing` the status `status`. Takes the read the
+    /// decision was made on, and sends nothing when that is too old. It never
+    /// sends twice.
+    pub(crate) async fn set_status(&self, account: &str, standing: &TaskStanding, status: &str) -> Result<(), WriteError> {
+        let key = self.ready_key(account).await.map_err(WriteError::not_sent)?;
+        // After the key: a keychain dialog can stay open for a long time.
+        if standing.read_at.is_older_than(MAX_READ_AGE) {
+            return Err(WriteError::not_sent(TaskError::new(
+                TaskErrorKind::TimedOut,
+                "It took too long to check the task, so it was not changed. Try again.",
+            )));
+        }
+        let data: SetStatusData =
+            self.exchange(&key, Some(account), &queries::set_status(&standing.task_id, status)).await.map_err(for_a_write)?;
+        match data.confirms(status) {
+            true => Ok(()),
+            false => Err(WriteError { error: no_answer(), reached: Reached::Answered }),
+        }
+    }
+
     /// Send `request` with the key of `account`. Sends nothing while the
     /// account has to wait.
     async fn read<T: DeserializeOwned>(
@@ -112,6 +189,12 @@ impl LinearClient {
         account: &str,
         request: &Request,
     ) -> Result<T, TaskError> {
+        let key = self.ready_key(account).await?;
+        self.send(&key, Some(account), request).await
+    }
+
+    /// The key of `account`, or an error while the account has to wait.
+    async fn ready_key(&self, account: &str) -> Result<ApiKey, TaskError> {
         let id = account.to_string();
         // The keychain may show a dialog.
         let key = run_blocking(move || load_account_key(INTEGRATION, &id))
@@ -120,7 +203,7 @@ impl LinearClient {
         if let Some(until) = self.waits.of(account, &key, Utc::now()) {
             return Err(rate_limited(until));
         }
-        self.send(&key, Some(account), request).await
+        Ok(key)
     }
 
     async fn send<T: DeserializeOwned>(
@@ -129,14 +212,28 @@ impl LinearClient {
         account: Option<&str>,
         request: &Request,
     ) -> Result<T, TaskError> {
+        self.exchange(key, account, request).await.map_err(|failed| failed.error)
+    }
+
+    /// [`Self::send`], saying of a failure whether the request can have done
+    /// something.
+    async fn exchange<T: DeserializeOwned>(
+        &self,
+        key: &ApiKey,
+        account: Option<&str>,
+        request: &Request,
+    ) -> Result<T, WriteError> {
         let response = self
             .http
             .post(&self.url)
-            .header(AUTHORIZATION, authorization(key)?)
+            .header(AUTHORIZATION, authorization(key).map_err(WriteError::not_sent)?)
             .json(request)
             .send()
             .await
-            .map_err(|e| connection_error(&e))?;
+            .map_err(|e| WriteError {
+                reached: if e.is_connect() { Reached::No } else { Reached::Maybe },
+                error: connection_error(&e),
+            })?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         // The status explains a failure better than an unreadable body does.
@@ -150,18 +247,24 @@ impl LinearClient {
             if let Some(account) = account {
                 self.waits.start(account, key, until);
             }
-            return Err(rate_limited(until));
+            return Err(WriteError::not_sent(rate_limited(until)));
         }
         if let Some(error) = refusal(status, &codes) {
-            return Err(error);
+            let reached = match (error.kind, status) {
+                (TaskErrorKind::KeyRefused | TaskErrorKind::NoAccess, _) => Reached::No,
+                (_, 400..=499) => Reached::Answered,
+                _ => Reached::Maybe,
+            };
+            return Err(WriteError { error, reached });
         }
-        let reply = reply?;
+        let reply = reply.map_err(|error| WriteError { error, reached: Reached::Maybe })?;
         // Part of an answer could look like a shorter list, so any error
         // fails the whole read.
         if !reply.errors.is_empty() {
-            return Err(TaskError::failed("Linear could not answer the request. Try again."));
+            return Err(WriteError { error: no_answer(), reached: Reached::Answered });
         }
-        serde_json::from_value(reply.data).map_err(|_| bad_reply())
+        serde_json::from_value(reply.data)
+            .map_err(|_| WriteError { error: bad_reply(), reached: Reached::Maybe })
     }
 }
 
@@ -238,6 +341,17 @@ fn refusal(status: u16, codes: &[&str]) -> Option<TaskError> {
     }
 }
 
+/// A refused change in its own words: a key can be allowed to read only.
+fn for_a_write(failed: WriteError) -> WriteError {
+    match failed.error.kind {
+        TaskErrorKind::NoAccess => WriteError {
+            error: TaskError::new(TaskErrorKind::NoAccess, "The API key may not change this task in Linear."),
+            ..failed
+        },
+        _ => failed,
+    }
+}
+
 fn rate_limited(until: DateTime<Utc>) -> TaskError {
     let at = until.with_timezone(&chrono::Local).format("%H:%M:%S");
     TaskError {
@@ -245,6 +359,14 @@ fn rate_limited(until: DateTime<Utc>) -> TaskError {
         message: format!("Linear's rate limit is used up. Try again after {at}."),
         retry_at: Some(until),
     }
+}
+
+fn no_answer() -> TaskError {
+    TaskError::failed("Linear could not answer the request. Try again.")
+}
+
+fn too_many_statuses() -> TaskError {
+    TaskError::new(TaskErrorKind::BadReply, "A Linear team has more statuses than Automatic can read.")
 }
 
 fn bad_reply() -> TaskError {

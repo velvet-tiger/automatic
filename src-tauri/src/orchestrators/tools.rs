@@ -944,6 +944,7 @@ impl Toolbox {
         let worker = self.worker_a(&scope, &params.session_id).await?;
         let orchestrator = scope.orchestrator.clone();
         let target = worker.id.clone();
+        self.control.merge_starts(target.clone()).await?;
         let (result, outcome) = self.blocking(move |engine| engine.merge(&orchestrator, &worker)).await?;
         let deliveries = self.deliver(outcome).await;
         match result {

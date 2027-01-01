@@ -107,6 +107,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
         .manage(commands::SessionRequests::default())
         .manage(commands::SessionMergeQueues::default())
         .manage(commands::SessionQueues::default())
+        .manage(agent_sessions::task_moves::TaskMoves::default())
         .manage(orchestrators::Hub::default())
         .manage(terminal::TerminalRegistry::default())
         .manage(window_fit::ScreenFit::default())
@@ -429,6 +430,15 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             list_project_tasks,
             read_project_task,
             project_task_sessions,
+            project_task_statuses,
+            read_task_status_settings,
+            save_task_status_settings,
+            set_task_status,
+            task_move_offer,
+            session_task_moves,
+            answer_task_move_offer,
+            retry_task_move,
+            undo_task_move,
             detach_profile_from_project,
             get_project_file_info,
             preview_instruction_files,

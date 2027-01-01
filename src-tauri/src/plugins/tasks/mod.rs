@@ -17,7 +17,7 @@ pub fn manifest() -> PluginManifest {
         id: PLUGIN_ID.to_string(),
         name: "Tasks".to_string(),
         description: "See each project's Linear tasks in Automatic. Reads them with your own API key \
-                      and does not change them. An agent can read the task you link its session to."
+                      and can change their status. An agent can read the task you link its session to."
             .to_string(),
         version: "1.0.0".to_string(),
         category: PluginCategory::Integrations,

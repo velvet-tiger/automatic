@@ -1,5 +1,5 @@
 //! A stand-in for Linear on this machine. It gives the prepared answers in
-//! order and keeps every request.
+//! order, or makes each from its request, and keeps every request.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -87,6 +87,26 @@ impl TestServer {
             while let Ok((stream, _)) = listener.accept() {
                 let request = read_request(&stream);
                 kept.lock().expect("requests").push(request);
+            }
+        });
+        Self { url, requests }
+    }
+
+    /// A server that makes each answer from the request, one at a time.
+    /// `None` hangs up without one.
+    pub(crate) fn answering(mut answer: impl FnMut(&str) -> Option<Answer> + Send + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/graphql", listener.local_addr().expect("address"));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let kept = requests.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let request = read_request(&stream);
+                let made = answer(&request);
+                kept.lock().expect("requests").push(request);
+                if let Some(made) = made {
+                    reply(&mut stream, &made);
+                }
             }
         });
         Self { url, requests }

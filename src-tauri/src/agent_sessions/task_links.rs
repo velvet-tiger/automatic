@@ -41,7 +41,8 @@ pub fn check_can_link(record: &SessionRecord) -> Result<(), String> {
     }
 }
 
-fn tasks_are_on() -> Result<bool, String> {
+/// Whether the Tasks plugin is on.
+pub(super) fn tasks_are_on() -> Result<bool, String> {
     crate::core::is_app_plugin_enabled(crate::plugins::tasks::PLUGIN_ID)
 }
 
@@ -143,13 +144,28 @@ pub struct ReadableTask {
     tracker: TaskTracker,
 }
 
-/// The accounts whose key the system secret store did not give to an
-/// agent's read. Each read can show the keychain dialog, so agents do not
-/// read again until the user's own read worked.
+/// The accounts whose key the system secret store did not give to a
+/// background read, by an agent or for a status change. Each read can show
+/// the keychain dialog, so nothing in the background reads again until the
+/// user's own read worked.
 static LOCKED_ACCOUNTS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 fn locked_accounts() -> std::sync::MutexGuard<'static, HashSet<String>> {
     LOCKED_ACCOUNTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Whether the secret store refused the key of `account` and no read by the
+/// user has worked since. Nothing in the background may read then.
+pub(super) fn is_locked(account: &str) -> bool {
+    locked_accounts().contains(account)
+}
+
+/// Keep `error`, from a read or write with `account`, in mind when it says
+/// that the secret store refused the key.
+pub(super) fn note_failure(account: &str, error: TaskErrorKind) {
+    if error == TaskErrorKind::SecretStore {
+        locked_accounts().insert(account.to_string());
+    }
 }
 
 /// The user read tasks of the project with identifier `ident`, so the key
@@ -195,9 +211,7 @@ pub async fn read_for_agent(client: &LinearClient, task: &ReadableTask) -> Resul
     match read_project_task(client, &task.ident, &task.link.task_id).await {
         Ok(detail) => Ok(task_for_agent(&detail, &uuid::Uuid::new_v4().simple().to_string())),
         Err(error) => {
-            if error.kind == TaskErrorKind::SecretStore {
-                locked_accounts().insert(task.link.account.clone());
-            }
+            note_failure(&task.link.account, error.kind);
             Err(failure_for_agent(&error, &task.link.key))
         }
     }
