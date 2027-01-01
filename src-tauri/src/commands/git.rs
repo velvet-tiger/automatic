@@ -1034,7 +1034,7 @@ pub async fn git_session_merge_set(
                 super::agent_sessions::record_in_session(&app, &id, event.clone()).await;
             }
             if merged.all_merged {
-                super::task_status::work_merged(&app, &id, &merged.events, move_task).await;
+                super::task_status::work_merged(&app, &id, &merged.events, move_task);
             }
             Ok(merged.repositories)
         }
@@ -1090,7 +1090,7 @@ pub async fn git_session_merge(
     match merged {
         Ok(merged) => {
             super::agent_sessions::record_in_session(&app, &id, merged.event.clone()).await;
-            super::task_status::work_merged(&app, &id, &[merged.event], move_task).await;
+            super::task_status::work_merged(&app, &id, &[merged.event], move_task);
             Ok(merged.outcome)
         }
         Err(e) => {

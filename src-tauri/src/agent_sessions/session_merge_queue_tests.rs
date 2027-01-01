@@ -83,8 +83,11 @@ impl QueueWork for TestWork {
         self.archived.lock().unwrap().push(session_id.into());
     }
 
-    async fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
+    async fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>, archives: bool) {
         let commit = crate::agent_sessions::task_moves::merged_commit(events);
+        if archives {
+            assert!(!self.archived.lock().unwrap().iter().any(|id| id == session_id), "the worktree is read before it goes");
+        }
         self.merged.lock().unwrap().push((session_id.into(), commit.is_some(), tick.is_some()));
     }
 
@@ -499,7 +502,7 @@ impl QueueWork for ReleaseBlocked {
 
     async fn archive(&self, _: &str) {}
 
-    async fn work_merged(&self, _: &str, _: &[SessionEvent], _: Option<MoveTask>) {}
+    async fn work_merged(&self, _: &str, _: &[SessionEvent], _: Option<MoveTask>, _: bool) {}
 
     fn changed(&self) {}
 }

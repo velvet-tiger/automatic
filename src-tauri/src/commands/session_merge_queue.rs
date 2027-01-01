@@ -489,8 +489,11 @@ impl QueueWork for AppQueueWork {
         }
     }
 
-    async fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
-        super::task_status::work_merged(&self.app, session_id, events, tick).await;
+    async fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>, archives: bool) {
+        match archives {
+            true => super::task_status::work_merged_before_archive(&self.app, session_id, events, tick).await,
+            false => super::task_status::work_merged(&self.app, session_id, events, tick),
+        }
     }
 
     fn changed(&self) {

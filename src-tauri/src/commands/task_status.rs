@@ -51,15 +51,22 @@ pub(super) fn session_started(app: &AppHandle, session_id: &str, tick: Option<Mo
 }
 
 /// One of Automatic's own merges finished all of `session_id`'s work and
-/// recorded `events`. Does nothing when they name no new merge. Waits only
-/// for a look at the session's worktree, which may be removed after this.
-pub(super) async fn work_merged(app: &AppHandle, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
+/// recorded `events`. Does nothing when they name no new merge.
+pub(super) fn work_merged(app: &AppHandle, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
+    let Some(commit) = merged_commit(events) else { return };
+    let id = session_id.to_string();
+    in_background!(app, |moves| moves.work_merged(&id, tick, commit, None).await);
+}
+
+/// [`work_merged`] for a session that is archived right after this, which
+/// can remove its worktree. Waits for a look at that first.
+pub(super) async fn work_merged_before_archive(app: &AppHandle, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
     let Some(commit) = merged_commit(events) else { return };
     let id = session_id.to_string();
     let Ok(client) = LinearClient::new() else { return };
     let (state, log) = (app.state::<TaskMoves>(), AppLog(app.clone()));
-    let own = Moves { state: &state, client: &client, log: &log }.own_work_left(&id).await;
-    in_background!(app, |moves| moves.work_merged(&id, tick, commit, own).await);
+    let own = Moves { state: &state, client: &client, log: &log }.own_work_left(&id, tick.as_ref()).await;
+    in_background!(app, |moves| moves.work_merged(&id, tick, commit, Some(own)).await);
 }
 
 /// An orchestrator is about to merge the branch of `session_id`.

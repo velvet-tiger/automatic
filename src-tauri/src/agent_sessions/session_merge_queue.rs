@@ -457,9 +457,10 @@ pub trait QueueWork: Send + Sync + 'static {
 
     /// Session `session_id` has nothing left to merge, after a merge that
     /// recorded `events`. Its task may get another status, which `tick`, the
-    /// box of the queued item, can ask for. Waits only for what has to be
-    /// read before the worktree can go, never for the tracker.
-    fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) -> impl Future<Output = ()> + Send;
+    /// box of the queued item, can ask for. When `archives`, [`Self::archive`]
+    /// follows, so this waits for what has to be read before the worktree can
+    /// go. It never waits for the tracker.
+    fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>, archives: bool) -> impl Future<Output = ()> + Send;
 
     /// Tell the windows the project's queue changed.
     fn changed(&self);
@@ -624,7 +625,7 @@ async fn finish_step<W: QueueWork>(
     work.changed();
     let left = settled?;
     if let (true, Some(left)) = (merged, &left) {
-        work.work_merged(&item.session_id, &events, left.move_task.clone()).await;
+        work.work_merged(&item.session_id, &events, left.move_task.clone(), left.archive_after).await;
     }
     let archive_after = left.is_some_and(|left| left.archive_after);
     if merged && archive_after && !queue.holds(project, &item.session_id)? {

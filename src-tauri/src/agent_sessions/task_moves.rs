@@ -80,8 +80,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// How long the message of the bar's Merge button may wait for git.
-const PRESS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a message of the bar's Merge button, or an archive after a
+/// merge, may wait for git.
+const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A change to make.
 #[derive(Debug, Clone)]
@@ -187,28 +188,29 @@ impl<L: MoveLog> Moves<'_, L> {
 
     /// Automatic merged all of session `session_id`'s work with one of its
     /// own merges, which left `commit`.
-    /// `own` is what [`Self::own_work_left`] found.
-    pub async fn work_merged(&self, session_id: &str, tick: Option<MoveTask>, commit: String, own: Option<MoveReason>) {
+    /// `own` is what [`Self::own_work_left`] found, when that was asked.
+    pub async fn work_merged(&self, session_id: &str, tick: Option<MoveTask>, commit: String, own: Option<Option<MoveReason>>) {
         let id = session_id.to_string();
         let Ok(Some(link)) = read(move || linked_task(&id)).await else { return };
         let entry = TaskMove { merge_commit: Some(commit), ..TaskMove::new(new_id(), MoveTrigger::Merge, link, MoveStep::Sending) };
-        let _ = self.run(session_id, Request { entry, tick, asked: Asked::Event, own: Some(own) }).await;
+        let _ = self.run(session_id, Request { entry, tick, asked: Asked::Event, own }).await;
     }
 
     /// Why the work session `session_id` itself has left holds its merge
-    /// back. Reads its worktree, so call it before that is removed. Reads
-    /// nothing when no change can follow.
-    pub async fn own_work_left(&self, session_id: &str) -> Option<MoveReason> {
+    /// back. Only for a session whose worktree is about to be removed: for
+    /// any other, [`Self::work_merged`] reads it later, when it decides.
+    /// Reads no git when no change can follow.
+    pub async fn own_work_left(&self, session_id: &str, tick: Option<&MoveTask>) -> Option<MoveReason> {
         let id = session_id.to_string();
-        let allowed = match read(move || linked_task(&id)).await {
-            Ok(Some(link)) => self.allowed(session_id, &link).await.is_ok(),
-            _ => false,
-        };
-        if !allowed {
-            return None;
+        let Ok(Some(link)) = read(move || linked_task(&id)).await else { return Some(MoveReason::WorkUnread) };
+        match self.allowed(session_id, &link).await {
+            Ok(allowed) if tick.is_some() || allowed.updates.mode == StatusUpdateMode::Always => {}
+            // No change follows. Should that be different by then, this stops it.
+            _ => return Some(MoveReason::WorkUnread),
         }
         let id = session_id.to_string();
-        or_unread(read(move || own_work_left(&id, true)).await)
+        let found = tokio::time::timeout(GIT_LIMIT, read(move || own_work_left(&id, true))).await;
+        or_unread(found.unwrap_or_else(|_| Err("git took too long".into())))
     }
 
     /// An orchestrator merges session `session_id`'s branch, so a press that
@@ -229,7 +231,7 @@ impl<L: MoveLog> Moves<'_, L> {
     pub async fn merge_pressed(&self, session_id: &str, tick: Option<MoveTask>) -> Option<String> {
         let id = session_id.to_string();
         // The message waits for this, so a slow disk may not hold it for long.
-        let found = tokio::time::timeout(PRESS_READ_LIMIT, read(move || read_press(&id, tick))).await;
+        let found = tokio::time::timeout(GIT_LIMIT, read(move || read_press(&id, tick))).await;
         let (pressed, before) = match found.unwrap_or_else(|_| Err("git took too long".into())) {
             Ok(found) => found,
             Err(e) => {

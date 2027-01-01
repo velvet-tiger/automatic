@@ -283,7 +283,6 @@ impl Setup {
     /// One of Automatic's own merges, with the commit it recorded.
     async fn own_merge(&self, tick: Option<MoveTask>) {
         self.merge();
-        let own = self.moves().own_work_left(ONE).await;
         let made = git(&self.root, &["rev-parse", "main"]);
         let event = SessionEvent::GitActed {
             action: SessionGitAction::Merge,
@@ -293,7 +292,7 @@ impl Setup {
             note: None,
         };
         save(ONE, event.clone());
-        self.moves().work_merged(ONE, tick, merged_commit(&[event]).unwrap(), own).await;
+        self.moves().work_merged(ONE, tick, merged_commit(&[event]).unwrap(), None).await;
     }
 }
 
@@ -1132,6 +1131,21 @@ async fn a_press_does_not_count_for_the_sessions_own_branch_as_the_main_one() {
     crate::core::save_project("app", &serde_json::to_string(&project).unwrap()).unwrap();
     s.moves().check_press(ONE).await;
     assert!(s.asked().is_empty());
+}
+
+#[tokio::test]
+async fn work_left_is_read_before_an_archive_removes_the_worktree() {
+    let s = set_up("doing").await;
+    s.merge();
+    assert_eq!(s.moves().own_work_left(ONE, tick("done").as_ref()).await, None);
+    std::fs::write(s.wt.join("loose.txt"), "x").unwrap();
+    let own = s.moves().own_work_left(ONE, tick("done").as_ref()).await;
+    assert_eq!(own, Some(MoveReason::OwnWorkLeft));
+    s.clean_up();
+    let made = git(&s.root, &["rev-parse", "main"]);
+    s.moves().work_merged(ONE, tick("done"), made, Some(own)).await;
+    assert_eq!((s.writes(), s.steps()), (0, vec![(Skipped, Some(MoveReason::OwnWorkLeft))]));
+    assert_eq!(s.moves().own_work_left("0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c19", tick("done").as_ref()).await, Some(MoveReason::WorkUnread));
 }
 
 #[tokio::test]
