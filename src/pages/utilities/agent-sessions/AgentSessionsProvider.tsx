@@ -6,6 +6,7 @@ import {
   announcedAgentClis,
   LIST_CHANGING_EVENTS,
   deleteSession,
+  EMPTY_DRAFT,
   listAgents,
   deleteArchivedSession,
   listSessions,
@@ -25,6 +26,8 @@ import {
   PROMPT_PENDING_NOTICE,
   recoverSession,
   restartPausedSession,
+  saveDraft,
+  sessionDraftKey,
   SESSIONS_CHANGED_EVENT,
   sessionsForProjects,
   sweepCompleteSessions,
@@ -825,6 +828,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
         await deleteSession(sessionId);
         forgetFeatureChoice(sessionId);
         forgetNextStep(sessionId);
+        saveDraft(sessionDraftKey(sessionId), EMPTY_DRAFT);
         if (openId.current === sessionId) showNew();
       } catch (e: unknown) {
         setSessionError(`Could not delete the session: ${String(e)}`);
@@ -847,6 +851,7 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
           }
           forgetFeatureChoice(id);
           forgetNextStep(id);
+          saveDraft(sessionDraftKey(id), EMPTY_DRAFT);
           if (openId.current === id) showNew();
         } catch (e: unknown) {
           failed += 1;
