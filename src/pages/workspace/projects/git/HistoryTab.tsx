@@ -8,6 +8,7 @@ import {
   parseCommitDetail,
   parseGitFileDiff,
   parseLogPage,
+  parseTags,
   type Branches,
   type CommitDetail,
   type GitStatus,
@@ -21,6 +22,7 @@ import {
   HISTORY_PAGE,
   isoAgo,
   isSessionBranch,
+  isTagFilter,
   KIND_CLASS,
   KIND_LETTER,
   LANE_GAP,
@@ -30,6 +32,7 @@ import {
   refsSignature,
   refText,
   shortHash,
+  tagRef,
   type HistoryFilter,
 } from "./logic";
 import { Box, EmptyLine, ErrorLine, LoadingLine, Pill, SectionHead } from "./parts";
@@ -92,7 +95,7 @@ export function laneColor(index: number): string {
 }
 
 /**
- * The History tab: the branches, a List or Tree of the chosen branch's
+ * The History tab: the branches and tags, a List or Tree of the chosen one's
  * commits, a find box and, once a commit is chosen, its detail. Only the rows on screen draw, and the
  * next page loads as the list nears its end. The loaded pages read again
  * when a branch or HEAD moves.
@@ -100,6 +103,7 @@ export function laneColor(index: number): string {
 export default function HistoryTab({ projectKey, status, tick, links }: { projectKey: string; status: GitStatus; tick: number; links: GitLinks }) {
   const branchesRead = useGitRead("git_branches", { project: projectKey }, parseBranches, projectKey, tick);
   const branches = readValue(branchesRead);
+  const tagsRead = useGitRead("git_tags", { project: projectKey }, parseTags, projectKey, tick);
   const [mode, setMode] = useState<ViewMode>("tree");
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [findInput, setFindInput] = useState("");
@@ -147,6 +151,13 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
 
   // Read from the start when the filter, find text or refs change, keeping as many commits as were loaded.
   const signature = refsSignature(status, branches);
+  const shownTag = isTagFilter(filter) ? readValue(tagsRead)?.find((t) => tagRef(t) === filter) : undefined;
+  // A tag can move, or be deleted in the Tags tab or a terminal.
+  const shownTagTarget = shownTag?.target ?? null;
+  const tagGone = isTagFilter(filter) && tagsRead.status === "loaded" && shownTag === undefined;
+  useEffect(() => {
+    if (tagGone) setFilter("all");
+  }, [tagGone]);
   const lastQuery = useRef("");
   const branchesReady = branchesRead.status !== "loading";
   useEffect(() => {
@@ -158,7 +169,7 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
     const keep = sameQuery ? Math.min(MAX_READ, Math.max(HISTORY_PAGE, loadedCount.current)) : HISTORY_PAGE;
     if (!sameQuery) setHistory(EMPTY_HISTORY);
     load(0, keep, true);
-  }, [load, projectKey, filter, find, signature, branchesReady]);
+  }, [load, projectKey, filter, find, signature, shownTagTarget, branchesReady]);
 
   const loadMore = useCallback(() => {
     if (history.loading || !history.hasMore) return;
@@ -192,7 +203,7 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
           type="button"
           aria-label="Branch list"
           aria-pressed={branchesShown}
-          title={branchesShown ? "Hide the branches" : "Show the branches"}
+          title={branchesShown ? "Hide the branches and tags" : "Show the branches and tags"}
           onClick={toggleBranches}
           className={`flex h-7 w-7 items-center justify-center rounded-md border border-border-strong/50 hover:bg-surface-hover hover:text-text-base ${branchesShown ? "bg-bg-input text-text-base" : "text-text-muted"}`}
         >
@@ -256,6 +267,7 @@ export default function HistoryTab({ projectKey, status, tick, links }: { projec
               <BranchPanel
                 projectKey={projectKey}
                 read={branchesRead}
+                tagsRead={tagsRead}
                 tick={tick}
                 current={status.branch}
                 links={links}

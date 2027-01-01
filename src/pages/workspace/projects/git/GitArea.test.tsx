@@ -175,7 +175,7 @@ describe("GitArea", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));
     await screen.findByRole("list", { name: "Commits" });
 
-    const tree = screen.getByRole("tree", { name: "Branches shown" });
+    const tree = screen.getByRole("tree", { name: "Branches and tags shown" });
     const folder = within(tree).getByRole("treeitem", { name: "claude/, 2 branches" });
     expect(folder).toHaveAttribute("aria-expanded", "false");
     expect(within(tree).queryByRole("treeitem", { name: "one" })).toBeNull();
@@ -214,11 +214,33 @@ describe("GitArea", () => {
     localStorage.clear();
   });
 
+  it("shows a tag's history, and goes back to all branches when the tag is gone", async () => {
+    localStorage.clear();
+    let tags = [{ name: "v1", annotated: true, target: H1, date: "2026-12-01T10:00:00Z", subject: "Release one" }];
+    routes({ git_tags: () => tags });
+    render(<GitArea projectKey="key-a" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "History" }));
+    const folder = await screen.findByRole("treeitem", { name: "All tags, 1 tag" });
+    expect(screen.queryByRole("treeitem", { name: "v1" })).toBeNull();
+    fireEvent.click(folder);
+    const row = screen.getByRole("treeitem", { name: "v1" });
+    fireEvent.click(row);
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ scope: "tag", branch: "refs/tags/v1" }));
+    expect(row).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Tag v1")).toBeInTheDocument();
+
+    tags = [];
+    fireEvent.focus(window);
+    await waitFor(() => expect(screen.getByRole("treeitem", { name: "All branches" })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(lastCall("git_log")).toMatchObject({ scope: "all", branch: null }));
+    localStorage.clear();
+  });
+
   it("hides the History panel, remembers that, and resizes it", async () => {
     localStorage.clear();
     const { unmount } = render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));
-    await screen.findByRole("tree", { name: "Branches shown" });
+    await screen.findByRole("tree", { name: "Branches and tags shown" });
     const divider = screen.getByRole("separator", { name: "Resize branches" });
     fireEvent.keyDown(divider, { key: "ArrowRight" });
     fireEvent.keyDown(divider, { key: "ArrowRight" });
@@ -226,14 +248,14 @@ describe("GitArea", () => {
     expect(divider).toHaveAttribute("aria-valuenow", "246");
 
     fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
-    expect(screen.queryByRole("tree", { name: "Branches shown" })).toBeNull();
+    expect(screen.queryByRole("tree", { name: "Branches and tags shown" })).toBeNull();
     unmount();
     render(<GitArea projectKey="key-a" />);
     fireEvent.click(await screen.findByRole("tab", { name: "History" }));
     await screen.findByRole("list", { name: "Commits" });
-    expect(screen.queryByRole("tree", { name: "Branches shown" })).toBeNull();
+    expect(screen.queryByRole("tree", { name: "Branches and tags shown" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Branch list" }));
-    expect(screen.getByRole("tree", { name: "Branches shown" })).toBeInTheDocument();
+    expect(screen.getByRole("tree", { name: "Branches and tags shown" })).toBeInTheDocument();
     expect(screen.getByRole("separator", { name: "Resize branches" })).toHaveAttribute("aria-valuenow", "246");
     localStorage.clear();
   });

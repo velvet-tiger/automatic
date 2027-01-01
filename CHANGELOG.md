@@ -6,6 +6,7 @@ All notable changes to Automatic are documented here.
 
 ### Added
 
+- The Git area's History panel lists the repository's tags under the branches. Choose one to see the history up to that tag.
 - An agent can propose moving a session you opened in the wrong project. A card in the chat shows the project, its folder and the agent's reason, and the session moves with its conversation only when you press Move session. You can still move a session yourself from its right-click menu.
 - An agent can ask to change its session's work type, for example when a question turns into a bug to fix. A card in the chat shows both types and the agent's reason, and the type changes only when you press Change work type.
 - A project folder that holds several git repositories can use all of them. The Git area and Summary have a repository picker for one or more. A new worktree session can work on several at once, and you can add another later. It has one trust review, changes grouped by repository, and one commit message for a commit in each. A merge checks every repository first and starts only when all of them can merge.

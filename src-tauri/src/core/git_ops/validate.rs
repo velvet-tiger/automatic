@@ -197,6 +197,14 @@ pub fn check_branch_ref(reference: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A full tag ref, `refs/tags/<name>`, whose name passes [`check_tag`].
+pub fn check_tag_ref(reference: &str) -> Result<(), String> {
+    let name = reference
+        .strip_prefix("refs/tags/")
+        .ok_or_else(|| format!("'{}' is not a tag Automatic will read", reference))?;
+    check_tag(name)
+}
+
 /// A path inside the repository, relative to its top, with `/` separators:
 /// no empty, `.` or `..` parts, not absolute, and no control characters.
 pub fn check_repo_path(path: &str) -> Result<(), String> {

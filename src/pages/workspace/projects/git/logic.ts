@@ -4,7 +4,7 @@
  * tested without rendering.
  */
 
-import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind, RefLabel, RemoteBranch } from "./gitTypes";
+import type { Branches, EntryKind, GitStatus, LocalBranch, Operation, RefKind, RefLabel, RemoteBranch, TagInfo } from "./gitTypes";
 
 /** Characters of a commit hash the area shows. */
 export const SHORT_HASH = 7;
@@ -151,18 +151,20 @@ export function operationText(operation: Operation): string {
 
 // ── History filter ─────────────────────────────────────────────────────────────
 
-/** The History filter's value: all branches, the current branch, or a full branch ref. */
+/** The History filter's value: all branches, the current branch, or a full branch or tag ref. */
 export type HistoryFilter = "all" | "current" | `refs/${string}`;
 
-/** A branch the filter can pick. `label` is what its row shows; `name` is the full branch name. */
+/** A branch or tag the filter can pick. `label` is what its row shows; `name` is the full name. */
 export interface FilterChoice {
   value: HistoryFilter;
   label: string;
   name: string;
 }
 
-/** One row of the filter list: a choice, or a folder of branches that share a prefix. */
-export type FilterEntry = { kind: "choice"; choice: FilterChoice } | { kind: "folder"; id: string; prefix: string; choices: FilterChoice[] };
+/** One row of the filter list: a choice, or a folder of branches that share a prefix, or of every tag. */
+export type FilterEntry =
+  | { kind: "choice"; choice: FilterChoice }
+  | { kind: "folder"; id: string; label: string; holds: "branches" | "tags"; choices: FilterChoice[] };
 
 /** A titled run of filter rows. The first section has no title. */
 export interface FilterSection {
@@ -172,10 +174,11 @@ export interface FilterSection {
 
 /**
  * The filter's choices: all branches and the current branch, then local
- * branches, then each remote's branches. Branches that share a prefix sit in
- * a folder, as in the Branches list, with the same folder ids.
+ * branches, then each remote's branches, then the tags. Branches that share a
+ * prefix sit in a folder, as in the Branches list, with the same folder ids.
+ * The tags share one folder, as a repository can have thousands.
  */
-export function filterSections(branches: Branches | null): FilterSection[] {
+export function filterSections(branches: Branches | null, tags: readonly TagInfo[] | null): FilterSection[] {
   const fixed: FilterEntry[] = [
     { kind: "choice", choice: { value: "all", label: "All branches", name: "All branches" } },
     { kind: "choice", choice: { value: "current", label: "Current branch", name: "Current branch" } },
@@ -191,6 +194,10 @@ export function filterSections(branches: Branches | null): FilterSection[] {
       entries: filterEntries(groupByPrefix(list, withoutRemote), (prefix) => `remote:${remote}:${prefix}`),
     });
   }
+  if (tags !== null && tags.length > 0) {
+    const choices = tags.map((tag): FilterChoice => ({ value: tagRef(tag), label: tag.name, name: tag.name }));
+    sections.push({ title: "Tags", entries: [{ kind: "folder", id: "tags", label: "All tags", holds: "tags", choices }] });
+  }
   return sections;
 }
 
@@ -199,7 +206,7 @@ function filterEntries<T extends { name: string; fullRef: string }>(entries: Bra
   return entries.map((entry) =>
     entry.kind === "branch"
       ? { kind: "choice", choice: choice(entry.item.branch, entry.item.branch.name) }
-      : { kind: "folder", id: folderId(entry.prefix), prefix: entry.prefix, choices: entry.items.map((i) => choice(i.branch, i.label)) },
+      : { kind: "folder", id: folderId(entry.prefix), label: `${entry.prefix}/`, holds: "branches", choices: entry.items.map((i) => choice(i.branch, i.label)) },
   );
 }
 
@@ -230,20 +237,31 @@ function asRef(fullRef: string): HistoryFilter {
   return fullRef.startsWith("refs/") ? (`refs/${fullRef.slice(5)}` as const) : "all";
 }
 
+/** A tag's full ref, which is its filter value. */
+export function tagRef(tag: Pick<TagInfo, "name">): `refs/tags/${string}` {
+  return `refs/tags/${tag.name}`;
+}
+
+/** Whether `filter` is a tag. */
+export function isTagFilter(filter: HistoryFilter): boolean {
+  return filter.startsWith("refs/tags/");
+}
+
 /** What the filter button shows: a branch filter names the main branch it adds. */
 export function filterLabel(filter: HistoryFilter, branches: Branches | null): string {
   if (filter === "all") return "All branches";
   if (filter === "current") return "Current branch";
+  if (isTagFilter(filter)) return `Tag ${filter.slice("refs/tags/".length)}`;
   const branch = [...(branches?.local ?? []), ...(branches?.remote ?? [])].find((b) => b.fullRef === filter);
   const name = branch?.name ?? filter.replace(/^refs\/(heads|remotes)\//, "");
   const main = branches?.mainBranch ?? null;
   return main === null || filter === `refs/heads/${main}` ? name : `${name} and ${main}`;
 }
 
-/** The `git_log` arguments for `filter`. */
-export function filterArgs(filter: HistoryFilter): { scope: "all" | "current" | "branch"; branch: string | null } {
+/** The `git_log` arguments for `filter`. `branch` holds the full ref, also for a tag. */
+export function filterArgs(filter: HistoryFilter): { scope: "all" | "current" | "branch" | "tag"; branch: string | null } {
   if (filter === "all" || filter === "current") return { scope: filter, branch: null };
-  return { scope: "branch", branch: filter };
+  return { scope: isTagFilter(filter) ? "tag" : "branch", branch: filter };
 }
 
 /**

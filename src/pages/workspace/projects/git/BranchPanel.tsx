@@ -1,11 +1,11 @@
-// The History tab's branch panel. Branches that share a prefix sit in folders
+// The History tab's branch and tag panel. Branches that share a prefix sit in folders
 // that open and close, as in the Branches list.
 
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { ChevronRight } from "lucide-react";
 import { nextOptionIndex } from "../../../../components/FooterSelect";
 import { BranchMenu, useRemoteNames, type BranchForm } from "./branchActions";
-import type { Branches, LocalBranch } from "./gitTypes";
+import type { Branches, LocalBranch, TagInfo } from "./gitTypes";
 import { branchSessionOpener, type GitLinks } from "./links";
 import { filterSections, folderOf, type FilterChoice, type FilterEntry, type HistoryFilter } from "./logic";
 import { Box, ErrorLine, LoadingLine, Pill } from "./parts";
@@ -52,7 +52,7 @@ export function focusLost(): boolean {
 }
 
 /**
- * The branches beside the history. Choosing one shows its commits; the
+ * The branches and tags beside the history. Choosing one shows its commits; the
  * Switch or Check out button on its row, shown on hover and focus, puts it
  * in the working tree. A switch with uncommitted changes asks first what
  * happens to them, and focus goes to the question and back to the row.
@@ -67,6 +67,7 @@ export function focusLost(): boolean {
 export function BranchPanel({
   projectKey,
   read,
+  tagsRead,
   tick,
   current,
   links,
@@ -79,11 +80,12 @@ export function BranchPanel({
 }: {
   projectKey: string;
   read: GitRead<Branches | null>;
+  tagsRead: GitRead<TagInfo[] | null>;
   tick: number;
   /** The branch the working tree is on, or null on a detached HEAD. */
   current: string | null;
   links: GitLinks;
-  /** The branches the history shows. */
+  /** The branches or the tag the history shows. */
   value: HistoryFilter;
   onChange: (value: HistoryFilter) => void;
   onNewBranch: () => void;
@@ -109,7 +111,8 @@ export function BranchPanel({
   }, [asking]);
 
   const branches = readValue(read);
-  const sections = useMemo(() => filterSections(branches), [branches]);
+  const tags = readValue(tagsRead);
+  const sections = useMemo(() => filterSections(branches, tags), [branches, tags]);
   const targets = useMemo(() => switchTargets(branches), [branches]);
   const locals = useMemo(() => new Map((branches?.local ?? []).map((b) => [b.fullRef, b])), [branches]);
   const localNames = useMemo(() => new Set((branches?.local ?? []).map((b) => b.name)), [branches]);
@@ -251,7 +254,7 @@ export function BranchPanel({
   const folderRows = (entry: Extract<FilterEntry, { kind: "folder" }>) => {
     const isOpen = folders.isOpen(entry.id);
     const key = folderKey(entry.id);
-    // A closed folder stands in for the shown branch inside it.
+    // A closed folder stands in for the shown branch or tag inside it.
     const holdsShown = !isOpen && shownFolder === entry.id;
     const holdsCurrent = !isOpen && currentFolder === entry.id;
     return (
@@ -264,21 +267,21 @@ export function BranchPanel({
             aria-selected={false}
             data-row={key}
             data-folder={entry.id}
-            aria-label={`${entry.prefix}/, ${entry.choices.length} branches${holdsCurrent ? ", holds the current branch" : ""}`}
+            aria-label={`${entry.label}, ${entry.choices.length} ${entry.holds === "tags" && entry.choices.length === 1 ? "tag" : entry.holds}${holdsCurrent ? ", holds the current branch" : ""}`}
             tabIndex={tabStop === key ? 0 : -1}
-            title={`${entry.prefix}/`}
+            title={entry.label}
             onFocus={() => setFocused(key)}
             onClick={() => folders.toggle(entry.id)}
             className={`${ROW} pl-3 ${holdsShown ? "text-text-base" : "text-text-muted group-hover:text-text-base"}`}
           >
             <ChevronRight size={11} aria-hidden="true" className={`shrink-0 transition-transform ${isOpen ? "rotate-90" : ""}`} />
-            <span className="min-w-0 flex-1 truncate">{entry.prefix}/</span>
+            <span className="min-w-0 flex-1 truncate">{entry.label}</span>
             {holdsCurrent && <Pill tone="info">current</Pill>}
             <span className="shrink-0 text-[11px] text-text-muted">{entry.choices.length}</span>
           </button>
         </div>
         {isOpen && (
-          <div role="group" aria-label={`${entry.prefix}/ branches`}>
+          <div role="group" aria-label={entry.holds === "tags" ? entry.label : `${entry.label} branches`}>
             {entry.choices.map((choice) => choiceRow(choice, entry.id))}
           </div>
         )}
@@ -308,10 +311,11 @@ export function BranchPanel({
         </p>
       )}
       {read.status === "failed" && <ErrorLine>Could not read the branches: {read.error}</ErrorLine>}
+      {tagsRead.status === "failed" && <ErrorLine>Could not read the tags: {tagsRead.error}</ErrorLine>}
       {read.status === "loading" ? (
         <LoadingLine>Reading the branches</LoadingLine>
       ) : (
-        <div ref={treeRef} role="tree" aria-label="Branches shown" onKeyDown={onTreeKeyDown} className="min-h-0 flex-1 overflow-y-auto py-1 custom-scrollbar">
+        <div ref={treeRef} role="tree" aria-label="Branches and tags shown" onKeyDown={onTreeKeyDown} className="min-h-0 flex-1 overflow-y-auto py-1 custom-scrollbar">
           {sections.map((section) => (
             <div key={section.title ?? ""} role={section.title === null ? "presentation" : "group"} aria-label={section.title ?? undefined}>
               {section.title !== null && (
