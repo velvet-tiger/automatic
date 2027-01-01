@@ -1,5 +1,7 @@
 /** The shapes `core::tasks` sends. Times are RFC 3339 text. */
 
+import type { TaskLink } from "../../lib/agentSessions";
+
 /** Where a status sits in the flow of work. Rules use this and never the status's name. */
 export type TaskStatusKind = "backlog" | "to_do" | "started" | "done" | "canceled";
 
@@ -119,4 +121,47 @@ export interface RemovedKeyAccount {
   projects: string[];
   /** Why `projects` is not known. The key is gone anyway. */
   warning: string | null;
+}
+
+// ── Tasks and sessions compared ──────────────────────────────────────────────
+
+/** What the engine needs to know about a task to compare it with its sessions. */
+export interface TaskFacts {
+  id: string;
+  kind: TaskStatusKind;
+  recognized: boolean;
+  assignedToMe: boolean;
+}
+
+export type OutOfStepReason = "merged" | "no_session" | "session_open";
+
+/** A task that disagrees with its sessions. */
+export interface OutOfStep {
+  taskId: string;
+  reason: OutOfStepReason;
+  /** The sessions that were merged, or that are open. Empty for `no_session`. */
+  sessionIds: string[];
+  /** For `merged`: the latest merge. Null when it is not known. */
+  mergedAt: string | null;
+}
+
+/** Where a session's work stands. `unknown` is common, and never means merged. */
+export type WorkState = "merged" | "unmerged" | "no_work" | "unknown";
+
+export interface SessionTaskLink {
+  sessionId: string;
+  link: TaskLink;
+  archived: boolean;
+  /** Null when it was not read, because no rule needs it. */
+  work: WorkState | null;
+  mergedAt: string | null;
+}
+
+/** How tasks and a project's sessions compare. */
+export interface TaskSessions {
+  outOfStep: OutOfStep[];
+  /** Every session with a link, archived ones included. */
+  links: SessionTaskLink[];
+  /** The ids of the sessions with no task that could have one. */
+  withoutTask: string[];
 }

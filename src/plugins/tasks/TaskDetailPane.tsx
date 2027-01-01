@@ -1,8 +1,10 @@
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Play, TriangleAlert } from "lucide-react";
 import { isWebUrl, openExternalUrl } from "../../lib/externalLinks";
-import { age, commentThreads, cycleLabel, PRIORITY_LABEL, type NextStep } from "./logic";
-import { BOX, BUTTON, Fact, PriorityIcon, SECTION_LABEL, StatusIcon } from "./parts";
+import { age, commentThreads, cycleLabel, isFinished, PRIORITY_LABEL, type NextStep } from "./logic";
+import { BOX, BUTTON, Fact, PRIMARY_BUTTON, PriorityIcon, SECTION_LABEL, StatusIcon } from "./parts";
 import { ReadNotice } from "./ReadNotice";
+import { isTaskKey, linkTo, outOfStepWords, sessionsOfTask } from "./sessionLogic";
+import { FixButton, TaskSessionList, type TaskWork } from "./SessionRows";
 import { TaskText } from "./TaskText";
 import type { OpenTask } from "./tasksStore";
 import type { Task, TaskComment } from "./types";
@@ -17,6 +19,7 @@ export function TaskDetailPane({
   narrow = false,
   otherAccount,
   onStep,
+  work = null,
 }: {
   task: Task | null;
   open: OpenTask;
@@ -24,6 +27,8 @@ export function TaskDetailPane({
   narrow?: boolean;
   otherAccount: boolean;
   onStep: (step: NextStep) => void;
+  /** The project's sessions, or null while they are not known. */
+  work?: TaskWork | null;
 }) {
   const { detail, loading, error } = open;
   return (
@@ -42,7 +47,8 @@ export function TaskDetailPane({
       )}
       <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
         <div className={`max-w-[760px] space-y-6 ${narrow ? "px-6 py-5" : "px-8 py-6"}`}>
-          {task !== null && <Facts task={task} narrow={narrow} />}
+          {task !== null && <Facts task={task} narrow={narrow} work={work} />}
+          {task !== null && work !== null && <TaskSessionList task={task} work={work} />}
           {detail !== null && (
             <>
               <section className="space-y-2">
@@ -79,19 +85,46 @@ export function TaskDetailPane({
   );
 }
 
-function Facts({ task, narrow }: { task: Task; narrow: boolean }) {
+function Facts({ task, narrow, work }: { task: Task; narrow: boolean; work: TaskWork | null }) {
+  const found = work?.outOfStep.get(task.id);
+  const live = work === null ? undefined : sessionsOfTask(task.id, work.sessions, work.tracker).find((s) => s.archived !== true);
+  const { openSession, startSession } = work ?? {};
   return (
     <>
       <header className={`space-y-3 ${narrow ? "pr-8" : ""}`}>
         <p className="text-[12px] text-text-muted">{task.key}</p>
         <h2 className="text-[18px] font-semibold text-text-base leading-snug break-words">{task.title}</h2>
-        {isWebUrl(task.url) && (
-          <button type="button" className={BUTTON} onClick={() => void openExternalUrl(task.url)}>
-            <ArrowUpRight size={13} aria-hidden="true" />
-            Open in Linear
-          </button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {live !== undefined && openSession && (
+            <button type="button" className={PRIMARY_BUTTON} onClick={() => openSession(live.id)}>
+              Open session
+            </button>
+          )}
+          {live === undefined && !isFinished(task) && isTaskKey(task.key) && work !== null && startSession && (
+            <button
+              type="button"
+              className={found?.reason === "merged" ? BUTTON : PRIMARY_BUTTON}
+              onClick={() => startSession(linkTo(task, work.tracker))}
+            >
+              <Play size={12} aria-hidden="true" />
+              Start session
+            </button>
+          )}
+          {isWebUrl(task.url) && (
+            <button type="button" className={BUTTON} onClick={() => void openExternalUrl(task.url)}>
+              <ArrowUpRight size={13} aria-hidden="true" />
+              Open in Linear
+            </button>
+          )}
+        </div>
       </header>
+      {work !== null && found !== undefined && (
+        <div className="flex items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-2.5 text-[12px] text-text-base">
+          <TriangleAlert size={14} className="shrink-0 text-warning" aria-hidden="true" />
+          <p className="min-w-0 flex-1 break-words">{outOfStepWords(found, task).long}</p>
+          <FixButton task={task} found={found} work={work} />
+        </div>
+      )}
       <dl className={`${BOX} px-4 py-2`}>
         <Fact name="Status">
           <StatusIcon status={task.status} />

@@ -11,6 +11,7 @@ export type RailChipId =
   | "sync"
   | "usage"
   | "feature"
+  | "task"
   | "contexts"
   | "notes"
   | "memory"
@@ -26,6 +27,7 @@ export const RAIL_CHIPS: readonly { id: RailChipId; label: string }[] = [
   { id: "sync", label: "Sync health" },
   { id: "usage", label: "Usage" },
   { id: "feature", label: "Feature" },
+  { id: "task", label: "Task" },
   { id: "contexts", label: "Contexts" },
   { id: "notes", label: "Notes, links and files" },
   { id: "memory", label: "Memory" },

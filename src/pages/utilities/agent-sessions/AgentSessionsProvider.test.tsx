@@ -12,6 +12,7 @@ import { AGENT_SESSION_EVENT, SESSIONS_CHANGED_EVENT, type SessionSummary } from
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
 import { ORCHESTRATOR_CHANGED_EVENT, type OrchestratorSummary } from "../../../lib/orchestrators";
 import { loadOrchestratorsEnabled, resetOrchestratorsEnabledForTests } from "../../../lib/orchestratorsSetting";
+import { link } from "../../../plugins/tasks/fixtures";
 import { parseNextStep } from "./nextStep";
 import { forgetNextStep, keepNextStep, keptNextStep, startNextStepRead } from "./nextStepCache";
 import { AgentSessionsProvider, useAgentSessions, type AgentSessionsState } from "./AgentSessionsProvider";
@@ -108,6 +109,18 @@ describe("AgentSessionsProvider when the open project changes", () => {
     switchTo(null);
     expect(screen.getByTestId("open")).toHaveTextContent("s-app");
     expect(state!.projectFilter).toBeNull();
+  });
+});
+
+describe("AgentSessionsProvider.startDraft", () => {
+  it("passes the task to the form, and none with a later draft", async () => {
+    resetInvokeMock();
+    mount([]);
+    await waitFor(() => expect(state!.projects).toHaveLength(2));
+    act(() => state!.startDraft("key-app", "", link("SHOP-142")));
+    expect(state!.draft).toMatchObject({ project: "key-app", text: "", taskLink: link("SHOP-142") });
+    act(() => state!.startDraft("key-app", "Tidy up"));
+    expect(state!.draft).toMatchObject({ text: "Tidy up", taskLink: undefined });
   });
 });
 

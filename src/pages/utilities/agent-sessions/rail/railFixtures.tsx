@@ -5,7 +5,7 @@
 import type { ReactNode } from "react";
 import { vi, type Mock } from "vitest";
 import type { ProjectEditorTab } from "../../../../lib/contextRail";
-import type { SessionRepository, SessionUsage } from "../../../../lib/agentSessions";
+import type { SessionRepository, SessionUsage, TaskLink } from "../../../../lib/agentSessions";
 import { render } from "@testing-library/react";
 import { mockInvoke, type InvokeRoute } from "../../../../test/tauriMock";
 import { refreshPlugins } from "../../../../plugins/usePlugin";
@@ -82,6 +82,10 @@ export interface RailSession {
   canCompact?: boolean;
   /** False for an orchestrator run, which has no Changes panel. */
   changesOn?: boolean;
+  /** The agent is working on a turn. */
+  turnActive?: boolean;
+  /** The session's task link. Missing for a session that cannot have one. */
+  task?: { link: TaskLink | null };
   /** For a session that works on several repositories. */
   repositories?: readonly SessionRepository[];
 }
@@ -107,9 +111,10 @@ export function renderInRail(
       projectKey={PROJECT_KEY}
       directory={DIRECTORY}
       worktree={worktree}
-      turnActive={false}
+      turnActive={session.turnActive ?? false}
       running={session.running ?? true}
       changesOn={session.changesOn}
+      task={session.task && { projectKey: PROJECT_KEY, projectName: "demo", sessionTitle: "My session", link: session.task.link }}
       repositories={session.repositories}
       usage={session.usage ?? null}
       selectedModel={session.selectedModel ?? null}

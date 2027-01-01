@@ -33,6 +33,7 @@ import {
 } from "../../lib/agentSessions";
 import type { ProjectEditorTab } from "../../lib/contextRail";
 import { useSessionStartLayers } from "../../lib/sessionDefaultsSetting";
+import { sessionProjectKey } from "../../lib/workspaceSessions";
 import { useProjectGroups } from "../../lib/useProjectGroups";
 import { useAgentSessions } from "./agent-sessions/AgentSessionsProvider";
 import ArchivedSessions from "./agent-sessions/ArchivedSessions";
@@ -238,6 +239,7 @@ export default function AgentSessions({
       agents={agents}
       projectName={projectName(openSession.project)}
       projectDirectory={projectDirectory(openSession.project)}
+      taskProjectKey={sessionProjectKey(openSession.project, projects)}
       orchestratorScope={orchestratorScope}
       // An orchestrator run takes no place in the queue.
       hasMergeQueue={orchestratorScope === null}

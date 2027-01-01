@@ -37,6 +37,7 @@ import {
   type SessionEventPayload,
   type SessionFeed,
   type SessionSummary,
+  type TaskLink,
 } from "../../../lib/agentSessions";
 import { forgetFeatureChoice } from "../../../lib/contextRail";
 import { forgetNextStep, noteMerged, peekNextStep } from "./nextStepCache";
@@ -111,6 +112,8 @@ export interface SessionDraft {
   /** The project key the session should run in. */
   project: string;
   text: string;
+  /** The tracker task the session is for. The form writes the first message, from its key alone. */
+  taskLink?: TaskLink;
 }
 
 /** What the session list and the session pane of a project's Sessions area share. */
@@ -157,9 +160,11 @@ export interface AgentSessionsState {
   /**
    * Show the new-session form for `project`, with `text` in its message
    * box. The user still picks the agent and presses Send. Empty `text`
-   * picks the project and keeps the project's unsent message.
+   * picks the project and keeps the project's unsent message. With
+   * `taskLink` the session is linked to that task, and the form adds a
+   * first message that names its key.
    */
-  startDraft: (project: string, text: string) => void;
+  startDraft: (project: string, text: string, taskLink?: TaskLink) => void;
   /** The draft waiting for the new-session form, or null. */
   draft: SessionDraft | null;
   /** The form took the draft, so a later visit starts empty. */
@@ -689,9 +694,9 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
   }, [scope]);
 
   const startDraft = useCallback(
-    (draftProject: string, text: string) => {
+    (draftProject: string, text: string, taskLink?: TaskLink) => {
       showNew();
-      setDraft((prev) => ({ id: (prev?.id ?? 0) + 1, project: draftProject, text }));
+      setDraft((prev) => ({ id: (prev?.id ?? 0) + 1, project: draftProject, text, taskLink }));
     },
     [showNew],
   );

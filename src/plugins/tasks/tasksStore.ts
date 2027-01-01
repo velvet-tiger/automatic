@@ -11,11 +11,24 @@
  */
 
 import { useCallback, useSyncExternalStore } from "react";
-import { listTasks, readTask, readTracker, removeKey, replaceKey, toTaskError, writeTracker } from "./api";
-import type { KeyAccount, RemovedKeyAccount, TaskDetail, TaskError, TaskList, TaskTracker } from "./types";
+import { compareTasks, listTasks, readTask, readTracker, removeKey, replaceKey, toTaskError, writeTracker } from "./api";
+import { withUniqueTasks } from "./logic";
+import { factsOf, sameFacts } from "./sessionLogic";
+import type {
+  KeyAccount,
+  RemovedKeyAccount,
+  TaskDetail,
+  TaskError,
+  TaskFacts,
+  TaskList,
+  TaskSessions,
+  TaskTracker,
+} from "./types";
 
 /** The wait after a rate limit that does not say when it ends. */
 const DEFAULT_WAIT_MS = 60 * 1000;
+/** How old a read must be before a session reads again by itself. */
+const SESSION_READ_AGE_MS = 60 * 1000;
 
 /** What is known of a project's tracker. */
 export type TrackerState =
@@ -43,6 +56,21 @@ export interface OpenTask {
   error: TaskError | null;
 }
 
+/** The last comparison of the listed tasks with the project's sessions. */
+export interface Comparison {
+  /** The last result, or null. A failed comparison keeps it. */
+  result: TaskSessions | null;
+  /** What was compared for `result`. A task that changed since is not judged by it. */
+  facts: readonly TaskFacts[];
+  /** When `result` was made, or null. */
+  at: string | null;
+  loading: boolean;
+  /** Why the last comparison failed. Null after one that worked. */
+  error: TaskError | null;
+}
+
+export const NO_COMPARISON: Comparison = { result: null, facts: [], at: null, loading: false, error: null };
+
 export interface ProjectTasks {
   tracker: TrackerState;
   /** Why the chosen tracker could not be read again. It stays in use, with its list, until a read says otherwise. */
@@ -54,6 +82,9 @@ export interface ProjectTasks {
   error: TaskError | null;
   hold: Hold | null;
   open: OpenTask | null;
+  /** The tasks read for the sessions linked to them, by task id. Separate from `open`, which belongs to the Tasks area. */
+  linked: Readonly<Record<string, OpenTask>>;
+  comparison: Comparison;
   /** Goes up when what the project reads changes, so a screen that shows it reads at once. */
   epoch: number;
 }
@@ -66,6 +97,8 @@ const EMPTY: ProjectTasks = {
   error: null,
   hold: null,
   open: null,
+  linked: {},
+  comparison: NO_COMPARISON,
   epoch: 0,
 };
 
@@ -76,6 +109,12 @@ interface Entry {
   running: Promise<void> | null;
   /** Goes up with each read of a detail, so only the latest one counts. */
   detailRun: number;
+  /** When each task of `linked` was last asked for, in ms since the epoch. */
+  linkedAt: Map<string, number>;
+  /** The running comparison, which every caller shares. */
+  comparing: Promise<void> | null;
+  /** Something changed while it ran, so it must run once more. */
+  compareAgain: boolean;
 }
 
 /** Each project's entry, by its local_key. */
@@ -94,7 +133,15 @@ function subscribe(callback: () => void): () => void {
 function entryOf(key: string): Entry {
   let entry = entries.get(key);
   if (entry === undefined) {
-    entry = { state: EMPTY, version: 0, running: null, detailRun: 0 };
+    entry = {
+      state: EMPTY,
+      version: 0,
+      running: null,
+      detailRun: 0,
+      linkedAt: new Map(),
+      comparing: null,
+      compareAgain: false,
+    };
     entries.set(key, entry);
   }
   return entry;
@@ -115,7 +162,18 @@ function startOver(entry: Entry, patch: Partial<ProjectTasks>): void {
   entry.version += 1;
   entry.detailRun += 1;
   entry.running = null;
-  change(entry, { loading: false, hold: null, epoch: entry.version, ...patch });
+  entry.comparing = null;
+  entry.compareAgain = false;
+  entry.linkedAt.clear();
+  const { linked, comparison } = entry.state;
+  change(entry, {
+    loading: false,
+    hold: null,
+    epoch: entry.version,
+    linked: Object.fromEntries(Object.entries(linked).map(([id, task]) => [id, { ...task, loading: false }])),
+    comparison: { ...comparison, loading: false },
+    ...patch,
+  });
 }
 
 /** Take `tracker` as the project's. Clears everything that another one gave. */
@@ -126,6 +184,8 @@ function adoptTracker(entry: Entry, tracker: TaskTracker | null): void {
     list: null,
     error: null,
     open: null,
+    linked: {},
+    comparison: NO_COMPARISON,
   });
 }
 
@@ -200,7 +260,8 @@ async function readList(key: string, entry: Entry, version: number): Promise<voi
     const list = await listTasks(key);
     if (!isCurrent(key, entry, version)) return;
     entry.running = null;
-    change(entry, { list, loading: false, error: null, hold: null });
+    change(entry, { list: withUniqueTasks(list), loading: false, error: null, hold: null });
+    endKeychainHolds(entry);
   } catch (raised: unknown) {
     if (!isCurrent(key, entry, version)) return;
     entry.running = null;
@@ -253,11 +314,180 @@ async function readDetail(key: string, entry: Entry, id: string): Promise<void> 
   try {
     const detail = await readTask(key, id);
     update({ detail, loading: false, error: null }, entry.state.hold?.kind === "keychain" ? { hold: null } : {});
+    if (isCurrent(key, entry, version)) endKeychainHolds(entry);
   } catch (raised: unknown) {
     const error = toTaskError(raised);
     const hold = holdFor(error);
     update({ loading: false, error }, hold === null ? {} : { hold });
   }
+}
+
+// ── For a session's linked task ──────────────────────────────────────────────
+
+/**
+ * Take over a hold that another project with the same account met. Limits and
+ * keychain failures belong to the account, and a user can go from session to
+ * session of many projects.
+ */
+function shareAccountHold(entry: Entry): Hold | null {
+  const own = activeHold(entry.state);
+  if (own !== null || entry.state.tracker.status !== "chosen") return own;
+  const holds = entriesUsing(entry.state.tracker.tracker.account).map(({ state }) => activeHold(state));
+  const hold = holds.find((found) => found !== null) ?? null;
+  if (hold !== null) change(entry, { hold });
+  return hold;
+}
+
+/** The key of `entry`'s account was read, so no other project with that account needs to wait for the user. */
+function endKeychainHolds(entry: Entry): void {
+  const { tracker } = entry.state;
+  if (tracker.status !== "chosen") return;
+  for (const other of entriesUsing(tracker.tracker.account)) {
+    if (other.state.hold?.kind === "keychain") change(other, { hold: null });
+  }
+}
+
+/**
+ * `asked` is for a read the user started. `wanted` is asked when a read that
+ * waited for others gets its turn: false when its session has closed.
+ */
+export interface SessionRead {
+  asked: boolean;
+  wanted?: () => boolean;
+}
+
+/** The last automatic read for a session, by account id. Settles when that read ends. */
+const sessionReads = new Map<string, Promise<void>>();
+
+/**
+ * Run an automatic read for a session once the earlier ones with the same
+ * account are done. A read can show the keychain dialog. The next one must
+ * see that the user refused it, and not show the dialog again.
+ */
+function afterOtherSessionReads(entry: Entry, read: () => Promise<void>): Promise<void> {
+  const { tracker } = entry.state;
+  if (tracker.status !== "chosen") return Promise.resolve();
+  const { account } = tracker.tracker;
+  const before = sessionReads.get(account);
+  const run = before === undefined ? read() : before.then(read);
+  const settled = run.finally(() => {
+    if (sessionReads.get(account) === settled) sessionReads.delete(account);
+  });
+  sessionReads.set(account, settled);
+  return settled;
+}
+
+/**
+ * Read the task a session is linked to, apart from the Tasks area's open one.
+ * Without `asked` it reads only when the last read is over a minute old and
+ * no project with the account has a hold. `asked` is for a press of Try
+ * again: only a rate limit stops that. The caller reads the tracker first and
+ * checks that the link uses it. Never rejects.
+ */
+export function readLinkedTask(key: string, id: string, { asked, wanted = () => true }: SessionRead): Promise<void> {
+  const entry = entryOf(key);
+  if (asked) return readLinkedNow(key, entry, id, true);
+  const { version } = entry;
+  return afterOtherSessionReads(entry, async () => {
+    if (isCurrent(key, entry, version) && wanted()) await readLinkedNow(key, entry, id, false);
+  });
+}
+
+async function readLinkedNow(key: string, entry: Entry, id: string, asked: boolean): Promise<void> {
+  const { version } = entry;
+  const before = entry.state.linked[id] ?? { id, detail: null, loading: false, error: null };
+  if (before.loading) return;
+  const update = (patch: Partial<OpenTask>, more: Partial<ProjectTasks> = {}) => {
+    if (!isCurrent(key, entry, version)) return;
+    change(entry, { linked: { ...entry.state.linked, [id]: { ...(entry.state.linked[id] ?? before), ...patch } }, ...more });
+  };
+  const hold = shareAccountHold(entry);
+  if (hold !== null && !(asked && hold.kind === "keychain")) {
+    update({ error: hold.error });
+    return;
+  }
+  const last = entry.linkedAt.get(id);
+  if (!asked && last !== undefined && Date.now() - last < SESSION_READ_AGE_MS) return;
+  entry.linkedAt.set(id, Date.now());
+  update({ loading: true });
+  try {
+    const detail = await readTask(key, id);
+    update({ detail, loading: false, error: null });
+    if (isCurrent(key, entry, version)) endKeychainHolds(entry);
+  } catch (raised: unknown) {
+    const error = toTaskError(raised);
+    const next = holdFor(error);
+    update({ loading: false, error }, next === null ? {} : { hold: next });
+  }
+}
+
+/** Read the list for a session that can be linked to one of its tasks. Keeps to the same rules as {@link readLinkedTask}. */
+export function readTasksToLink(key: string, { asked, wanted = () => true }: SessionRead): Promise<void> {
+  const entry = entryOf(key);
+  const { version } = entry;
+  const read = async () => {
+    const hold = shareAccountHold(entry);
+    if (hold !== null && !(asked && hold.kind === "keychain")) return;
+    const { list } = entry.state;
+    if (!asked && list !== null && Date.now() - Date.parse(list.fetched_at) < SESSION_READ_AGE_MS) return;
+    await refreshTasks(key, { asked });
+  };
+  if (asked) return read();
+  return afterOtherSessionReads(entry, async () => {
+    if (isCurrent(key, entry, version) && wanted()) await read();
+  });
+}
+
+// ── Comparing with sessions ──────────────────────────────────────────────────
+
+/**
+ * Compare the listed tasks with the project's sessions. One comparison runs
+ * at a time. A call meanwhile makes it run once more, because it may have
+ * read a session before that changed. Does nothing without a list. Never
+ * rejects.
+ */
+export function compareSessions(key: string): Promise<void> {
+  const entry = entryOf(key);
+  if (entry.comparing !== null) {
+    entry.compareAgain = true;
+    return entry.comparing;
+  }
+  if (entry.state.tracker.status !== "chosen" || entry.state.list === null) return Promise.resolve();
+  const run = compareUntilCurrent(key, entry, entry.version);
+  // It always waits for an answer first, so this never replaces a finished one.
+  entry.comparing = run;
+  return run;
+}
+
+async function compareUntilCurrent(key: string, entry: Entry, version: number): Promise<void> {
+  do {
+    entry.compareAgain = false;
+    await compareOnce(key, entry, version);
+    if (!isCurrent(key, entry, version)) return;
+  } while (entry.compareAgain);
+  entry.comparing = null;
+  change(entry, { comparison: { ...entry.state.comparison, loading: false } });
+}
+
+async function compareOnce(key: string, entry: Entry, version: number): Promise<void> {
+  const { tracker, list } = entry.state;
+  if (tracker.status !== "chosen" || list === null) return;
+  const facts = list.tasks.map(factsOf);
+  change(entry, { comparison: { ...entry.state.comparison, loading: true } });
+  let patch: Partial<Comparison>;
+  try {
+    const result = await compareTasks(key, tracker.tracker.account, facts);
+    patch = { result, facts, at: new Date().toISOString(), error: null };
+  } catch (raised: unknown) {
+    patch = { error: toTaskError(raised) };
+  }
+  if (!isCurrent(key, entry, version)) return;
+  if (entry.state.list !== list && !sameFacts(facts, (entry.state.list?.tasks ?? []).map(factsOf))) {
+    // The list on screen is another one now, so this answer is not about it.
+    entry.compareAgain = true;
+    return;
+  }
+  change(entry, { comparison: { ...entry.state.comparison, ...patch } });
 }
 
 // ── Changes ──────────────────────────────────────────────────────────────────
@@ -288,7 +518,7 @@ function entriesUsing(id: string): Entry[] {
  */
 export async function replaceAccountKey(account: KeyAccount, apiKey: string): Promise<KeyAccount> {
   const replaced = await replaceKey(account.id, apiKey);
-  const cleared = replaced.user.id === account.user.id ? {} : { list: null, open: null };
+  const cleared = replaced.user.id === account.user.id ? {} : { list: null, open: null, linked: {}, comparison: NO_COMPARISON };
   for (const entry of entriesUsing(account.id)) startOver(entry, { error: null, ...cleared });
   return replaced;
 }

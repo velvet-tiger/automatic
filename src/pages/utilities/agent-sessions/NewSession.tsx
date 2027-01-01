@@ -55,7 +55,12 @@ import {
   type SessionWorktree,
   type SetFolderTrust,
   type SessionSummary,
+  type TaskLink,
 } from "../../../lib/agentSessions";
+import { appendToMessage } from "../../../lib/contextRail";
+import { DraftTask } from "../../../plugins/tasks/DraftTask";
+import { firstMessage } from "../../../plugins/tasks/sessionLogic";
+import { usePlugin } from "../../../plugins/usePlugin";
 import { useSessionDefaultsSettled, useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
 import { saveFavourites, useFavouriteProjects, withFavourite } from "../../../lib/favouriteProjects";
 import type { SidebarGroup } from "../../../lib/useProjectGroups";
@@ -116,6 +121,21 @@ export interface ProjectOption {
   archived?: boolean;
 }
 
+/** The task a new session starts from. */
+interface StartingTask {
+  project: string;
+  link: TaskLink;
+  /** The project's unsent text before the first message was added to it. */
+  before: string;
+  /** That text with the first message. While the message box still holds it, the user changed nothing. */
+  text: string;
+}
+
+/** `draft` without the first message that `task` added. Text the user edited stays whole. */
+function withoutTaskMessage(draft: Draft, task: StartingTask): Draft {
+  return draft.text === task.text ? { ...draft, text: task.before } : draft;
+}
+
 /** The default for `sessions`, kept stable so the picker's activity is not recomputed each render. */
 const NO_SESSIONS: readonly SessionSummary[] = [];
 
@@ -171,6 +191,12 @@ const NO_SESSIONS: readonly SessionSummary[] = [];
  * A `draft` made elsewhere in the app, such as the Memory tab's tidy-up,
  * picks its project and replaces the message box text. Nothing is sent
  * until the user presses Send. `onDraftUsed` is called once it is applied.
+ *
+ * A draft with a task shows it above the message box and links the session
+ * to it. The first message names the task's key alone. The link lasts only
+ * while this form shows that project and that draft, so no later session
+ * gets it. When it goes, so does its first message, unless the user edited
+ * that.
  */
 export default function NewSession({
   agents,
@@ -225,6 +251,8 @@ export default function NewSession({
   /** Unsent messages changed in this chat, by project. Missing: the saved one. */
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const dropZone = useRef<HTMLDivElement>(null);
+  const tasksOn = usePlugin("tasks");
+  const [task, setTask] = useState<StartingTask | null>(null);
   const [review, setReview] = useState<FolderTrust | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -293,11 +321,13 @@ export default function NewSession({
   const draftId = draft?.id ?? null;
   useEffect(() => {
     if (draft === null) return;
+    dropTask();
     setProject(draft.project);
     forgetWorktree();
     // The text goes to the draft's project, whichever project is shown now.
     // Empty text picks the project and leaves its unsent message as it is.
-    if (draft.text !== "") updateDraft(draft.project, (current) => ({ ...current, text: draft.text }));
+    if (draft.taskLink !== undefined) takeTask(draft.project, draft.taskLink, draft.text);
+    else if (draft.text !== "") updateDraft(draft.project, (current) => ({ ...current, text: draft.text }));
     onDraftUsed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `draft` changes only with its id
   }, [draftId]);
@@ -350,9 +380,33 @@ export default function NewSession({
 
   useEffect(() => {
     for (const [key, changed] of Object.entries(drafts)) {
-      if (key !== "") saveDraft(key, changed);
+      // The link is not saved, so a first message the user did not edit is not either.
+      if (key !== "") saveDraft(key, task?.project === key ? withoutTaskMessage(changed, task) : changed);
     }
-  }, [drafts]);
+  }, [drafts, task]);
+
+  /** Start from the task `link` names, with a first message after `given`, or after the project's unsent text when that is empty. */
+  const takeTask = (key: string, link: TaskLink, given: string) => {
+    const current = drafts[key] ?? savedDraft(key);
+    const before = given !== "" ? given : (task?.project === key ? withoutTaskMessage(current, task) : current).text;
+    const text = appendToMessage(before, firstMessage(link.key));
+    setTask({ project: key, link, before, text });
+    updateDraft(key, (d) => ({ ...d, text }));
+  };
+  /** Forget the task, and its first message unless the user edited that. */
+  const dropTask = () => {
+    if (task === null) return;
+    updateDraft(task.project, (d) => withoutTaskMessage(d, task));
+    setTask(null);
+  };
+  // Another project, or the Tasks plugin turned off. `project` and not the
+  // project shown, which is another one while the projects load.
+  const taskIsStale = task !== null && (task.project !== project || !tasksOn);
+  useEffect(() => {
+    if (taskIsStale) dropTask();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the task goes stale, with the task of that render
+  }, [taskIsStale]);
+  const startingTask = task !== null && !taskIsStale && task.project === chosenProject ? task : null;
 
   /** Projects whose kept files were checked since this screen opened. */
   const checkedFiles = useRef(new Set<string>());
@@ -520,9 +574,12 @@ export default function NewSession({
   const chooseProject = (next: string) => {
     setReplacedBranch(null);
     const target = drafts[next] ?? savedDraft(next);
-    if (next !== chosenProject && isEmpty(target) && !isEmpty(unsent)) {
+    // A task belongs to one project, so its link and first message do not move along.
+    const own = task?.project === chosenProject ? withoutTaskMessage(unsent, task) : unsent;
+    if (next !== chosenProject) dropTask();
+    if (next !== chosenProject && isEmpty(target) && !isEmpty(own)) {
       // The message was started in the wrong project, so it moves along.
-      setDrafts((all) => ({ ...all, [next]: unsent, [chosenProject]: EMPTY_DRAFT }));
+      setDrafts((all) => ({ ...all, [next]: own, [chosenProject]: EMPTY_DRAFT }));
     }
     setProject(next);
     // A worktree belongs to one project.
@@ -596,7 +653,7 @@ export default function NewSession({
   const startAndSend = async (wt: SessionWorktree | null, message: string, set: SessionSet | null = null) => {
     const files = attachments.map((a) => a.path);
     const id = await step("start", () =>
-      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan, {}, workType.id, set),
+      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan, { taskLink: startingTask?.link }, workType.id, set),
     );
     update((p, now) => finishStep(p, "start", now));
     const problems: string[] = [];
@@ -619,6 +676,7 @@ export default function NewSession({
     // chat, which can unmount it before the effect that saves drafts runs.
     saveDraft(chosenProject, EMPTY_DRAFT);
     updateDraft(chosenProject, () => EMPTY_DRAFT);
+    setTask((current) => (current === startingTask ? null : current));
     forgetWorktree();
     onStarted(id, problems.length > 0 ? problems.join("\n") : null, shown.current);
   };
@@ -886,6 +944,7 @@ export default function NewSession({
           {error && <Problem tone="danger">{error}</Problem>}
 
           <div>
+            {startingTask && <DraftTask projectKey={startingTask.project} link={startingTask.link} disabled={locked} onRemove={dropTask} />}
             <Composer
               value={text}
               onChange={setText}
