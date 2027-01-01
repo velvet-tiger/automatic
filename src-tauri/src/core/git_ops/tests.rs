@@ -449,6 +449,12 @@ fn history_pages_scopes_and_find() {
         .log(&LogScope::Branch("refs/heads/feature".into()), None, 0, 100, None)
         .unwrap();
     assert_eq!(branch.commits.len(), 4, "the branch plus main");
+    git(&root, &["tag", "-a", "on-feature", "-m", "Feature", "feature"]);
+    let tag = repo
+        .log(&LogScope::Tag("refs/tags/on-feature".into()), None, 0, 100, None)
+        .unwrap();
+    assert_eq!(tag.commits.len(), 2, "the tag's commits without main's");
+    assert_eq!(tag.commits[0].hash, feature);
     let found = repo.log(&LogScope::All, Some("change f"), 0, 100, None).unwrap();
     assert_eq!(
         found

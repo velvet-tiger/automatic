@@ -165,8 +165,8 @@ describe("branch groups", () => {
 describe("history filter", () => {
   const branches = parseBranches(branchesReply());
 
-  const view = (b: Parameters<typeof filterSections>[0]) =>
-    filterSections(b).map((s) => ({
+  const view = (b: Parameters<typeof filterSections>[0], tags: Parameters<typeof filterSections>[1] = null) =>
+    filterSections(b, tags).map((s) => ({
       title: s.title,
       rows: s.entries.map((e) => (e.kind === "choice" ? e.choice.value : `${e.id}: ${e.choices.map((c) => `${c.label}=${c.value}`).join(", ")}`)),
     }));
@@ -205,11 +205,19 @@ describe("history filter", () => {
         rows: ["refs/remotes/origin/main", "remote:origin:claude: x=refs/remotes/origin/claude/x, y=refs/remotes/origin/claude/y"],
       },
     ]);
-    const sections = filterSections(grouped);
+    const sections = filterSections(grouped, null);
     expect(folderOf(sections, "refs/heads/session/2")).toBe("local:session");
     expect(folderOf(sections, "refs/remotes/origin/claude/x")).toBe("remote:origin:claude");
     expect(folderOf(sections, "refs/heads/main")).toBeNull();
     expect(folderOf(sections, "all")).toBeNull();
+  });
+
+  it("puts every tag in one folder, after the branches, in the order read", () => {
+    const tag = (name: string) => ({ name, annotated: true, target: "a".repeat(40), date: "2026-12-01T10:00:00Z", subject: name });
+    const tags = [tag("v2"), tag("rel/v1")];
+    expect(view(branches, tags).slice(-1)).toEqual([{ title: "Tags", rows: ["tags: v2=refs/tags/v2, rel/v1=refs/tags/rel/v1"] }]);
+    expect(folderOf(filterSections(branches, tags), "refs/tags/v2")).toBe("tags");
+    expect(view(branches, [])).toEqual(view(branches));
   });
 
   it("names the main branch a branch filter adds", () => {
@@ -217,12 +225,14 @@ describe("history filter", () => {
     expect(filterLabel("refs/heads/session/1", branches)).toBe("session/1 and main");
     expect(filterLabel("refs/heads/main", branches)).toBe("main");
     expect(filterLabel("refs/remotes/origin/main", branches)).toBe("origin/main and main");
+    expect(filterLabel("refs/tags/rel/v1", branches)).toBe("Tag rel/v1");
   });
 
   it("turns a filter into git_log arguments", () => {
     expect(filterArgs("all")).toEqual({ scope: "all", branch: null });
     expect(filterArgs("current")).toEqual({ scope: "current", branch: null });
     expect(filterArgs("refs/heads/x")).toEqual({ scope: "branch", branch: "refs/heads/x" });
+    expect(filterArgs("refs/tags/v1")).toEqual({ scope: "tag", branch: "refs/tags/v1" });
   });
 
   it("changes the refs signature only when a ref moves", () => {

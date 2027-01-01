@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::diff::CommitFile;
 use super::validate::{
-    check_branch_ref, check_find, check_hash, check_repo_path, literal_pathspec,
+    check_branch_ref, check_find, check_hash, check_repo_path, check_tag_ref, literal_pathspec,
 };
 use super::GitRepo;
 use crate::core::git_activity::MAX_COMMITS;
@@ -40,19 +40,27 @@ pub enum LogScope {
     Current,
     /// One branch, given as a checked full ref, plus the main branch.
     Branch(String),
+    /// One tag, given as a checked full ref, and nothing else.
+    Tag(String),
 }
 
 impl LogScope {
-    /// The scope a caller names: `all`, `current`, or `branch` with a full
-    /// `refs/heads/` or `refs/remotes/` ref.
-    pub fn parse(scope: &str, branch: Option<&str>) -> Result<Self, String> {
-        match (scope, branch) {
+    /// The scope a caller names: `all`, `current`, `branch` with a full
+    /// `refs/heads/` or `refs/remotes/` ref, or `tag` with a full
+    /// `refs/tags/` ref.
+    pub fn parse(scope: &str, reference: Option<&str>) -> Result<Self, String> {
+        match (scope, reference) {
             ("all", None) => Ok(LogScope::All),
             ("current", None) => Ok(LogScope::Current),
             ("branch", Some(reference)) => {
                 check_branch_ref(reference)?;
                 Ok(LogScope::Branch(reference.to_string()))
             }
+            ("tag", Some(reference)) => {
+                check_tag_ref(reference)?;
+                Ok(LogScope::Tag(reference.to_string()))
+            }
+            ("tag", None) => Err("A tag history needs the tag".into()),
             ("branch", None) => Err("A branch history needs the branch".into()),
             (other, _) => Err(format!("'{}' is not a history Automatic can show", other)),
         }
@@ -294,6 +302,7 @@ impl GitRepo {
                 );
             }
             LogScope::Current => args.extend(["--end-of-options", "HEAD"].map(String::from)),
+            LogScope::Tag(reference) => args.extend(["--end-of-options".to_string(), reference.clone()]),
             LogScope::Branch(reference) => {
                 args.extend(["--end-of-options".to_string(), reference.clone()]);
                 if let Some(main) = self.merge_branch(super::branches::MergeHints::setting(merge_setting))?.found() {
@@ -576,6 +585,14 @@ mod tests {
             LogScope::parse("branch", Some("refs/heads/x")).unwrap(),
             LogScope::Branch("refs/heads/x".into())
         );
+        assert_eq!(
+            LogScope::parse("tag", Some("refs/tags/v1")).unwrap(),
+            LogScope::Tag("refs/tags/v1".into())
+        );
+        assert!(LogScope::parse("tag", Some("refs/heads/x")).is_err());
+        assert!(LogScope::parse("tag", Some("refs/tags/--all")).is_err());
+        assert!(LogScope::parse("tag", None).is_err());
+        assert!(LogScope::parse("branch", Some("refs/tags/v1")).is_err());
         assert!(LogScope::parse("branch", Some("--all")).is_err());
         assert!(LogScope::parse("branch", None).is_err());
         assert!(LogScope::parse("current", Some("refs/heads/x")).is_err());

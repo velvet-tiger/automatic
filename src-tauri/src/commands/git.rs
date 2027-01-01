@@ -220,9 +220,9 @@ pub async fn git_remotes(project: String, session: Option<String>, repository: O
     read_at(project, session, repository, |repo, _| repo.remotes()).await
 }
 
-/// One page of history. `scope` is `all`, `current` or `branch`, with
-/// `branch` a full branch ref for the last. `find` narrows to matching
-/// commits.
+/// One page of history. `scope` is `all`, `current`, `branch` or `tag`,
+/// with `branch` a full branch or tag ref for the last two. `find` narrows
+/// to matching commits.
 #[tauri::command]
 pub async fn git_log(
     project: String,

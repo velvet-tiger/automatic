@@ -23,6 +23,7 @@ function routes(over: Record<string, unknown> = {}) {
     git_branches: branchesReply(),
     git_log: logReply(),
     git_remotes: [],
+    git_tags: [],
     git_commit: (args: InvokeArgs) => ({ hash: args?.repository === "crm" ? H1 : H2 }),
     ...over,
   });

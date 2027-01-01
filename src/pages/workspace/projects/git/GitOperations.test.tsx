@@ -268,7 +268,7 @@ describe("Git area merge, rebase, cherry-pick and revert", () => {
     fireEvent.click(await screen.findByRole("button", { name: "More for feature" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Merge into main" }));
     const panel = await screen.findByRole("alertdialog", { name: "Merge feature" });
-    const area = screen.getByRole("tree", { name: "Branches shown" });
+    const area = screen.getByRole("tree", { name: "Branches and tags shown" });
     // Above the history and outside the panel: nothing that holds the tree, short of the whole tab, holds the form.
     expect(panel.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.parentElement!.parentElement).toContainElement(screen.getByRole("list", { name: "Commits" }));
