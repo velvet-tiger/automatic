@@ -312,6 +312,109 @@ fn a_merge_time_that_cannot_be_known_is_left_empty() {
     assert_eq!(f.work(&[]), merged_at(None));
 }
 
+const OLD: &str = "feature/old";
+
+/// A session that starts in an hour, in a worktree that has [`OLD`] checked
+/// out, with one commit from now.
+fn on_an_older_branch() -> Option<Fixture> {
+    let mut f = Fixture::new()?;
+    git(&f.wt, &["checkout", "-q", "-b", OLD]);
+    f.commit("old");
+    f.record.started_at = seconds_from_now(3600).to_rfc3339();
+    Some(f)
+}
+
+fn merge_old(f: &Fixture, at: DateTime<Utc>) {
+    git_at(&f.root, at, &["merge", "-q", "--no-ff", "--no-edit", OLD]);
+}
+
+fn commit_at(dir: &Path, name: &str, at: DateTime<Utc>) {
+    std::fs::write(dir.join(name), name).unwrap();
+    git(dir, &["add", name]);
+    git_at(dir, at, &["commit", "-q", "-m", name]);
+}
+
+#[test]
+fn a_branch_merged_before_the_session_is_not_its_work() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    assert_eq!(f.work(&[]), SessionWork::of(WorkState::NoWork));
+}
+
+#[test]
+fn older_work_merged_during_the_session_is_merged() {
+    let Some(f) = on_an_older_branch() else { return };
+    let merged = seconds_from_now(3700);
+    merge_old(&f, merged);
+    assert_eq!(f.work(&[]), merged_at(Some(merged)));
+}
+
+#[test]
+fn new_unmerged_work_on_an_older_merged_branch_is_unmerged() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    commit_at(&f.wt, "new", seconds_from_now(3700));
+    assert_eq!(f.state(), WorkState::Unmerged);
+}
+
+#[test]
+fn new_merged_work_on_an_older_merged_branch_has_its_own_time() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    commit_at(&f.wt, "new", seconds_from_now(3700));
+    let merged = seconds_from_now(3800);
+    merge_old(&f, merged);
+    assert_eq!(f.work(&[]), merged_at(Some(merged)));
+}
+
+#[test]
+fn older_work_is_unknown_when_git_does_not_say_when_main_got_it() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    git(&f.root, &["reflog", "expire", "--expire=now", "refs/heads/main"]);
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
+fn older_work_is_unknown_when_a_later_move_may_have_added_more() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    git(&f.wt, &["merge", "-q", "--ff-only", &main_head(&f)]);
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
+fn a_commit_in_the_second_the_session_started_is_its_work() {
+    let Some(mut f) = Fixture::new() else { return };
+    let second = seconds_from_now(3600);
+    f.record.started_at = (second + chrono::Duration::milliseconds(900)).to_rfc3339();
+    commit_at(&f.wt, "a", second);
+    f.merge_at(second);
+    assert_eq!(f.work(&[]), merged_at(Some(second)));
+}
+
+#[test]
+fn a_merge_made_again_after_a_reset_has_the_second_time() {
+    let Some(f) = Fixture::new() else { return };
+    let second = seconds_from_now(30);
+    f.commit("a");
+    // Fast-forwards, so both merges leave main at the same commit.
+    git_at(&f.root, seconds_from_now(10), &["merge", "-q", "--ff-only", BRANCH]);
+    git_at(&f.root, seconds_from_now(20), &["reset", "-q", "--hard", "HEAD~1"]);
+    git_at(&f.root, second, &["merge", "-q", "--ff-only", BRANCH]);
+    assert_eq!(f.work(&[]), merged_at(Some(second)));
+}
+
+#[test]
+fn the_merge_time_is_empty_when_main_had_the_work_as_far_back_as_git_knows() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    f.merge_at(seconds_from_now(10));
+    git(&f.root, &["reflog", "expire", "--expire=now", "refs/heads/main"]);
+    git(&f.root, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    assert_eq!(f.work(&[]), merged_at(None));
+}
+
 #[test]
 fn work_in_a_worktree_is_read_as_it_goes() {
     let Some(f) = Fixture::new() else { return };

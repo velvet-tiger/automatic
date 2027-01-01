@@ -99,7 +99,7 @@ fn checkout_work(
         NextStepState::Untouched | NextStepState::Clean => SessionWork::of(WorkState::NoWork),
         NextStepState::Merged => match (&step.branch, &step.main_branch, git_install()) {
             (Some(branch), Some(main), Some(install)) => {
-                branch_work(&GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?, branch, main)?
+                branch_work(&GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?, branch, main, started_at(record)?)?
             }
             _ => SessionWork::of(WorkState::Unknown),
         },
@@ -131,7 +131,7 @@ fn own_branch_work(
     if git.has_local_branch(own)? {
         let mut parts = Vec::from_iter(earlier_versions_work(record, own, own, events, repository, &into)?);
         if now.is_some_and(|now| now != own) {
-            parts.push(branch_work(&git, own, main)?);
+            parts.push(branch_work(&git, own, main, started_at(record)?)?);
         }
         return Ok((!parts.is_empty()).then(|| SessionWork::combined(&parts)));
     }
@@ -232,7 +232,10 @@ fn event_in<'a>(event: &'a SessionEvent, repository: Option<&str>) -> &'a Sessio
 /// every commit the branch was ever at. Commits that a reset, an amend or a
 /// rebase took off it make it unknown: they may be replaced, on another
 /// branch or thrown away, and git does not say which.
-fn branch_work(git: &GuardedGit, branch: &str, main: &str) -> Result<SessionWork, String> {
+///
+/// Work from before the session `started` counts only when `main` got it
+/// after that, since a session can check out a branch only to read it.
+fn branch_work(git: &GuardedGit, branch: &str, main: &str, started: DateTime<Utc>) -> Result<SessionWork, String> {
     if !git.is_merged_into(branch, main)? {
         return Ok(SessionWork::of(WorkState::Unmerged));
     }
@@ -248,11 +251,18 @@ fn branch_work(git: &GuardedGit, branch: &str, main: &str) -> Result<SessionWork
     // Any other later move may have brought work in too, and then the time
     // of the last work is not known. A rename leaves the commit as it was.
     let adds_nothing = |pair: &[ReflogEntry]| pair[0].commit == pair[1].commit || catches_up(&pair[0].subject, main);
-    if !moves[..=last].windows(2).all(adds_nothing) {
-        return Ok(merged_at(None));
-    }
+    let is_last = moves[..=last].windows(2).all(adds_nothing);
     let having = git.commits_on_the_way(&moves[last].commit, main)?;
-    Ok(merged_at(first_with(&git.reflog(main)?, &having)))
+    let main_moves = git.reflog(main)?;
+    if moves[last].at < started {
+        let main_then = main_moves.iter().find(|entry| entry.at < started);
+        match main_then.map(|entry| having.contains(&entry.commit)) {
+            Some(true) if is_last => return Ok(SessionWork::of(WorkState::NoWork)),
+            Some(false) => {}
+            _ => return Ok(SessionWork::of(WorkState::Unknown)),
+        }
+    }
+    Ok(merged_at(if is_last { had_since(&main_moves, &having) } else { None }))
 }
 
 fn merged_at(merged_at: Option<DateTime<Utc>>) -> SessionWork {
@@ -284,16 +294,20 @@ fn names_main(from: &str, main: &str) -> bool {
     from == main || from.ends_with(&format!("/{main}"))
 }
 
-/// When a branch first had one of `commits`, from its reflog, newest first.
-/// `None` when even the oldest entry has one: it was there before that.
-fn first_with(reflog: &[ReflogEntry], commits: &HashSet<String>) -> Option<DateTime<Utc>> {
-    let at = reflog.iter().rposition(|entry| commits.contains(&entry.commit))?;
-    (at + 1 < reflog.len()).then(|| reflog[at].at)
+/// Since when a branch has had one of `commits` without a break, from its
+/// reflog, newest first. A merge that was undone and made again counts from
+/// the second time. `None` when even the oldest entry has one: it was there
+/// before that.
+fn had_since(reflog: &[ReflogEntry], commits: &HashSet<String>) -> Option<DateTime<Utc>> {
+    let lacking = reflog.iter().position(|entry| !commits.contains(&entry.commit))?;
+    reflog[..lacking].last().map(|entry| entry.at)
 }
 
+/// When `record`'s session started, in whole seconds as git keeps time, so
+/// what happened in its first second is not taken for older.
 fn started_at(record: &SessionRecord) -> Result<DateTime<Utc>, String> {
     let started = DateTime::parse_from_rfc3339(&record.started_at).map_err(|e| format!("its start time: {e}"))?;
-    Ok(started.to_utc())
+    DateTime::from_timestamp(started.timestamp(), 0).ok_or_else(|| "its start time is out of range".to_string())
 }
 
 /// The entries of `reflog` since `record`'s session started.
@@ -321,7 +335,7 @@ fn finished_work(
     let first = gone_versions_work(branch, events, repository, &into)?;
     let Some(other) = &record.worktree_other_branch else { return Ok(first) };
     let second = match git.has_local_branch(other)? {
-        true => branch_work(&git, other, &main)?,
+        true => branch_work(&git, other, &main, started_at(record)?)?,
         false => gone_branch_work(other, recorded_merge(other, events, repository), &reflog, &into)?,
     };
     Ok(SessionWork::combined(&[first, second]))
