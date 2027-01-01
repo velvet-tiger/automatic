@@ -3127,7 +3127,7 @@ export function stopConfirmingContextResend(): void {
 const DRAFT_TEXT_KEY = "automatic.agentSessions.draft";
 const DRAFT_FILES_KEY = "automatic.agentSessions.draftFiles";
 
-/** A message the user started in a new chat and has not sent. */
+/** A message the user started and has not sent. */
 export interface Draft {
   text: string;
   /** Absolute paths of the attached files. */
@@ -3136,8 +3136,14 @@ export interface Draft {
 
 export const EMPTY_DRAFT: Draft = { text: "", files: [] };
 
+/** The key an open session's unsent message is saved under, apart from the new-chat messages, which use the project. */
+export function sessionDraftKey(sessionId: string): string {
+  return `session:${sessionId}`;
+}
+
 /**
- * The unsent new-chat message for `project` (a local_key or name).
+ * The unsent new-chat message for `project` (a local_key or name), or an
+ * open session's for its {@link sessionDraftKey}.
  *
  * The text is kept in localStorage, so it survives a restart. The files are
  * kept in sessionStorage, which lasts as long as this run of the app. That
@@ -3177,7 +3183,7 @@ function savedDraftFiles(project: string): string[] {
   return [];
 }
 
-/** Remember the unsent new-chat message for `project`. An empty one is forgotten. */
+/** Remember the unsent message {@link savedDraft} reads for `project`. An empty one is forgotten. */
 export function saveDraft(project: string, draft: Draft): void {
   const textKey = `${DRAFT_TEXT_KEY}.${project}`;
   const filesKey = `${DRAFT_FILES_KEY}.${project}`;

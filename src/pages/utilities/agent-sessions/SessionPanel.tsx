@@ -86,7 +86,7 @@ import NoticeLine from "./NoticeLine";
 import MoveRequestCard from "./MoveRequestCard";
 import SessionRequestCard from "./SessionRequestCard";
 import ModelPicker, { useAgentModels } from "./ModelPicker";
-import { addAttachments, type ComposerAttachment } from "./attachments";
+import { addAttachments } from "./attachments";
 import Composer, { DropOverlay, FooterLabel } from "./Composer";
 import { confirmContextResend } from "./confirmContextResend";
 import ModeSelect from "./ModeSelect";
@@ -100,6 +100,7 @@ import ServerStartCard from "./ServerStartCard";
 import WorkTypeRequestCard from "./WorkTypeRequestCard";
 import WorkTypeSelect from "./WorkTypeSelect";
 import { useFileDrop } from "./useFileDrop";
+import { useSessionDraft } from "./useSessionDraft";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
 import { beforeSessionIn, commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
@@ -257,8 +258,7 @@ export default function SessionPanel({
   hasMergeQueue?: boolean;
 }) {
   const ui2 = useUi2();
-  const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const { input, setInput, attachments, setAttachments, queued, setQueued, changeDraft, restore } = useSessionDraft(session.id);
   const dropZone = useRef<HTMLDivElement>(null);
   const [resuming, setResuming] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -355,24 +355,19 @@ export default function SessionPanel({
 
   // A message sent while a turn runs, to an agent that would stop the turn
   // for it (Cursor). It goes when the turn ends, or now if the user says so.
-  const [queued, setQueued] = useState<QueuedMessage | null>(null);
   const holding = holdsMessage(agent, turnRunning);
 
   /** Send `message` to the agent. A failed one comes back to the message box. */
   const deliver = (message: QueuedMessage) => {
     void onSend(message.text, message.attachments).then((sent) => {
-      if (!sent) {
-        setInput((current) => appendToMessage(current, message.text));
-        attach(message.attachments);
-      }
+      if (!sent) restore(message);
     });
   };
 
   /** Move the held message back into the message box, to change or drop it. */
   const editQueued = () => {
     if (!queued) return;
-    setInput((current) => appendToMessage(current, queued.text));
-    attach(queued.attachments);
+    restore(queued);
     setQueued(null);
   };
 
@@ -409,8 +404,11 @@ export default function SessionPanel({
     // that fails comes back, so a refused file can be removed and the
     // rest sent again.
     void onSend(text, files).then((sent) => {
-      if (sent) setAttachments((current) => current.filter((a) => !files.includes(a.path)));
-      else setInput((current) => (current === "" ? text : current));
+      changeDraft((current) =>
+        sent
+          ? { ...current, files: current.files.filter((path) => !files.includes(path)) }
+          : { ...current, text: current.text === "" ? text : current.text },
+      );
     });
   };
 
