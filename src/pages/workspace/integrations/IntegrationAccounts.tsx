@@ -11,7 +11,15 @@ import { LIST_BOX, QUIET_BUTTON, REMOVE_BUTTON, ROW_BUTTON, SECTION_LABEL } from
 import { smallInputClass } from "../../../components/KvField";
 import { dialogName } from "../../../lib/dialogName";
 import { connectTarget, renewTarget, useSignIns } from "../../../lib/integrationSignIns";
-import { isHealthy, joinWords, needsAccount, type Integration, type IntegrationConnection } from "../../../lib/integrations";
+import {
+  isHealthy,
+  joinWords,
+  LINEAR_ID,
+  LINEAR_SIGN_IN_NOTE,
+  needsAccount,
+  type Integration,
+  type IntegrationConnection,
+} from "../../../lib/integrations";
 
 function accountDetail(account: IntegrationConnection): string {
   if (!isHealthy(account.status) && account.status.message) return account.status.message;
@@ -108,9 +116,15 @@ export function IntegrationAccounts({
 
   const none = item.connections.length === 0;
   const connecting = running.some((attempt) => attempt.target === connectTarget(item.id));
+  const boxShown = adding || none || connecting;
+  // Linear's drawer also holds the API keys of Tasks, which are other accounts.
+  const linear = item.id === LINEAR_ID;
   return (
     <section>
-      <span className={SECTION_LABEL}>Accounts ({item.connections.length})</span>
+      <span className={SECTION_LABEL}>
+        {linear ? "Browser sign-in for agents" : "Accounts"} ({item.connections.length})
+      </span>
+      {linear && !boxShown && <p className="mb-3 text-[13px] leading-relaxed text-text-muted">{LINEAR_SIGN_IN_NOTE}</p>}
       <div className="mb-3 space-y-2 empty:hidden">
         {error && <ErrorNote message={error} onDismiss={() => setError(null)} />}
         <SignInNotices ids={[item.id]} />
@@ -191,7 +205,7 @@ export function IntegrationAccounts({
         </ul>
       )}
       <div className="mt-3">
-        {adding || none || connecting ? (
+        {boxShown ? (
           <ConnectAccount
             item={item}
             projectName={projectName}

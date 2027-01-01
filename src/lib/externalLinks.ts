@@ -19,6 +19,11 @@ export function isOpenableExternalUrl(url: string): boolean {
   return ALLOWED_SCHEMES.has(parsed.protocol);
 }
 
+/** Whether `url` is an absolute http or https URL, for text where even a mail link is not wanted. */
+export function isWebUrl(url: string): boolean {
+  return isOpenableExternalUrl(url) && /^https?:/i.test(url.trim());
+}
+
 /**
  * Open `url` in the user's browser or mail client. A URL with any other
  * scheme is refused. The `window.open` fallback covers an opener failure only

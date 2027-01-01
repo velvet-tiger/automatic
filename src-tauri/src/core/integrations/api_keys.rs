@@ -357,8 +357,16 @@ pub fn replace_account_key(
 pub fn remove_key_account(id: &str) -> Result<(), ApiKeyError> {
     let _writes = hold_library_writes();
     let path = record_path(id)?;
-    if !path.exists() {
-        return Err(ApiKeyError::AccountMissing);
+    // `exists` would also be false for a folder that cannot be read, and the
+    // user would take an account that is still there for a removed one.
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ApiKeyError::AccountMissing),
+        Err(e) => {
+            return Err(ApiKeyError::Record(format!(
+                "Automatic cannot read the folder that holds this account, so nothing was removed: {e}"
+            )))
+        }
     }
     delete_key(id)?;
     fs::remove_file(&path)

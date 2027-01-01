@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy, Download, Play } from "lucide-react";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from "react-markdown";
@@ -14,7 +14,7 @@ import { FileRef } from "./FileRef";
 import { HighlightedCode } from "./HighlightedCode";
 import { isCostlyMarkdown, rehypeNestingLimit, rehypeSizeLimit, remarkTableLimit } from "../lib/renderLimits";
 import { rehypeShieldFormatting, rehypeUnshieldFormatting } from "../lib/shieldFormatting";
-import { handleExternalLinkClick, isOpenableExternalUrl } from "../lib/externalLinks";
+import { handleExternalLinkClick, isOpenableExternalUrl, isWebUrl } from "../lib/externalLinks";
 import { isExactFileName, isKnownFileName } from "../lib/fileIcons";
 import { parseCodeSpanFileRef, parseFileLinkTarget } from "../lib/fileRefs";
 import { runnableBlockCommand } from "../lib/terminal";
@@ -81,21 +81,44 @@ export function MarkdownPreview({
  * keeps every line break. Text whose markup is too deep or too large to
  * render shows as plain text, so it cannot freeze or take down the window.
  * HTML in it shows as text, so nothing in it is hidden.
+ *
+ * `webLinksOnly` is for text from outside this machine: only http and https
+ * links work. A mail link, a file link and a path show as plain text.
+ *
+ * `maxNodes` lowers the size limit, for a screen that shows many texts at
+ * once. It also limits the length, which fenced code adds to without nodes.
  */
-export function LimitedMarkdown({ content, className }: { content: string; className?: string }) {
+export function LimitedMarkdown({
+  content,
+  className,
+  webLinksOnly = false,
+  maxNodes,
+}: {
+  content: string;
+  className?: string;
+  webLinksOnly?: boolean;
+  maxNodes?: number;
+}) {
+  const remarkPlugins = useMemo((): Options["remarkPlugins"] => [remarkGfm, [remarkTableLimit, maxNodes], remarkBreaks], [maxNodes]);
+  const rehypePlugins = useMemo((): Options["rehypePlugins"] => [[rehypeSizeLimit, maxNodes], rehypeNestingLimit], [maxNodes]);
+  if (maxNodes !== undefined && content.length > maxNodes * CHARACTERS_PER_NODE) {
+    return <div className={`whitespace-pre-wrap ${className ?? "px-6 py-5"}`}>{content}</div>;
+  }
   return (
     <div className={className ?? "px-6 py-5"}>
-      <RenderLimit key={content} source={content}>
-        <Markdown
-          remarkPlugins={LIMITED_REMARK_PLUGINS}
-          rehypePlugins={LIMITED_REHYPE_PLUGINS}
-          remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
-          urlTransform={transformUrl}
-          components={COMPONENTS}
-        >
-          {content}
-        </Markdown>
-      </RenderLimit>
+      <WebLinksOnlyContext.Provider value={webLinksOnly}>
+        <RenderLimit key={`${maxNodes} ${content}`} source={content}>
+          <Markdown
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            remarkRehypeOptions={REMARK_REHYPE_OPTIONS}
+            urlTransform={transformUrl}
+            components={COMPONENTS}
+          >
+            {content}
+          </Markdown>
+        </RenderLimit>
+      </WebLinksOnlyContext.Provider>
     </div>
   );
 }
@@ -192,12 +215,17 @@ const OpenPullContext = createContext<((pull: PullRef) => void) | null>(null);
 export const MULTILINE_RUN_REFUSAL =
   "This block has more than one line, and Run starts one single-line command only. Copy it and run the lines yourself.";
 
+/** True where only http and https links may work (see `LimitedMarkdown`). The components are shared, so it travels by context. */
+const WebLinksOnlyContext = createContext(false);
+
 /** True inside a rendered link, where an image must not add a second, nested link. */
 const InsideLinkContext = createContext(false);
 
 const REMARK_PLUGINS = [remarkGfm];
 
-const LIMITED_REMARK_PLUGINS = [remarkGfm, remarkTableLimit, remarkBreaks];
+/** How long a text may be for each node `LimitedMarkdown` allows it. Written text has far fewer characters to a node. */
+const CHARACTERS_PER_NODE = 20;
+
 const LIMITED_REHYPE_PLUGINS = [rehypeSizeLimit, rehypeNestingLimit];
 
 /** The markdown syntax `InlineMarkdown` leaves as text, by micromark construct name. */
@@ -330,6 +358,7 @@ function ActionCodeBlock({ node }: PreProps) {
  */
 function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraProps) {
   const openPull = useContext(OpenPullContext);
+  const webLinksOnly = useContext(WebLinksOnlyContext);
   const pull = openPull !== null && href ? parsePullUrl(href) : null;
   if (openPull !== null && pull !== null) {
     const onClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -342,6 +371,7 @@ function Link({ href, children }: React.ComponentPropsWithoutRef<"a"> & ExtraPro
       </a>
     );
   }
+  if (webLinksOnly) return href && isWebUrl(href) ? <ExternalLink href={href}>{children}</ExternalLink> : <span>{children}</span>;
   if (href && isOpenableExternalUrl(href)) return <ExternalLink href={href}>{children}</ExternalLink>;
   const fileRef = href ? parseFileLinkTarget(href, isKnownFileName) : null;
   if (fileRef !== null) return <FileRef fileRef={fileRef} />;
@@ -370,7 +400,8 @@ function GitHubLink({ href, children }: React.ComponentPropsWithoutRef<"a"> & Ex
  * which reads the code from the syntax tree, so they never reach here.
  */
 function InlineCode({ children }: React.ComponentPropsWithoutRef<"code"> & ExtraProps) {
-  const fileRef = typeof children === "string" ? parseCodeSpanFileRef(children, isKnownFileName, isExactFileName) : null;
+  const webLinksOnly = useContext(WebLinksOnlyContext);
+  const fileRef = typeof children === "string" && !webLinksOnly ? parseCodeSpanFileRef(children, isKnownFileName, isExactFileName) : null;
   if (fileRef !== null) return <FileRef fileRef={fileRef} />;
   return <CodeSpan>{children}</CodeSpan>;
 }
@@ -387,8 +418,9 @@ function CodeSpan({ children }: React.ComponentPropsWithoutRef<"code"> & ExtraPr
  */
 function Image({ src, alt }: React.ComponentPropsWithoutRef<"img"> & ExtraProps) {
   const insideLink = useContext(InsideLinkContext);
+  const canOpen = useContext(WebLinksOnlyContext) ? isWebUrl : isOpenableExternalUrl;
   const label = alt || src || "image";
-  if (!insideLink && typeof src === "string" && isOpenableExternalUrl(src)) {
+  if (!insideLink && typeof src === "string" && canOpen(src)) {
     return <a href={src} onClick={handleExternalLinkClick(src)} className="text-brand hover:underline">{label}</a>;
   }
   return <span>{label}</span>;

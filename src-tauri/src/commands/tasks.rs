@@ -44,8 +44,7 @@ pub async fn replace_linear_api_key(
 #[tauri::command]
 pub async fn remove_linear_api_key(account_id: String) -> Result<RemovedKeyAccount, TaskError> {
     let _changed = IntegrationsChanged::on_finish();
-    let client = LinearClient::new()?;
-    core::run_blocking(move || linear::remove_api_key(&client, &account_id))
+    core::run_blocking(move || linear::remove_api_key(&account_id))
         .await
         .map_err(TaskError::failed)?
 }

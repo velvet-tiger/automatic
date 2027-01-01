@@ -11,6 +11,8 @@ import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "./l
 import { loadAgentMapEnabled, resetAgentMapEnabledForTests } from "./lib/agentMapSetting";
 import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
 import { refreshPlugins, resetPluginsForTests } from "./plugins/usePlugin";
+import { clearTasks, projectTasks, refreshTasks } from "./plugins/tasks/tasksStore";
+import { task, taskList } from "./plugins/tasks/fixtures";
 import type { ScopeKeysState } from "./lib/sessionScope";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
 import { INBOX_STORAGE_KEY } from "./plugins/github-prs/inboxStore";
@@ -103,6 +105,7 @@ vi.mock("./pages/workspace/Projects", () => ({
     onShowScopeSessions?: () => void;
     onShowScopeMap?: () => void;
     onShowScopePulls?: () => void;
+    onManageLinearKeys?: (key: string) => void;
   }) {
     const [key, setKey] = useState<string | null>(null);
     useEffect(() => {
@@ -126,6 +129,7 @@ vi.mock("./pages/workspace/Projects", () => ({
         <button onClick={() => props.onShowScopePulls?.()}>show scope pulls</button>
         <button onClick={() => key && props.onOpenProjectArea?.(key, "sessions")}>to sessions</button>
         <button onClick={() => key && props.onOpenProjectArea?.(key, "settings")}>to settings</button>
+        <button onClick={() => key && props.onManageLinearKeys?.(key)}>manage keys</button>
         <button onClick={() => setKey(null)}>to front page</button>
         <button onClick={() => props.onShowScopeSessions?.()}>show scope sessions</button>
         {props.onShowScopeMap && <button onClick={() => props.onShowScopeMap?.()}>show scope map</button>}
@@ -143,8 +147,23 @@ vi.mock("./pages/workspace/Commands", () => ({ default: () => <h1>Commands page<
 vi.mock("./pages/workspace/Hooks", () => ({ default: () => <h1>Hooks page</h1> }));
 vi.mock("./pages/workspace/Skills", () => ({ default: () => <h1>Skills page</h1> }));
 vi.mock("./pages/workspace/Integrations", () => ({
-  default: ({ initialIntegration, onBrowseDiscover }: { initialIntegration?: string | null; onBrowseDiscover: () => void }) => (
+  default: ({
+    initialIntegration,
+    onBrowseDiscover,
+    tasksProject,
+    onBackToTasks,
+    onForgetTasksProject,
+  }: {
+    initialIntegration?: string | null;
+    onBrowseDiscover: () => void;
+    tasksProject?: string | null;
+    onBackToTasks?: () => void;
+    onForgetTasksProject?: () => void;
+  }) => (
     <>
+      <p>tasks project: {tasksProject ?? "none"}</p>
+      <button onClick={onBackToTasks}>back to tasks</button>
+      <button onClick={onForgetTasksProject}>close drawer</button>
       <h1>Integrations page</h1>
       <p>open: {initialIntegration ?? "none"}</p>
       <button onClick={onBrowseDiscover}>browse</button>
@@ -247,6 +266,56 @@ describe("App Workspace navigation", () => {
     expect(screen.getByText("open: linear-id")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "browse" }));
     expect(screen.getByRole("heading", { name: "Discover Integrations page" })).toBeInTheDocument();
+  });
+
+  it("goes from Tasks to Linear's API keys and back, until the drawer closes, the user leaves or Tasks is off", async () => {
+    mockInvoke({ ...appRoutes(false, false, true), list_app_plugins: [{ id: "tasks", enabled: true }] });
+    await act(() => refreshPlugins());
+    render(<App />);
+    await screen.findByTestId("projects");
+    await openFromTree("key-a");
+    const manage = () => fireEvent.click(screen.getByRole("button", { name: "manage keys" }));
+    manage();
+    expect(screen.getByText("open: linear")).toBeInTheDocument();
+    expect(screen.getByText("tasks project: key-a")).toBeInTheDocument();
+    expect(JSON.stringify({ ...localStorage })).not.toContain("tasksProject");
+
+    fireEvent.click(screen.getByRole("button", { name: "back to tasks" }));
+    await waitFor(() => expect(projects()).toHaveAttribute("data-key", "key-a"));
+    expect(projects()).toHaveAttribute("data-area", "tasks");
+
+    manage();
+    fireEvent.click(screen.getByRole("button", { name: "close drawer" }));
+    expect(screen.getByText("tasks project: none")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "browse" }));
+    fireEvent.click(screen.getByRole("button", { name: "view linear" }));
+    expect(screen.getByText("tasks project: none")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "back to tasks" }));
+    expect(screen.getByRole("heading", { name: "Integrations page" })).toBeInTheDocument();
+  });
+
+  it("offers no way back to Tasks once the plugin is off, and drops the tasks it read", async () => {
+    const plugins = (tasks: boolean) =>
+      mockInvoke({
+        ...appRoutes(false, false, true),
+        list_app_plugins: [{ id: "tasks", enabled: tasks }],
+        list_project_tasks: taskList([task("A-1")]),
+      });
+    clearTasks();
+    plugins(true);
+    await act(() => refreshPlugins());
+    render(<App />);
+    await screen.findByTestId("projects");
+    await openFromTree("key-a");
+    fireEvent.click(screen.getByRole("button", { name: "manage keys" }));
+    expect(screen.getByText("tasks project: key-a")).toBeInTheDocument();
+    await act(() => refreshTasks("key-a", { asked: true }));
+    expect(projectTasks("key-a").list).not.toBeNull();
+    plugins(false);
+    await act(() => refreshPlugins());
+    expect(screen.getByText("tasks project: none")).toBeInTheDocument();
+    expect(projectTasks("key-a").list).toBeNull();
   });
 
   it("keeps the project tree one width in every area, activates sessions only in a Sessions area, and never remounts the tree", async () => {

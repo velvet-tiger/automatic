@@ -10,8 +10,11 @@ import { resetIntegrationChanges } from "../../lib/projectIntegrationChanges";
 import { PROJECT_SWEEP_EVENT } from "../../lib/projectSweeps";
 import { setUi2 } from "../../lib/ui2";
 import { INTEGRATIONS_CHANGED_EVENT } from "../../lib/useIntegrations";
-import { account, ATTEMPT_ID, connectionStatus, connectReply, deferred, integration } from "../../test/integrationFixtures";
+import { account, ATTEMPT_ID, connectionStatus, connectReply, deferred, integration as fixture } from "../../test/integrationFixtures";
 import Integrations from "./Integrations";
+
+/** The fixture with the id Linear has in the library, so the page's own Linear row stands aside. */
+const integration = (overrides: Partial<Integration> = {}) => fixture({ id: "linear", ...overrides });
 
 const SUMMARIES = [
   { local_key: "k-web", id: "1", name: "web", directory: "/work/web" },
@@ -31,6 +34,7 @@ function show(items: Integration[] | InvokeRoute, routes: Record<string, InvokeR
   mockInvoke({
     list_integrations: items,
     get_project_summaries: SUMMARIES,
+    list_linear_key_accounts: { accounts: [], damaged: [] },
     check_mcp_server_connections: { statuses: {}, checking: [], run_id: null },
     ...routes,
   });
@@ -65,7 +69,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
 
   it("says that none are installed, and offers nothing to browse", async () => {
     show([]);
-    expect(await screen.findByRole("heading", { name: "No integrations yet" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Linear" })).toBeInTheDocument();
     expect(screen.getByText(/arrive with an update to Automatic's library/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Browse integrations" })).toBeNull();
     expect(button("Check now")).toBeDisabled();
@@ -76,7 +80,9 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     const { onBrowseDiscover } = show([integration()]);
     fireEvent.click(await screen.findByRole("button", { name: "Browse integrations" }));
     expect(onBrowseDiscover).toHaveBeenCalled();
-    expect(screen.queryByText("Linear")).toBeNull();
+    // The page's own row, which holds the API keys of Tasks.
+    expect(screen.getAllByText("Linear")).toHaveLength(1);
+    expect(screen.getByText("No API key yet")).toBeInTheDocument();
   });
 
   it("shows a load in progress, then a failure that can be tried again", async () => {
@@ -86,9 +92,10 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     expect(screen.getByText("Loading integrations…")).toBeInTheDocument();
     await act(async () => first.reject("disk error"));
     expect(screen.getByRole("alert")).toHaveTextContent("Integrations could not be loaded: disk error");
-    expect(screen.queryByText("No integrations yet")).toBeNull();
+    expect(screen.queryByText(/arrive with an update/)).toBeNull();
     fireEvent.click(button("Try again"));
-    expect(await screen.findByRole("button", { name: "Linear" })).toBeInTheDocument();
+    expect(await screen.findByText(/^Browser sign-in: Work/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Linear" })).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -101,7 +108,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
       integration({ id: "n", name: "Notion", projects: [{ name: "web", local_key: "k-web", connection_id: null }] }),
     ]);
     const linear = within((await screen.findByRole("button", { name: "Linear" })).closest("tr")!);
-    expect(linear.getByText("Work, Side")).toBeInTheDocument();
+    expect(linear.getByText("Browser sign-in: Work, Side · No API key yet")).toBeInTheDocument();
     expect(linear.getByText("Token expired")).toBeInTheDocument();
     expect(linear.getByText("Update to review")).toBeInTheDocument();
     expect(linear.getByText("1 MCP server, 1 skill")).toBeInTheDocument();
@@ -128,31 +135,31 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
   });
 
   it("opens the integration it was asked for, and shows everything in it", async () => {
-    show([connected({ rules: ["linear-basics"] })], {}, "linear-id");
+    show([connected({ id: "secret-id", rules: ["linear-basics"] })], {}, "secret-id");
     const drawer = within(await screen.findByRole("dialog"));
     fireEvent.click(drawer.getByRole("tab", { name: "What's included" }));
     expect(drawer.getByText("How to move issues through their states")).toBeInTheDocument();
     expect(drawer.getByText("Linear basics")).toBeInTheDocument();
-    expect(document.body.textContent).not.toContain("linear-id");
+    expect(document.body.textContent).not.toContain("secret-id");
   });
 
   it("approves exactly the update that was shown", async () => {
     let update: Integration["update"] = { version: "1.1.0", changes: ["Adds a skill: triage."], digest: "sha-1" };
-    show(() => [connected({ update })], { approve_integration_update: () => void (update = null) }, "linear-id");
+    show(() => [connected({ update })], { approve_integration_update: () => void (update = null) }, "linear");
     const review = within(await screen.findByRole("region", { name: "Update to review" }));
     expect(review.getByText("Review the update to Linear 1.1.0")).toBeInTheDocument();
     expect(review.getByText("Adds a skill: triage.")).toBeInTheDocument();
     expect(review.getByText("Version 1.0.0 stays in use until you approve this one.")).toBeInTheDocument();
     fireEvent.click(review.getByRole("button", { name: "Approve update" }));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Update to review" })).toBeNull());
-    expect(calls("approve_integration_update")).toEqual([{ id: "linear-id", digest: "sha-1" }]);
+    expect(calls("approve_integration_update")).toEqual([{ id: "linear", digest: "sha-1" }]);
   });
 
   it("keeps the update and says why when approving fails", async () => {
     show(
       [connected({ update: { version: "1.1.0", changes: [], digest: "sha-1" } })],
       { approve_integration_update: () => Promise.reject("The update changed.") },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("button", { name: "Approve update" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The update was not approved: The update changed.");
@@ -169,7 +176,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
           return connectReply(connections[1]!);
         },
       },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("button", { name: "Connect another account" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Account name" }), { target: { value: "Side" } });
@@ -177,7 +184,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     expect(await screen.findByRole("button", { name: "Disconnect Side" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Account name" })).toBeNull();
     expect(calls("connect_integration")).toEqual([
-      { id: "linear-id", label: "Side", attemptId: expect.stringMatching(ATTEMPT_ID) },
+      { id: "linear", label: "Side", attemptId: expect.stringMatching(ATTEMPT_ID) },
     ]);
   });
 
@@ -187,7 +194,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
   ])("reads accounts and projects again when %s", async (_, event, payload) => {
     let items = [connected()];
     show(() => items);
-    await screen.findByText("Work");
+    await screen.findByText(/^Browser sign-in: Work ·/);
     items = [
       connected({
         connections: [account("acc-1", "Work"), account("acc-2", "Side")],
@@ -195,7 +202,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
       }),
     ];
     act(() => send(event, payload));
-    expect(await screen.findByText("Work, Side")).toBeInTheDocument();
+    expect(await screen.findByText(/^Browser sign-in: Work, Side ·/)).toBeInTheDocument();
     expect(screen.getByRole("cell", { name: "2" })).toBeInTheDocument();
   });
 
@@ -208,7 +215,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
         connect_integration: () => signIn.promise,
         cancel_integration_sign_in: { recorded_connection_id: null },
       },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("button", { name: "Connect another account" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Account name" }), { target: { value: "Side" } });
@@ -253,7 +260,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
         }),
       ],
       { sign_in_integration: () => signIn.promise },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("button", { name: "Sign in again to Work" }));
     expect(button("Disconnect Work")).toBeDisabled();
@@ -278,7 +285,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
           return { recorded_connection_id: recorded };
         },
       },
-      "linear-id",
+      "linear",
     );
     expect(await screen.findByText("The sign-in has expired.")).toBeInTheDocument();
     fireEvent.click(button("Sign in again to Work"));
@@ -301,7 +308,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     show(
       [connected({ connections: [account("acc-1", "Work", { status: connectionStatus("sign_in_needed") })] })],
       { sign_in_integration: () => Promise.reject("denied") },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("button", { name: "Sign in again to Work" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The Work account could not be signed in: denied");
@@ -321,7 +328,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
         }),
       ],
       { disconnect_integration: [] },
-      "linear-id",
+      "linear",
     );
     vi.mocked(ask).mockResolvedValue(false);
     fireEvent.click(await screen.findByRole("button", { name: "Disconnect Work" }));
@@ -339,7 +346,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
   });
 
   it("says where the next account goes before disconnecting the last one", async () => {
-    show([connected()], {}, "linear-id");
+    show([connected()], {}, "linear");
     fireEvent.click(await screen.findByRole("button", { name: "Disconnect Work" }));
     await waitFor(() => expect(ask).toHaveBeenCalled());
     const question = vi.mocked(ask).mock.calls[0]![0];
@@ -352,7 +359,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     show(
       [connected({ projects: [{ name, local_key: "k-web", connection_id: "acc-1" }] })],
       { get_project_summaries: [{ local_key: "k-web", id: "1", name, directory: "/work/web" }] },
-      "linear-id",
+      "linear",
     );
     vi.mocked(ask).mockResolvedValue(false);
     fireEvent.click(await screen.findByRole("button", { name: "Disconnect Work" }));
@@ -382,7 +389,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
           { local_key: "s2", id: "2", name: "site", directory: "/b/site" },
         ],
       },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("button", { name: "Disconnect Work" }));
     await waitFor(() => expect(ask).toHaveBeenCalled());
@@ -390,7 +397,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
   });
 
   it("renames an account, and Escape only closes the field", async () => {
-    show([connected()], { rename_integration_connection: null }, "linear-id");
+    show([connected()], { rename_integration_connection: null }, "linear");
     fireEvent.click(await screen.findByRole("button", { name: "Rename Work" }));
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Account name" }), { key: "Escape" });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -406,7 +413,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
   });
 
   it("adds the integration to a project, and leaves out ones that cannot change", async () => {
-    show([connected()], { attach_integration_to_project: null }, "linear-id");
+    show([connected()], { attach_integration_to_project: null }, "linear");
     fireEvent.click(await screen.findByRole("tab", { name: "Projects" }));
     await waitFor(() => expect(button("Project to add this integration to")).toBeEnabled());
     fireEvent.click(button("Project to add this integration to"));
@@ -416,14 +423,14 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     fireEvent.click(button("Add"));
     await waitFor(() =>
       expect(calls("attach_integration_to_project")).toEqual([
-        { projectName: "k-api", id: "linear-id", connectionId: "acc-1" },
+        { projectName: "k-api", id: "linear", connectionId: "acc-1" },
       ]),
     );
   });
 
   it("shows on the Projects tab that the projects did not load, and loads them again", async () => {
     let reads = 0;
-    show([connected()], { get_project_summaries: () => (++reads === 1 ? Promise.reject("disk error") : SUMMARIES) }, "linear-id");
+    show([connected()], { get_project_summaries: () => (++reads === 1 ? Promise.reject("disk error") : SUMMARIES) }, "linear");
     fireEvent.click(await screen.findByRole("tab", { name: "Projects" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Projects could not be loaded: disk error");
     expect(screen.queryByText("Loading projects…")).toBeNull();
@@ -447,7 +454,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
       // The list never loads again after the first time.
       () => (reads++ === 0 ? items : new Promise(() => {})),
       { detach_integration_from_project: () => running.promise },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("tab", { name: /Projects/ }));
     fireEvent.click(await screen.findByRole("button", { name: /^Remove from web/ }));
@@ -462,7 +469,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     show(
       [connected({ connections: [account("acc-1", "Work"), account("acc-2", "Side")] })],
       { attach_integration_to_project: null },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("tab", { name: "Projects" }));
     await waitFor(() => expect(button("Project to add this integration to")).toBeEnabled());
@@ -474,7 +481,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     fireEvent.click(button("Add"));
     await waitFor(() =>
       expect(calls("attach_integration_to_project")).toEqual([
-        { projectName: "k-api", id: "linear-id", connectionId: "acc-2" },
+        { projectName: "k-api", id: "linear", connectionId: "acc-2" },
       ]),
     );
   });
@@ -491,7 +498,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
         }),
       ],
       { detach_integration_from_project: null },
-      "linear-id",
+      "linear",
     );
     fireEvent.click(await screen.findByRole("tab", { name: "Projects" }));
     expect(await screen.findByText("Archived")).toBeInTheDocument();
@@ -502,7 +509,7 @@ describe.each([false, true])("Library > Integrations, UI 2.0 %s", (ui2) => {
     expect(screen.queryByRole("button", { name: "Remove from vendor" })).toBeNull();
     fireEvent.click(button("Remove from web"));
     await waitFor(() =>
-      expect(calls("detach_integration_from_project")).toEqual([{ projectName: "k-web", id: "linear-id" }]),
+      expect(calls("detach_integration_from_project")).toEqual([{ projectName: "k-web", id: "linear" }]),
     );
   });
 });

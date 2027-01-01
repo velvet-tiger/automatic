@@ -361,7 +361,7 @@ fn a_damaged_account_is_listed_and_can_be_removed() {
     let replaced = run(replace_api_key(&setup.client, id, NEW_KEY)).expect_err("damaged");
     assert_eq!(replaced.kind, TaskErrorKind::AccountDamaged);
 
-    assert_eq!(remove_api_key(&setup.client, id).expect("remove").projects, ["app"]);
+    assert_eq!(remove_api_key(id).expect("remove").projects, ["app"]);
     assert_eq!(stored_key(id), None);
     assert_eq!(list_key_accounts().expect("list").damaged, []);
 }
@@ -374,7 +374,7 @@ fn a_key_is_deleted_even_when_the_projects_cannot_be_listed() {
     fs::remove_dir_all(&projects).expect("remove");
     // A file where the folder belongs.
     fs::write(&projects, "").expect("write");
-    let removed = remove_api_key(&setup.client, id).expect("remove");
+    let removed = remove_api_key(id).expect("remove");
     assert!(removed.projects.is_empty() && removed.warning.is_some(), "{removed:?}");
     assert_eq!(stored_key(id), None);
 }
@@ -383,14 +383,14 @@ fn a_key_is_deleted_even_when_the_projects_cannot_be_listed() {
 fn removing_a_key_keeps_the_projects_settings_and_reads_say_it_is_missing() {
     let setup = set_up(vec![]);
     let id = &setup.account.id;
-    assert_eq!(remove_api_key(&setup.client, id).expect("remove").projects, ["app"]);
+    assert_eq!(remove_api_key(id).expect("remove").projects, ["app"]);
     assert_eq!(stored_key(id), None);
     assert_eq!(accounts(), []);
 
     assert_eq!(read_task_tracker("app").expect("read"), Some(tracker(id)));
     assert_eq!(setup.error().kind, TaskErrorKind::AccountMissing);
     assert_eq!(setup.server.requests().len(), 1, "only the key check was sent");
-    let again = remove_api_key(&setup.client, id).expect_err("already removed");
+    let again = remove_api_key(id).expect_err("already removed");
     assert_eq!(again.kind, TaskErrorKind::AccountMissing);
 }
 
@@ -401,12 +401,41 @@ fn a_key_the_store_will_not_delete_can_be_removed_later() {
     let id = &setup.account.id;
     let entry = secret_name(id);
     set_test_fault(&entry, Some(TestFault::Unreadable));
-    let failed = remove_api_key(&setup.client, id);
+    let failed = remove_api_key(id);
     set_test_fault(&entry, None);
     assert_eq!(failed.expect_err("the store refused").kind, TaskErrorKind::SecretStore);
     assert_eq!(accounts().len(), 1);
-    remove_api_key(&setup.client, id).expect("remove");
+    remove_api_key(id).expect("remove");
     assert_eq!(stored_key(id), None);
+}
+
+/// The account needs no connection to Linear to go away, so removing it takes
+/// no client. This fails to compile when it needs one again.
+#[test]
+fn removing_a_key_needs_no_client() {
+    let setup = set_up(vec![]);
+    let id = setup.account.id.clone();
+    let remove: fn(&str) -> Result<linear::RemovedKeyAccount, TaskError> = remove_api_key;
+    remove(&id).expect("remove");
+    assert_eq!(stored_key(&id), None);
+    assert_eq!(setup.server.requests().len(), 1, "only the key check was sent");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_account_in_a_folder_that_cannot_be_read_is_not_taken_for_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = set_up(vec![]);
+    let id = &setup.account.id;
+    let folder = record_path(id).parent().expect("folder").to_path_buf();
+    let set_mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).expect("chmod");
+    set_mode(0o000);
+    let failed = remove_api_key(id);
+    set_mode(0o700);
+    let error = failed.expect_err("the folder cannot be read");
+    assert_eq!(error.kind, TaskErrorKind::Failed);
+    assert_eq!(accounts().len(), 1);
+    assert_eq!(stored_key(id).as_deref(), Some(KEY), "the key stays with its account");
 }
 
 #[test]
@@ -751,7 +780,7 @@ fn a_read_that_ends_after_its_key_was_removed_does_not_bring_the_key_back() {
     let setup = set_up(vec![late]);
     let id = &setup.account.id;
     let read = change_during_a_read(&setup, release, async {
-        remove_api_key(&setup.client, id).expect("remove");
+        remove_api_key(id).expect("remove");
     });
     read.expect("the answer was on its way");
     assert_eq!(stored_key(id), None);

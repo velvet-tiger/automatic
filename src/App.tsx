@@ -61,6 +61,7 @@ import { TerminalToggleButton, useTerminalShortcut } from "./components/terminal
 import { TerminalDock, TerminalDockProvider } from "./components/terminal/TerminalDock";
 import { RightPanelProvider, useRightPanel } from "./components/rightPanel/RightPanelContext";
 import RightPanel, { RightPanelToggleButton, useRightPanelShortcut } from "./components/rightPanel/RightPanel";
+import { LINEAR_ID } from "./lib/integrations";
 import { loadProjectSummaries, projectKeyOf } from "./lib/projectIdentity";
 import { sessionShellFolder, shellFolderFor } from "./lib/terminal";
 import { sessionProjectKey } from "./lib/workspaceSessions";
@@ -70,6 +71,7 @@ import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import PullRequests from "./plugins/github-prs/PullRequests";
 import { InboxPoller } from "./plugins/github-prs/useInboxPoller";
+import { useForgetTasksWhenOff } from "./plugins/tasks/useTasksRefresh";
 import { InboxTaskLog } from "./plugins/github-prs/InboxTaskLog";
 import { clearInbox } from "./plugins/github-prs/inboxStore";
 import { onOpenPullRequested } from "./plugins/github-prs/openPull";
@@ -224,6 +226,8 @@ function App() {
   const githubPrsEnabled = githubPrsState === true;
   const gitAreaEnabled = usePlugin("git");
   const scriptsEnabled = usePlugin("scripts");
+  const tasksEnabled = usePlugin("tasks");
+  useForgetTasksWhenOff(tasksEnabled);
 
   // ── Active tab + section state ───────────────────────────────────────────
   const [activeTab, setActiveTab] = useState(() => {
@@ -273,14 +277,14 @@ function App() {
 
   const sidebarCollapsed = sidebarBySection[activeSection] ?? false;
 
-  // ── Open project and its area (Settings, Sessions, Servers, Scripts, Pull Requests or Git)
+  // ── Open project and its area (Settings, Sessions, Tasks, Servers, Scripts, Pull Requests or Git)
   const projectPageShown = activeTab === "projects";
   const {
     openKey: activeProjectKey,
     area: projectArea,
     projectOpened,
     requestArea,
-  } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled);
+  } = useProjectArea(projectPageShown, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled, tasksEnabled);
   // A new terminal tab starts in the open session's folder while a sessions
   // view shows one, else in the selected project's folder. Read when the tab opens.
   const activeProjectKeyRef = useRef(activeProjectKey);
@@ -299,19 +303,19 @@ function App() {
     agentSessionsEnabled === true &&
     projectPageShown &&
     activeProjectKey !== null &&
-    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled) === "sessions";
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled, tasksEnabled) === "sessions";
   /** A project's Pull Requests area is in front. */
   const pullsAreaShown =
     githubPrsEnabled &&
     projectPageShown &&
     activeProjectKey !== null &&
-    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled) === "pulls";
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled, tasksEnabled) === "pulls";
   /** A project's Git area is in front. */
   const gitAreaShown =
     gitAreaEnabled &&
     projectPageShown &&
     activeProjectKey !== null &&
-    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled) === "git";
+    shownArea(projectArea, agentSessionsEnabled, devServersEnabled, githubPrsEnabled, gitAreaEnabled, scriptsEnabled, tasksEnabled) === "git";
   /** The All pull requests view (every project's, or a group's) is in front. */
   const allPullsShown = githubPrsEnabled && activeTab === ALL_PULLS_TAB;
   /** The All sessions view (every project's sessions) is in front. */
@@ -393,6 +397,11 @@ function App() {
   const [pendingMcpQuery, setPendingMcpQuery] = useState<string | null>(null);
   const [pendingDiscoverTemplate, setPendingDiscoverTemplate] = useState<string | null>(null);
   const [pendingIntegration, setPendingIntegration] = useState<string | null>(null);
+  /** The project whose Tasks area sent the user to Integrations. In memory only, until they leave that page. */
+  const [tasksProject, setTasksProject] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeTab !== "integrations") setTasksProject(null);
+  }, [activeTab]);
   const [pendingDiscoverIntegration, setPendingDiscoverIntegration] = useState<string | null>(null);
   const [pendingMcpServer, setPendingMcpServer] = useState<string | null>(null);
   const [pendingGroup, setPendingGroup] = useState<string | null>(null);
@@ -632,8 +641,15 @@ function App() {
   };
 
   const navigateToIntegration = (id: string) => {
+    setTasksProject(null);
     setPendingIntegration(id);
     setActiveTabWithSection("integrations");
+  };
+
+  /** From a project's Tasks area to Linear's API keys, with a way back. */
+  const manageLinearKeys = (projectKey: string) => {
+    navigateToIntegration(LINEAR_ID);
+    setTasksProject(projectKey);
   };
 
   /** Null opens the grid of integrations. */
@@ -1078,6 +1094,7 @@ function App() {
                 onNavigateToSkillStoreWithResult={navigateToSkillStoreWithResult}
                 onNavigateToDiscoverMcp={navigateToDiscoverMcp}
                 onNavigateToIntegration={navigateToIntegration}
+                onManageLinearKeys={manageLinearKeys}
                 onNavigateToDiscoverIntegration={navigateToDiscoverIntegration}
                 onNavigateToGroup={navigateToGroup}
                 onNavigateToCommand={navigateToCommand}
@@ -1348,6 +1365,9 @@ function App() {
                 initialIntegration={pendingIntegration}
                 onInitialIntegrationConsumed={() => setPendingIntegration(null)}
                 onBrowseDiscover={() => navigateToDiscoverIntegration(null)}
+                tasksProject={tasksEnabled ? tasksProject : null}
+                onBackToTasks={() => tasksProject !== null && openProjectArea(tasksProject, "tasks")}
+                onForgetTasksProject={() => setTasksProject(null)}
               />
             </div>
           )}
