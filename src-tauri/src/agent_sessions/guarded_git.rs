@@ -248,6 +248,18 @@ impl<'a> GuardedGit<'a> {
         Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|l| !l.is_empty()).count())
     }
 
+    /// Whether local branch `into` lacks any of `commits`, full hashes. An
+    /// error when the repository no longer has one of them.
+    pub(crate) fn has_commits_outside(&self, commits: &HashSet<&str>, into: &str) -> Result<bool, String> {
+        let without = format!("^refs/heads/{}", into);
+        let mut args = vec!["rev-list", "--max-count=1", &without];
+        for commit in commits {
+            args.push(checked_hash(commit)?);
+        }
+        args.push("--");
+        Ok(!self.run_ok(&args, "rev-list")?.stdout.is_empty())
+    }
+
     /// Local branch `branch`'s reflog, newest first. Empty when reflogs are
     /// off. Git drops entries after 90 days by default.
     pub(crate) fn reflog(&self, branch: &str) -> Result<Vec<ReflogEntry>, String> {

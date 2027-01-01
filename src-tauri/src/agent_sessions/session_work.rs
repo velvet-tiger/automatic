@@ -1,14 +1,15 @@
 //! Whether a session's work is merged, and when, for the rules that compare
 //! tasks with their sessions ([`crate::core::tasks::out_of_step`]).
 //!
-//! [`next_step`](super::next_step) says where the work stands while its
-//! branch exists. A session whose worktree and branch are both gone is
-//! finished there, whether its work was merged or thrown away. So merged
-//! needs proof here: the session's own record of the merge, or the reflog of
-//! the branch it merges into. Anything without proof is unknown.
+//! [`next_step`](super::next_step) finds a branch merged when the main one
+//! has all its commits, which is also true after a reset threw them away. And
+//! a session whose worktree and branch are both gone is finished there,
+//! whatever became of its work. So merged needs proof here. While the branch
+//! exists, the main one must have every commit the branch was ever at. Once
+//! it is gone, the session's own record of the merge or the reflog of the
+//! main branch must show it. Anything without proof is unknown.
 //!
-//! Two limits follow. Commits added after a merge and then deleted with the
-//! branch still read as merged. A squash merge leaves no proof.
+//! `docs/plugins.md` lists the known limits.
 //!
 //! Read-only.
 
@@ -78,24 +79,65 @@ fn checkout_work(
     events: &[SessionEvent],
     repository: Option<&str>,
 ) -> Result<SessionWork, String> {
-    match step.state {
-        NextStepState::Uncommitted | NextStepState::Unmerged => Ok(SessionWork::of(WorkState::Unmerged)),
-        NextStepState::Untouched | NextStepState::Clean => Ok(SessionWork::of(WorkState::NoWork)),
-        NextStepState::None => Ok(SessionWork::of(WorkState::Unknown)),
-        NextStepState::Merged => merged_branch(step),
-        NextStepState::Finished => finished_work(record, project, events, repository),
-    }
+    let here = match step.state {
+        NextStepState::Uncommitted | NextStepState::Unmerged => return Ok(SessionWork::of(WorkState::Unmerged)),
+        NextStepState::None => return Ok(SessionWork::of(WorkState::Unknown)),
+        NextStepState::Finished => return finished_work(record, project, events, repository),
+        NextStepState::Untouched | NextStepState::Clean => SessionWork::of(WorkState::NoWork),
+        NextStepState::Merged => match (&step.branch, &step.main_branch, git_install()) {
+            (Some(branch), Some(main), Some(install)) => {
+                branch_work(&GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?, branch, main)?
+            }
+            _ => SessionWork::of(WorkState::Unknown),
+        },
+    };
+    Ok(match first_branch_work(record, step)? {
+        Some(first) => SessionWork::combined(&[here, first]),
+        None => here,
+    })
 }
 
-/// The work on a branch that is still there, and that the branch it merges
-/// into has all of.
-fn merged_branch(step: &NextStep) -> Result<SessionWork, String> {
-    let (Some(branch), Some(main), Some(install)) = (&step.branch, &step.main_branch, git_install()) else {
-        return Ok(SessionWork::of(WorkState::Unknown));
+/// The work on the branch the session's worktree was made on, when another
+/// one is checked out there now. `None` when there is no such branch, or
+/// when it only got another name.
+fn first_branch_work(record: &SessionRecord, step: &NextStep) -> Result<Option<SessionWork>, String> {
+    let (Some(first), Some(now), Some(main), Some(install)) =
+        (&record.worktree_branch, &step.branch, &step.main_branch, git_install())
+    else {
+        return Ok(None);
     };
+    if first == now {
+        return Ok(None);
+    }
     let git = GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?;
-    if !git.reflog(branch)?.iter().any(|entry| adds_work(&entry.subject, main)) {
-        // It only caught up with `main`.
+    if git.has_local_branch(first)? {
+        return branch_work(&git, first, main).map(Some);
+    }
+    let renamed = format!("Branch: renamed refs/heads/{first} to ");
+    if git.reflog(now)?.iter().any(|entry| entry.subject.starts_with(&renamed)) {
+        return Ok(None);
+    }
+    // The transcript was not read for this, so a merge only it knows of is
+    // unknown here.
+    let reflog = since_start(record, git.reflog(main)?)?;
+    gone_branch_work(first, None, &MergedInto { git: &git, main, reflog: &reflog }).map(Some)
+}
+
+/// The work on local branch `branch`. It is merged only when `main` has
+/// every commit the branch was ever at. Commits that a reset, an amend or a
+/// rebase took off it make it unknown: they may be replaced, on another
+/// branch or thrown away, and git does not say which.
+fn branch_work(git: &GuardedGit, branch: &str, main: &str) -> Result<SessionWork, String> {
+    if !git.is_merged_into(branch, main)? {
+        return Ok(SessionWork::of(WorkState::Unmerged));
+    }
+    let moves = git.reflog(branch)?;
+    let commits: HashSet<&str> = moves.iter().map(|entry| entry.commit.as_str()).collect();
+    // No reflog, no way to tell.
+    if moves.is_empty() || git.has_commits_outside(&commits, main)? {
+        return Ok(SessionWork::of(WorkState::Unknown));
+    }
+    if !moves.iter().any(|entry| adds_work(&entry.subject, main)) {
         return Ok(SessionWork::of(WorkState::NoWork));
     }
     let having = git.commits_on_the_way(branch, main)?;
@@ -126,8 +168,14 @@ fn first_with(reflog: &[ReflogEntry], commits: &HashSet<String>) -> Option<DateT
     (at + 1 < reflog.len()).then(|| reflog[at].at)
 }
 
-/// The work of a session whose worktree and branch are gone: merged with
-/// proof, else unknown.
+/// The entries of `reflog` since `record`'s session started.
+fn since_start(record: &SessionRecord, mut reflog: Vec<ReflogEntry>) -> Result<Vec<ReflogEntry>, String> {
+    let started = DateTime::parse_from_rfc3339(&record.started_at).map_err(|e| format!("its start time: {e}"))?;
+    reflog.retain(|entry| entry.at >= started);
+    Ok(reflog)
+}
+
+/// The work of a session whose worktree and branch are gone.
 fn finished_work(
     record: &SessionRecord,
     project: &Project,
@@ -139,20 +187,21 @@ fn finished_work(
     let repo = crate::core::session_main_checkout(Path::new(&project.directory), Path::new(&record.folder));
     let git = GuardedGit::open(install, &repo, PURPOSE)?;
     let Some(main) = git.merge_branch(record.merge_hints(project))?.found() else { return unknown };
-    let started = DateTime::parse_from_rfc3339(&record.started_at).map_err(|e| format!("its start time: {e}"))?;
-    let mut reflog = git.reflog(&main)?;
-    reflog.retain(|entry| entry.at >= started);
+    let reflog = since_start(record, git.reflog(&main)?)?;
+    let into = MergedInto { git: &git, main: &main, reflog: &reflog };
+    let first = gone_branch_work(branch, recorded_merge(branch, events, repository), &into)?;
+    let Some(other) = &record.worktree_other_branch else { return Ok(first) };
+    let second = match git.has_local_branch(other)? {
+        true => branch_work(&git, other, &main)?,
+        false => gone_branch_work(other, recorded_merge(other, events, repository), &into)?,
+    };
+    Ok(SessionWork::combined(&[first, second]))
+}
 
-    let saved = record.work_state.filter(|_| repository.is_none());
-    let history = MergedInto { git: &git, main: &main, reflog: &reflog };
-    let Some(proof) = merge_proof(branch, recorded_merge(branch, events, repository, saved), &history)? else { return unknown };
-    let Some(other) = &record.worktree_other_branch else { return Ok(merged_at(proof.at)) };
-    // Still there, it is merged: the session would not be finished otherwise.
-    if git.has_local_branch(other)? {
-        return Ok(merged_at(None));
-    }
-    Ok(match merge_proof(other, recorded_merge(other, events, repository, None), &history)? {
-        Some(second) => merged_at(proof.at.zip(second.at).map(|(a, b)| a.max(b))),
+/// The work of `branch`, which is gone: merged with proof, else unknown.
+fn gone_branch_work(branch: &str, recorded: Option<&str>, into: &MergedInto) -> Result<SessionWork, String> {
+    Ok(match merge_proof(branch, recorded, into)? {
+        Some(proof) => merged_at(proof.at),
         None => SessionWork::of(WorkState::Unknown),
     })
 }
@@ -173,16 +222,15 @@ struct MergedInto<'a> {
 }
 
 /// Proof that `branch` was merged and that the merge was not undone since:
-/// from the reflog, else from the merge the session `recorded`.
-fn merge_proof(branch: &str, recorded: Option<RecordedMerge>, into: &MergedInto) -> Result<Option<MergeProof>, String> {
+/// from the reflog, else from the commit of the merge the session `recorded`.
+fn merge_proof(branch: &str, recorded: Option<&str>, into: &MergedInto) -> Result<Option<MergeProof>, String> {
     for entry in into.reflog.iter().filter(|entry| merges(entry, branch)) {
         if into.git.has_in_history(&entry.commit, into.main)? {
             return Ok(Some(MergeProof { at: Some(entry.at) }));
         }
     }
-    let Some(recorded) = recorded else { return Ok(None) };
-    let Some(commit) = recorded.commit else { return Ok(Some(MergeProof { at: None })) };
-    if !into.git.has_in_history(&commit, into.main)? {
+    let Some(commit) = recorded else { return Ok(None) };
+    if !into.git.has_in_history(commit, into.main)? {
         return Ok(None);
     }
     Ok(Some(MergeProof { at: into.reflog.iter().rfind(|entry| entry.commit == commit).map(|entry| entry.at) }))
@@ -204,49 +252,23 @@ fn merges(entry: &ReflogEntry, branch: &str) -> bool {
     is_merge && (names(&format!("Merge branch '{branch}'"), &[" into "]) || names(&format!("Merge {branch}"), &[" (by orchestrator "]))
 }
 
-/// A merge the session's transcript holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RecordedMerge {
-    /// The commit the merge left. `None` when a check only found the work
-    /// merged.
-    commit: Option<String>,
-}
-
-/// The last merge of `branch` in `events`, unless later work followed it.
-/// `saved` is the state on the record, which a check can change without an
-/// event. A state is for the whole session, so it proves nothing about one
-/// `repository` of several.
-fn recorded_merge(
-    branch: &str,
-    events: &[SessionEvent],
-    repository: Option<&str>,
-    saved: Option<NextStepState>,
-) -> Option<RecordedMerge> {
+/// The commit the last merge of `branch` in `events` left, unless later work
+/// followed it. A saved state of merged is no proof: a branch that was reset
+/// to the main one has that state too.
+fn recorded_merge<'a>(branch: &str, events: &'a [SessionEvent], repository: Option<&str>) -> Option<&'a str> {
     let mut merge = None;
-    // A branch that only caught up with the main one also reads as merged.
-    let mut worked = false;
-    let last = saved.map(|state| SessionEvent::WorkStateChanged { state });
-    for event in events.iter().chain(&last) {
+    for event in events {
         let event = match event {
             SessionEvent::InRepository { repository: name, event } if Some(name.as_str()) == repository => &**event,
             other => other,
         };
         match event {
             SessionEvent::GitActed { action: SessionGitAction::Merge, branch: Some(merged), commit: Some(commit), .. } if merged == branch => {
-                merge = Some(RecordedMerge { commit: Some(commit.clone()) });
+                merge = Some(commit.as_str());
             }
             SessionEvent::GitActed { action: SessionGitAction::Commit | SessionGitAction::Amend, .. }
-            | SessionEvent::WorkStateChanged { state: NextStepState::Uncommitted | NextStepState::Unmerged } => {
-                worked = true;
-                merge = None;
-            }
-            SessionEvent::WorkStateChanged { state: NextStepState::Merged } if worked && repository.is_none() => {
-                merge = merge.or(Some(RecordedMerge { commit: None }));
-            }
-            SessionEvent::ProjectMoved { .. } => {
-                worked = false;
-                merge = None;
-            }
+            | SessionEvent::WorkStateChanged { state: NextStepState::Uncommitted | NextStepState::Unmerged }
+            | SessionEvent::ProjectMoved { .. } => merge = None,
             _ => {}
         }
     }

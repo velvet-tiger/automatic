@@ -139,6 +139,102 @@ fn a_branch_that_only_caught_up_with_main_has_no_work() {
 }
 
 #[test]
+fn commits_a_reset_took_off_the_branch_are_unknown() {
+    for keep in [true, false] {
+        let Some(f) = Fixture::new() else { return };
+        f.commit("a");
+        if keep {
+            git(&f.wt, &["branch", "feature/y"]);
+        }
+        git(&f.wt, &["reset", "-q", "--hard", "main"]);
+        assert_eq!(f.state(), WorkState::Unknown, "on another branch: {keep}");
+        // Later work that is merged does not hide them.
+        f.commit("b");
+        f.merge(&["--ff-only", BRANCH]);
+        assert_eq!(f.state(), WorkState::Unknown, "on another branch: {keep}");
+    }
+}
+
+#[test]
+fn work_discarded_by_a_reset_is_unknown_after_clean_up_too() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    git(&f.wt, &["reset", "-q", "--hard", "main"]);
+    f.clean_up();
+    let events = [state(NextStepState::Unmerged), state(NextStepState::Merged), state(NextStepState::Finished)];
+    assert_eq!(f.work(&events).state, WorkState::Unknown);
+}
+
+#[test]
+fn rewritten_work_is_unknown_even_when_main_has_it() {
+    for rewrite in [&["commit", "-q", "--amend", "-m", "a2"][..], &["rebase", "-q", "main"]] {
+        let Some(f) = Fixture::new() else { return };
+        f.commit("a");
+        commit(&f.root, "other");
+        git(&f.wt, rewrite);
+        assert_eq!(f.state(), WorkState::Unmerged, "{rewrite:?}");
+        f.merge(&["--no-edit", BRANCH]);
+        assert_eq!(f.state(), WorkState::Unknown, "{rewrite:?}");
+    }
+}
+
+#[test]
+fn a_branch_with_no_reflog_is_unknown() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    f.merge(&["--ff-only", BRANCH]);
+    git(&f.wt, &["checkout", "-q", "-b", "feature/z"]);
+    git(&f.root, &["reflog", "expire", "--expire=now", &format!("refs/heads/{BRANCH}")]);
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
+fn edits_discarded_before_any_commit_never_read_as_merged() {
+    let Some(f) = Fixture::new() else { return };
+    std::fs::write(f.wt.join("a"), "a").unwrap();
+    assert_eq!(f.state(), WorkState::Unmerged);
+    std::fs::remove_file(f.wt.join("a")).unwrap();
+    commit(&f.root, "other");
+    git(&f.wt, &["merge", "-q", "--ff-only", "main"]);
+    assert_eq!(f.state(), WorkState::NoWork);
+    f.clean_up();
+    let events = [state(NextStepState::Uncommitted), state(NextStepState::Merged), state(NextStepState::Finished)];
+    assert_eq!(f.work(&events).state, WorkState::Unknown);
+}
+
+#[test]
+fn the_first_branch_counts_while_another_is_checked_out() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    git(&f.wt, &["checkout", "-q", "-b", "feature/z", "main"]);
+    assert_eq!(f.state(), WorkState::Unmerged, "feature/z has no work, and the first branch has");
+    commit(&f.wt, "z");
+    f.merge(&["--ff-only", "feature/z"]);
+    assert_eq!(f.state(), WorkState::Unmerged, "only feature/z is merged");
+    f.merge(&["--no-edit", BRANCH]);
+    assert_eq!(f.state(), WorkState::Merged);
+    git(&f.root, &["branch", "-q", "-D", BRANCH]);
+    assert_eq!(f.state(), WorkState::Merged, "the reflog of main proves it");
+}
+
+#[test]
+fn a_first_branch_that_was_thrown_away_is_unknown_and_a_renamed_one_is_the_same() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    git(&f.wt, &["checkout", "-q", "-b", "feature/z", "main"]);
+    git(&f.root, &["branch", "-q", "-D", BRANCH]);
+    commit(&f.wt, "z");
+    f.merge(&["--ff-only", "feature/z"]);
+    assert_eq!(f.state(), WorkState::Unknown);
+
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    git(&f.wt, &["branch", "-m", "feature/z"]);
+    f.merge(&["--ff-only", "feature/z"]);
+    assert_eq!(f.state(), WorkState::Merged);
+}
+
+#[test]
 fn a_removed_branch_that_was_merged_is_proved_by_the_reflog() {
     let message = format!("Merge branch '{BRANCH}' into main");
     let by_orchestrator = format!("Merge {BRANCH} (by orchestrator Builder)");
@@ -174,6 +270,8 @@ fn a_branch_deleted_without_a_merge_is_unknown_and_never_merged() {
     for events in [
         vec![state(NextStepState::Unmerged), state(NextStepState::Finished)],
         vec![state(NextStepState::Merged)],
+        vec![state(NextStepState::Uncommitted), state(NextStepState::Merged)],
+        vec![state(NextStepState::Unmerged), state(NextStepState::Merged), state(NextStepState::Finished)],
         vec![acted(SessionGitAction::Merge, "session/two", "c1")],
         vec![acted(SessionGitAction::Push, BRANCH, "c1")],
     ] {
@@ -189,7 +287,10 @@ fn a_merge_that_was_undone_proves_nothing() {
     f.merge(&["--ff-only", BRANCH]);
     git(&f.root, &["reset", "-q", "--hard", "HEAD~1"]);
     f.clean_up();
-    assert_eq!(f.work(&[acted(SessionGitAction::Merge, BRANCH, &head)]), SessionWork::of(WorkState::Unknown));
+    let states = || vec![state(NextStepState::Unmerged), state(NextStepState::Merged)];
+    for events in [vec![acted(SessionGitAction::Merge, BRANCH, &head)], states(), [states(), vec![acted(SessionGitAction::Merge, BRANCH, &head)]].concat()] {
+        assert_eq!(f.work(&events), SessionWork::of(WorkState::Unknown), "{events:?}");
+    }
 }
 
 #[test]
@@ -222,11 +323,9 @@ fn the_sessions_own_record_proves_a_merge_the_reflog_no_longer_has() {
     f.clean_up();
     git(&f.root, &["reflog", "expire", "--expire=now", "--all"]);
     assert_eq!(f.state(), WorkState::Unknown, "nothing else proves it");
-    let merged = WorkState::Merged;
-    assert_eq!(f.work(&[acted(SessionGitAction::Merge, BRANCH, &head)]), SessionWork::of(merged), "no time");
-    assert_eq!(f.work(&[state(NextStepState::Unmerged), state(NextStepState::Merged)]).state, merged);
+    assert_eq!(f.work(&[acted(SessionGitAction::Merge, BRANCH, &head)]), SessionWork::of(WorkState::Merged), "no time");
     f.record.work_state = Some(NextStepState::Merged);
-    assert_eq!(f.work(&[state(NextStepState::Unmerged)]).state, merged, "a check saved it without an event");
+    assert_eq!(f.work(&[state(NextStepState::Unmerged), state(NextStepState::Merged)]).state, WorkState::Unknown, "a state alone is no proof");
 }
 
 #[test]
@@ -254,7 +353,7 @@ fn another_branch_of_the_session_needs_its_own_proof() {
 #[test]
 fn work_after_a_recorded_merge_takes_its_proof_away() {
     let merge = || acted(SessionGitAction::Merge, BRANCH, "c1");
-    let found = |events: &[SessionEvent]| recorded_merge(BRANCH, events, None, None).is_some();
+    let found = |events: &[SessionEvent]| recorded_merge(BRANCH, events, None).is_some();
     assert!(found(&[merge(), state(NextStepState::Finished)]));
     for later in [
         state(NextStepState::Uncommitted),
