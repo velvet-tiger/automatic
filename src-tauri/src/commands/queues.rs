@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::agent_sessions::{announce_sessions_changed, blocking, send_automatic_text};
+use super::agent_sessions::{announce_sessions_changed, blocking, send_automatic_text, PromptStatus};
 use super::orchestrators::{expand_scope, scope_label, scope_project};
 use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{PromptOrigin, SessionEvent, SubagentStatus};
@@ -46,8 +46,16 @@ const COMES_BACK: Duration = Duration::from_secs(5);
 /// How long a session is passed over after a turn message to it failed.
 const AFTER_FAILED_MESSAGE: Duration = Duration::from_secs(60);
 
+/// How long until the next try when something could not be read or saved,
+/// since no event tells that it can be again.
+const AFTER_FAILURE: Duration = Duration::from_secs(60);
+
+/// How long a turn message that is late gets before its slot goes back.
+const LATE_MESSAGE: Duration = Duration::from_secs(60);
+
 /// How often one session may call `list_queues` and `request_turn` in an
-/// hour. `finish_turn` is not limited, since it frees a slot for others.
+/// hour, with the calls of `finish_turn` that had nothing to finish. One that
+/// frees a slot or leaves a queue is not limited, since it helps the others.
 const CALLS_PER_HOUR: usize = 60;
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
@@ -65,6 +73,9 @@ struct Holder {
     agent: AgentKind,
     paused: bool,
     on_hold: bool,
+    /// Automatic is starting it again, or is putting it on hold, so a stop
+    /// now does not mean that it left.
+    returning: bool,
     /// What its agent has open. `None` when it is not running.
     work: Option<OpenWork>,
 }
@@ -96,6 +107,9 @@ impl QueueHost for AppHost {
         if sessions.is_shutting_down() {
             return Err("Automatic is quitting".into());
         }
+        // Read before the record: what a hold or a move saves is saved by the
+        // time its mark goes.
+        let returning = sessions.is_starting(id);
         let Some(record) = TranscriptStore::default_location()?.find_record(id)?.filter(|r| !r.archived) else {
             return Ok(None);
         };
@@ -108,6 +122,7 @@ impl QueueHost for AppHost {
             agent: record.agent,
             paused: record.paused,
             on_hold: record.on_hold,
+            returning,
             work: sessions.open_work(id),
         }))
     }
@@ -138,7 +153,8 @@ fn block_of(holder: &Holder) -> Option<SessionBlock> {
 
 /// What one pass read, before it decides anything.
 struct Seen {
-    enabled: bool,
+    /// Whether agent sessions are on, or why that could not be read.
+    enabled: Result<bool, String>,
     sessions: HashMap<String, Result<Option<Holder>, String>>,
     /// The keys of the projects each queue with a waiting request covers, by
     /// queue id. `None`: all projects.
@@ -148,6 +164,11 @@ struct Seen {
 impl Seen {
     fn holder(&self, session: &str) -> Option<&Holder> {
         self.sessions.get(session)?.as_ref().ok()?.as_ref()
+    }
+
+    /// Something could not be read, so what was decided may soon be wrong.
+    fn incomplete(&self) -> bool {
+        self.enabled.is_err() || self.sessions.values().any(Result::is_err) || self.covered.values().any(Result::is_err)
     }
 
     /// The session was deleted or archived.
@@ -173,15 +194,6 @@ enum Gate {
     Open,
 }
 
-/// A session whose agent ended.
-#[derive(Debug, Clone, Copy)]
-struct Ended {
-    /// Automatic stopped it, so it will not come back by itself.
-    requested: bool,
-    /// When its waiting request goes, unless it runs again by then.
-    due: Instant,
-}
-
 /// What is known only while the app runs.
 #[derive(Debug, Clone, Default)]
 struct Live {
@@ -189,7 +201,9 @@ struct Live {
     /// By session, for each run.
     tracks: HashMap<String, RunTrack>,
     last_grant: u64,
-    ended: HashMap<String, Ended>,
+    /// The sessions whose agent ended, and when each one's waiting request
+    /// goes, unless it runs again by then.
+    ended: HashMap<String, Instant>,
     /// The sessions a turn message failed for, and until when each is
     /// passed over.
     undelivered: HashMap<String, Instant>,
@@ -201,6 +215,22 @@ struct Live {
     /// Why each waiting request waits, as the last pass found.
     shown: HashMap<String, WaitReason>,
     calls: HashMap<String, Vec<Instant>>,
+    /// When the next look that no event asks for is due.
+    next_look: Option<Instant>,
+}
+
+impl Live {
+    /// Plan a look after `delay` that no event asks for. `None` when one
+    /// comes by then, so that looks which find the same trouble again do
+    /// not add up.
+    fn plan_look(&mut self, delay: Duration, now: Instant) -> Option<Duration> {
+        let due = now + delay;
+        if self.next_look.is_some_and(|planned| planned > now && planned <= due) {
+            return None;
+        }
+        self.next_look = Some(due);
+        Some(delay)
+    }
 }
 
 /// Something a session did that can matter to a queue.
@@ -256,8 +286,8 @@ struct Pass {
     saved: bool,
     /// The reasons the requests wait for changed.
     changed: bool,
-    /// When to look again although nothing may have happened.
-    again: Option<Duration>,
+    /// After how long each to look again although nothing may have happened.
+    again: Vec<Duration>,
 }
 
 /// What a pass decided.
@@ -285,7 +315,7 @@ fn drop_over(file: &mut QueuesFile, was: &Live, seen: &Seen, now: Instant) -> Ha
             return false;
         }
         let Some(holder) = seen.holder(id) else { return true };
-        if was.ended.get(id).is_some_and(|ended| ended.requested || (ended.due <= now && holder.work.is_none())) {
+        if has_left(holder, was.ended.get(id), now) {
             return false;
         }
         let covered = match seen.covered.get(&queue.id) {
@@ -293,11 +323,18 @@ fn drop_over(file: &mut QueuesFile, was: &Live, seen: &Seen, now: Instant) -> Ha
             _ => true,
         };
         if !covered {
-            told.insert(id.clone(), not_covered_text(&queue.settings.name));
+            // Without its name, which may be new since the session could see it.
+            told.insert(id.clone(), not_covered_text());
         }
         covered
     });
     told
+}
+
+/// Whether the session ended, as `ended` tells, and is not coming back. One
+/// on hold does: the user or its orchestrator resumes it. Pure.
+fn has_left(holder: &Holder, ended: Option<&Instant>, now: Instant) -> bool {
+    ended.is_some_and(|due| *due <= now) && holder.work.is_none() && !holder.returning && !holder.on_hold
 }
 
 fn run_is_over(run: &TurnRequest, was: &Live, seen: &Seen, now: Instant) -> bool {
@@ -339,6 +376,9 @@ fn blocks(file: &QueuesFile, was: &Live, seen: &Seen, asker: Option<&str>, now: 
 pub struct QueuesOverview {
     heavy_limit: u32,
     queues: Vec<QueueView>,
+    /// The runs whose queue the user deleted, in the order they started.
+    /// They still count towards the limit when they are heavy.
+    orphans: Vec<RequestView>,
 }
 
 /// One queue with its requests, the waiting ones in order.
@@ -395,9 +435,8 @@ impl<H: QueueHost> Desk<H> {
     }
 
     fn see<'a>(&self, file: &'a QueuesFile, others: impl Iterator<Item = &'a String>) -> Seen {
-        let enabled = self.host.enabled().unwrap_or_else(|e| {
+        let enabled = self.host.enabled().inspect_err(|e| {
             eprintln!("[automatic] the queues give no turns, because the settings cannot be read: {}", e);
-            false
         });
         let ids: HashSet<&String> = file.requests.iter().map(|r| &r.session_id).chain(others).collect();
         let sessions = ids.into_iter().map(|id| (id.clone(), self.host.session(id))).collect();
@@ -430,7 +469,7 @@ impl<H: QueueHost> Desk<H> {
         let seen = self.see(&edit.file, was.gone.keys().chain(told.keys()));
         let mut told = told;
         told.extend(drop_over(&mut edit.file, &was, &seen, now));
-        let closed = match (seen.enabled, was.gate) {
+        let closed = match (matches!(seen.enabled, Ok(true)), was.gate) {
             (false, _) => Some(WaitReason::SessionsOff),
             (true, Gate::Open) => None,
             (true, _) => Some(WaitReason::Starting),
@@ -481,10 +520,25 @@ impl<H: QueueHost> Desk<H> {
             }
         }
         live.undelivered.retain(|_, until| *until > now);
-        live.ended.retain(|id, ended| ended.due > now || !was.ended.contains_key(id) || seen.unreadable(id));
+        live.ended.retain(|id, due| {
+            // One that ended again since this pass began stays too.
+            let due = *due;
+            if was.ended.get(id).copied() != Some(due) || seen.unreadable(id) {
+                return true;
+            }
+            seen.holder(id).is_some_and(|h| h.work.is_none() && (due > now || h.returning))
+        });
+        // No event tells that a start failed, or that a hold was saved.
+        if live.ended.keys().any(|id| seen.holder(id).is_some_and(|h| h.returning)) {
+            pass.again.extend(live.plan_look(COMES_BACK, now));
+        }
+        if seen.incomplete() {
+            pass.again.extend(live.plan_look(AFTER_FAILURE, now));
+        }
         live.gone.extend(told);
         for (id, text) in std::mem::take(&mut live.gone) {
-            if file.request(&id).is_some() || seen.is_gone(&id) {
+            let left = seen.holder(&id).is_some_and(|holder| has_left(holder, was.ended.get(&id), now));
+            if file.request(&id).is_some() || seen.is_gone(&id) || left {
                 continue;
             }
             if open && seen.holder(&id).is_some_and(|holder| block_of(holder).is_none()) {
@@ -496,6 +550,12 @@ impl<H: QueueHost> Desk<H> {
         live.holders = Some(file.requests.iter().map(|r| r.session_id.clone()).chain(live.gone.keys().cloned()).collect());
         live.shown = turns.reasons;
         pass
+    }
+
+    /// After how long to try a pass again that failed. `None` when one is
+    /// planned already.
+    fn after_failed_look(&self, now: Instant) -> Option<Duration> {
+        self.live().plan_look(AFTER_FAILURE, now)
     }
 
     /// A pass with no change of its own.
@@ -524,10 +584,8 @@ impl<H: QueueHost> Desk<H> {
         }
         match signal {
             Signal::Exited { requested } => {
-                live.gone.remove(session);
                 live.undelivered.remove(session);
-                let due = if requested { now } else { now + COMES_BACK };
-                live.ended.insert(session.to_string(), Ended { requested, due });
+                live.ended.insert(session.to_string(), if requested { now } else { now + COMES_BACK });
                 return if requested { vec![AT_ONCE] } else { vec![AT_ONCE, COMES_BACK] };
             }
             // It works again, so a message can reach it.
@@ -597,40 +655,34 @@ impl<H: QueueHost> Desk<H> {
         Ok(())
     }
 
-    /// The queues that cover `project`, by its key.
-    fn queues_for<'a>(&self, file: &'a QueuesFile, project: &str) -> Result<Vec<&'a Queue>, String> {
-        let mut covering = Vec::new();
-        for queue in &file.queues {
-            if self.keys_covered(queue)?.is_none_or(|keys| keys.contains(project)) {
-                covering.push(queue);
-            }
-        }
-        Ok(covering)
-    }
-
     fn list(&self, asker: &str, now: Instant) -> Result<String, String> {
         self.count_call(asker, now)?;
         let project = self.holder(asker)?.project;
         let file = self.store.read()?;
         let mut listed = Vec::new();
-        for queue in self.queues_for(&file, &project)? {
+        for queue in queues_for(&file.queues, &project, |scope| self.host.covered(scope)) {
             let in_queue = file.requests.iter().filter(|r| r.queue_id == queue.id);
             let (running, waiting): (Vec<_>, Vec<_>) = in_queue.partition(|r| r.runs());
-            let rows = running.into_iter().chain(waiting).map(|r| self.listed(r, asker, &project)).collect::<Result<Vec<_>, String>>()?;
+            let rows: Vec<ListedRequest> = running.into_iter().chain(waiting).map(|r| self.listed(r, asker, &project)).collect();
             listed.push((queue, rows));
         }
         Ok(list_text(&listed))
     }
 
-    fn listed(&self, request: &TurnRequest, asker: &str, project: &str) -> Result<ListedRequest, String> {
-        let holder = self.host.session(&request.session_id)?.filter(|h| h.project == project);
-        let details = holder.map(|holder| ListedDetails {
+    fn listed(&self, request: &TurnRequest, asker: &str, project: &str) -> ListedRequest {
+        // Nobody knows whose project it is then, and the error can name the
+        // session, so it reads as one of another project.
+        let holder = self.host.session(&request.session_id).unwrap_or_else(|e| {
+            eprintln!("[automatic] could not read session {} for list_queues: {}", request.session_id, e);
+            None
+        });
+        let details = holder.filter(|h| h.project == project).map(|holder| ListedDetails {
             own: request.session_id == asker,
             session: title_of(Some(&holder)),
             title: request.title.clone(),
             commands: request.commands.clone(),
         });
-        Ok(ListedRequest { runs: request.runs(), details })
+        ListedRequest { runs: request.runs(), details }
     }
 
     fn request(&self, asker: &str, params: &RequestTurnParams, now: Instant) -> Result<(String, Pass), String> {
@@ -639,7 +691,8 @@ impl<H: QueueHost> Desk<H> {
         self.count_call(asker, now)?;
         let holder = self.holder(asker)?;
         let mut edit = self.store.edit()?;
-        let queue = named(&self.queues_for(&edit.file, &holder.project)?, &params.queue)?.clone();
+        let covering = queues_for(&edit.file.queues, &holder.project, |scope| self.host.covered(scope));
+        let queue = named(&covering, &params.queue)?.clone();
         {
             let mut live = self.live();
             let followed = live.tracks.contains_key(asker) && !live.ended.contains_key(asker);
@@ -655,14 +708,14 @@ impl<H: QueueHost> Desk<H> {
         let asked = edit.file.request(asker).ok_or("Your request no longer stands. Call list_queues.")?;
         if asked.runs() {
             self.settle(asker, now);
-            pass.again = Some(GRACE);
+            pass.again.push(GRACE);
             return Ok((start_now_text(&queue.settings.name, holder.agent), pass));
         }
         let place = edit.file.place(asker).ok_or("Your request no longer stands. Call list_queues.")?;
         let reason = self.live().shown.get(asker).copied();
         // The session's turn may have ended while this ran, before the desk
         // followed it.
-        pass.again = Some(GRACE);
+        pass.again.push(GRACE);
         Ok((must_wait_text(&queue.settings.name, place, reason), pass))
     }
 
@@ -682,6 +735,12 @@ impl<H: QueueHost> Desk<H> {
         if let Some(note) = &params.note {
             agent_line("note", note, NOTE_CHARS)?;
         }
+        // Without the lock and the pass, which a looping agent could
+        // otherwise keep busy for everybody.
+        if self.store.read()?.request(asker).is_none() {
+            self.count_call(asker, now)?;
+            return Ok((finished_text(None).to_string(), Pass::default()));
+        }
         self.change(now, |file| {
             let ran = file.request(asker).map(TurnRequest::runs);
             if release(RunCheck::Finished(params.result)).is_some() {
@@ -700,11 +759,14 @@ impl<H: QueueHost> Desk<H> {
         let pass = if first { self.look(now)? } else { Pass::default() };
         let file = self.store.read()?;
         let shown = self.live().shown.clone();
-        let queues = file.queues.iter().map(|q| self.view(&file, q, &shown)).collect::<Result<Vec<_>, String>>()?;
-        Ok((QueuesOverview { heavy_limit: file.heavy_limit, queues }, pass))
+        let queues = file.queues.iter().map(|q| self.view(&file, q, &shown)).collect();
+        let mut orphaned: Vec<&TurnRequest> = file.requests.iter().filter(|r| r.runs() && file.queue(&r.queue_id).is_none()).collect();
+        orphaned.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+        let orphans = orphaned.into_iter().map(|r| self.row(r, None)).collect();
+        Ok((QueuesOverview { heavy_limit: file.heavy_limit, queues, orphans }, pass))
     }
 
-    fn view(&self, file: &QueuesFile, queue: &Queue, shown: &HashMap<String, WaitReason>) -> Result<QueueView, String> {
+    fn view(&self, file: &QueuesFile, queue: &Queue, shown: &HashMap<String, WaitReason>) -> QueueView {
         let scope_label = match &queue.settings.scope {
             None => "All projects".to_string(),
             Some(scope) => {
@@ -718,20 +780,20 @@ impl<H: QueueHost> Desk<H> {
         };
         let (mut running, mut waiting) = (Vec::new(), Vec::new());
         for request in file.requests.iter().filter(|r| r.queue_id == queue.id) {
-            let row = self.row(request, shown.get(&request.session_id).copied())?;
+            let row = self.row(request, shown.get(&request.session_id).copied());
             if request.runs() { running.push(row) } else { waiting.push(row) }
         }
-        Ok(QueueView { id: queue.id.clone(), settings: queue.settings.clone(), paused: queue.paused, scope_label, running, waiting })
+        QueueView { id: queue.id.clone(), settings: queue.settings.clone(), paused: queue.paused, scope_label, running, waiting }
     }
 
-    fn row(&self, request: &TurnRequest, reason: Option<WaitReason>) -> Result<RequestView, String> {
+    fn row(&self, request: &TurnRequest, reason: Option<WaitReason>) -> RequestView {
         // One unreadable session must not hide every queue.
         let holder = self.host.session(&request.session_id).unwrap_or_else(|e| {
             eprintln!("[automatic] could not read session {} for the queues: {}", request.session_id, e);
             None
         });
         let reason = reason.filter(|_| !request.runs());
-        Ok(RequestView {
+        RequestView {
             session_id: request.session_id.clone(),
             session_title: title_of(holder.as_ref()),
             project: holder.as_ref().map(|h| h.project.clone()).unwrap_or_default(),
@@ -741,7 +803,7 @@ impl<H: QueueHost> Desk<H> {
             since: request.started_at.clone().unwrap_or_else(|| request.asked_at.clone()),
             blocked: reason.is_some_and(WaitReason::blocked),
             reason: reason.map(|r| r.to_string()),
-        })
+        }
     }
 
     fn delete(&self, id: &str, now: Instant) -> Result<((), Pass), String> {
@@ -800,14 +862,51 @@ impl<H: QueueHost> Desk<H> {
         for request in edit.file.requests.iter_mut().filter(|r| r.session_id == session) {
             request.started_at = None;
         }
-        let pass = self.pass(&mut edit, None, HashMap::new(), now)?;
-        Ok(Pass { again: failed.then_some(AFTER_FAILED_MESSAGE), ..pass })
+        let mut pass = self.pass(&mut edit, None, HashMap::new(), now)?;
+        pass.again.extend(failed.then_some(AFTER_FAILED_MESSAGE));
+        Ok(pass)
+    }
+
+    /// Take back the turn `grant` of `session` when its message is late and
+    /// has still not reached the agent. Returns whether that is settled. It
+    /// is not while a turn is running, which may yet take the message.
+    fn take_back_late(&self, session: &str, grant: u64, now: Instant) -> Result<(bool, Pass), String> {
+        let untaken = self.live().tracks.get(session).is_some_and(|track| track.grant == grant && !track.taken);
+        if !untaken {
+            return Ok((true, Pass::default()));
+        }
+        if self.host.session(session)?.and_then(|h| h.work).is_some_and(|work| work.turn_active) {
+            return Ok((false, Pass::default()));
+        }
+        Ok((true, self.give_back(session, grant, true, now)?))
     }
 }
 
 fn title_of(holder: Option<&Holder>) -> String {
     let title = holder.and_then(|h| h.title.clone()).filter(|title| !title.trim().is_empty());
     title.unwrap_or_else(|| "New session".to_string())
+}
+
+/// The queues among `queues` that cover `project`, by its key, where
+/// `covered` reads a scope's projects. A queue whose projects cannot be read
+/// is logged and left out: it may not cover this one, and the error can name
+/// what its agents must not know.
+fn queues_for<'a>(
+    queues: &'a [Queue],
+    project: &str,
+    covered: impl Fn(&Scope) -> Result<Vec<ScopeProject>, String>,
+) -> Vec<&'a Queue> {
+    let covers = |queue: &&Queue| {
+        let Some(scope) = &queue.settings.scope else { return true };
+        match covered(scope) {
+            Ok(projects) => projects.iter().any(|p| p.key == project),
+            Err(e) => {
+                eprintln!("[automatic] left out queue {}, whose projects could not be read: {}", queue.id, e);
+                false
+            }
+        }
+    };
+    queues.iter().filter(covers).collect()
 }
 
 /// Put `asker`'s request in queue `queue_id`. One that waits there already
@@ -891,14 +990,14 @@ fn act_on(app: &AppHandle, pass: Pass) {
             }
         });
     }
-    if let Some(after) = pass.again {
+    for after in pass.again {
         walk_after(app, after);
     }
 }
 
 /// Send the message of `turn`. The slot goes back when the session began
-/// other work since the pass, or when the message fails. One that is only
-/// late keeps it, because it may still arrive.
+/// other work since the pass, or when the message fails. One that is late
+/// may still arrive, so its slot goes back only after a while.
 async fn deliver(app: AppHandle, turn: TurnToSend) {
     let TurnToSend { session_id, grant, text, origin } = turn;
     let asked = session_id.clone();
@@ -907,7 +1006,8 @@ async fn deliver(app: AppHandle, turn: TurnToSend) {
         Ok(true) => {
             let sessions = app.state::<SessionRegistry>().inner().clone();
             match send_automatic_text(&sessions, &session_id, &text, origin).await {
-                Ok(_) => return,
+                Ok(PromptStatus::Sent) => return,
+                Ok(PromptStatus::Pending) => return follow_late(&app, session_id, grant).await,
                 Err(e) => {
                     eprintln!("[automatic] could not tell agent session {} that its turn came: {}", session_id, e);
                     true
@@ -920,14 +1020,30 @@ async fn deliver(app: AppHandle, turn: TurnToSend) {
             true
         }
     };
-    let returned = on_desk(&app, move |desk| Ok(((), desk.give_back(&session_id, grant, failed, Instant::now())?))).await;
+    let session = session_id.clone();
+    let returned = on_desk(&app, move |desk| Ok(((), desk.give_back(&session, grant, failed, Instant::now())?))).await;
     if let Err(e) = returned {
         eprintln!("[automatic] could not give a turn back to its queue: {}", e);
+        follow_late(&app, session_id, grant).await;
     }
 }
 
-/// Run a pass after `delay`. A failure is logged, and the Queues area shows
-/// the same error.
+/// Look at the turn `grant` of `session` from time to time, until its agent
+/// has the message or the slot went back.
+async fn follow_late(app: &AppHandle, session: String, grant: u64) {
+    loop {
+        tokio::time::sleep(LATE_MESSAGE).await;
+        let id = session.clone();
+        match on_desk(app, move |desk| desk.take_back_late(&id, grant, Instant::now())).await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => eprintln!("[automatic] could not look at the turn of agent session {}: {}", session, e),
+        }
+    }
+}
+
+/// Run a pass after `delay`. One that fails is logged and tried again later,
+/// and the Queues area shows the same error.
 fn walk_after(app: &AppHandle, delay: Duration) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -941,6 +1057,10 @@ fn walk_after(app: &AppHandle, delay: Duration) {
 async fn walk(app: &AppHandle) {
     if let Err(e) = on_desk(app, |desk| Ok(((), desk.look(Instant::now())?))).await {
         eprintln!("[automatic] could not go through the queues: {}", e);
+        let desk = app.state::<SessionQueues>().desk.get().cloned();
+        if let Some(delay) = desk.and_then(|desk| desk.after_failed_look(Instant::now())) {
+            walk_after(app, delay);
+        }
     }
 }
 
@@ -1000,17 +1120,8 @@ pub(super) async fn answer(app: &AppHandle, asker: String, call: QueueCall) -> R
 pub(super) fn queue_facts(project: &str) -> Result<Vec<QueueFact>, String> {
     let file = QueueStore::default_location()?.read()?;
     let key = scope_project(project)?.map_or_else(|| project.to_string(), |p| p.key);
-    let mut facts = Vec::new();
-    for Queue { settings, .. } in file.queues {
-        let covers = match &settings.scope {
-            None => true,
-            Some(scope) => expand_scope(scope)?.iter().any(|p| p.key == key),
-        };
-        if covers {
-            facts.push(QueueFact { name: settings.name, use_for: settings.use_for });
-        }
-    }
-    Ok(facts)
+    let fact = |queue: &Queue| QueueFact { name: queue.settings.name.clone(), use_for: queue.settings.use_for.clone() };
+    Ok(queues_for(&file.queues, &key, expand_scope).into_iter().map(fact).collect())
 }
 
 /// Every queue, with what runs and waits in it.

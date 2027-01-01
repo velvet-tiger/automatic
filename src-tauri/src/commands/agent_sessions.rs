@@ -1401,9 +1401,18 @@ pub async fn agent_session_switch_agent(
     .await
     .map_err(|e| format!("could not check the agent: {}", e))??;
 
-    sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+    let _starting = stop_to_start_again(&sessions, &session_id).await?;
     let changed = SessionEvent::AgentChanged { agent: kind, plan, model: choice.model, effort: choice.effort };
     launch(&app, &sessions, record, None, vec![changed]).await
+}
+
+/// Stop session `session_id` to start it again in another way. Hold the
+/// returned mark until the new start ran or failed: it tells the queues that
+/// the session keeps its place.
+async fn stop_to_start_again(sessions: &SessionRegistry, session_id: &str) -> Result<registry::StartingMark, String> {
+    let mark = sessions.mark_starting(session_id);
+    sessions.stop_and_wait(session_id, SWITCH_STOP_LIMIT).await?;
+    Ok(mark)
 }
 
 /// Refuse to resume or switch an orchestrator run. A run only works with the
@@ -1496,7 +1505,7 @@ pub(super) async fn move_to_project(
 
     let event = SessionEvent::ProjectMoved { project: project.clone(), project_name: target.project_name.clone(), folder: moved.folder.clone(), running };
     if running {
-        sessions.stop_and_wait(&session_id, SWITCH_STOP_LIMIT).await?;
+        let _starting = stop_to_start_again(sessions, &session_id).await?;
         launch(app, sessions, moved, None, vec![event]).await?;
     } else {
         // Applied to the record as saved now, so a change made since it was
@@ -2847,6 +2856,7 @@ pub(super) async fn load_saved_record(session_id: &str) -> Result<SessionRecord,
 /// has its work stage worked out again.
 #[tauri::command]
 pub async fn agent_session_set_on_hold(
+    app: AppHandle,
     sessions: State<'_, SessionRegistry>,
     hub: State<'_, Hub>,
     session_id: String,
@@ -2855,6 +2865,7 @@ pub async fn agent_session_set_on_hold(
     let change = if on_hold { HoldChange::Hold { by: None, reason: HoldReason::User } } else { HoldChange::Release };
     set_on_hold(&sessions, session_id.clone(), change).await?;
     hub.refresh_work(&session_id);
+    super::queues::recheck(&app);
     Ok(())
 }
 
@@ -2881,6 +2892,9 @@ pub(crate) async fn set_on_hold(sessions: &SessionRegistry, session_id: String, 
                 Some(_) => Some(held_with(sessions, &session_id).await),
                 None => None,
             };
+            // Until the hold is saved, so the queues do not take the stop for
+            // the session's end.
+            let _held = sessions.mark_starting(&session_id);
             stop_before_change(sessions, &session_id).await?;
             match update_saved_record(&session_id, move |record| record.held(by, reason, cut_off)).await? {
                 Some(_) => Ok(()),
@@ -4198,6 +4212,37 @@ esac
             let expected = SessionEvent::UserPrompt { text: pause::PAUSE_TEXT.into(), attachments: Vec::new(), origin: Some(PromptOrigin::Pause) };
             assert_eq!(prompt, Some(expected), "handover: {}", handover_pending);
             stop_before_change(&registry, &id).await.unwrap();
+        }
+    }
+
+    /// The queues read the mark when the session's exit arrives.
+    #[tokio::test]
+    async fn a_stop_for_a_hold_or_a_new_start_is_marked_as_no_end() {
+        let store = TranscriptStore::default_location().unwrap();
+        for hold in [true, false] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let dir = tempfile::tempdir().unwrap();
+            let record = SessionRecord::new(&id, AgentKind::Claude, "proj", "/work/proj", &ModelChoice::default(), PermissionMode::Ask, "t0");
+            store.save_record(&record).unwrap();
+            let registry = SessionRegistry::default();
+            let marked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (seen, looked) = (Arc::clone(&marked), registry.clone());
+            let sink = Arc::new(move |id: &str, event: SessionEvent| {
+                if matches!(event, SessionEvent::Exited { .. }) {
+                    seen.lock().unwrap().push(looked.is_starting(id));
+                }
+            });
+            registry.start(AgentKind::Claude, &cat_spec(dir.path()), &id, sink, Arc::new(|_: &str, _| {})).unwrap();
+            if hold {
+                set_on_hold(&registry, id.clone(), HoldChange::Hold { by: None, reason: HoldReason::User }).await.unwrap();
+            } else {
+                let mark = stop_to_start_again(&registry, &id).await.unwrap();
+                assert!(registry.is_starting(&id));
+                drop(mark);
+            }
+            assert_eq!(*marked.lock().unwrap(), [true], "hold: {}", hold);
+            assert!(!registry.is_starting(&id));
+            store.delete(&id).unwrap();
         }
     }
 

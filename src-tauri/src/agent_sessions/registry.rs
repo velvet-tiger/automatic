@@ -217,11 +217,16 @@ impl SessionRegistry {
         Some(StartingMark { starting: Arc::clone(&self.starting), session_id: session_id.to_string() })
     }
 
+    /// Whether a start of session `session_id` is being prepared, or a stop
+    /// that is part of one, or of a hold.
+    pub fn is_starting(&self, session_id: &str) -> bool {
+        self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(session_id)
+    }
+
     /// Whether session `session_id` is running or being started. Starting is
     /// read first: a session leaves it only once it runs or failed to.
     pub fn is_in_use(&self, session_id: &str) -> bool {
-        let starting = self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(session_id);
-        starting || self.is_running(session_id)
+        self.is_starting(session_id) || self.is_running(session_id)
     }
 
     /// What records session `session_id`, or `None` when it is not running.

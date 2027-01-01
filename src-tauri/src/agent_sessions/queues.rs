@@ -754,8 +754,8 @@ pub fn deleted_text(queue: &str) -> String {
 }
 
 /// The message to a session whose project a queue no longer covers. Pure.
-pub fn not_covered_text(queue: &str) -> String {
-    will_not_come(&format!("The queue \"{}\" no longer covers this session's project", quotable(queue, NAME_CHARS)))
+pub fn not_covered_text() -> String {
+    will_not_come("The queue you waited in no longer covers this session's project")
 }
 
 fn will_not_come(why: &str) -> String {

@@ -5,24 +5,28 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 struct FakeHost {
     off: Mutex<bool>,
+    settings_damaged: Mutex<bool>,
     sessions: Mutex<HashMap<String, Holder>>,
     unreadable: Mutex<HashSet<String>>,
 }
 
 impl QueueHost for Arc<FakeHost> {
     fn enabled(&self) -> Result<bool, String> {
+        if *self.settings_damaged.lock().unwrap() {
+            return Err("damaged".into());
+        }
         Ok(!*self.off.lock().unwrap())
     }
 
     fn session(&self, id: &str) -> Result<Option<Holder>, String> {
         if self.unreadable.lock().unwrap().contains(id) {
-            return Err("damaged".into());
+            return Err(format!("The session record {} is damaged", id));
         }
         Ok(self.sessions.lock().unwrap().get(id).cloned())
     }
 
     fn covered(&self, scope: &Scope) -> Result<Vec<ScopeProject>, String> {
-        let Scope::Many { projects, .. } = scope else { return Err("only Many here".into()) };
+        let Scope::Many { projects, .. } = scope else { return Err("Group 'hidden-group' could not be read".into()) };
         Ok(projects.iter().map(|key| ScopeProject { key: key.clone(), name: key.to_uppercase(), repositories: vec![] }).collect())
     }
 }
@@ -76,6 +80,7 @@ impl Office {
             agent: AgentKind::Claude,
             paused: false,
             on_hold: false,
+            returning: false,
             work: Some(work),
         };
         self.host.sessions.lock().unwrap().insert(id.into(), holder);
@@ -152,6 +157,11 @@ fn heavy(name: &str) -> QueueSettings {
 
 fn alone(name: &str) -> QueueSettings {
     QueueSettings { heavy: true, alone: true, ..plain(name) }
+}
+
+/// A queue whose projects cannot be read.
+fn unreadable(name: &str) -> QueueSettings {
+    QueueSettings { scope: Some(Scope::Group { name: "hidden-group".into() }), ..plain(name) }
 }
 
 fn told(pass: &Pass) -> Vec<&str> {
@@ -390,7 +400,7 @@ fn a_failed_turn_message_returns_the_slot_and_is_not_sent_again_at_once() {
     assert_eq!(turn.session_id, "b");
     let pass = office.desk.give_back("b", turn.grant, true, office.now).unwrap();
     assert_eq!(told(&pass), ["c"], "the next one goes meanwhile");
-    assert_eq!(pass.again, Some(AFTER_FAILED_MESSAGE));
+    assert!(pass.again.contains(&AFTER_FAILED_MESSAGE));
     assert_eq!(office.waiting(), ["b"]);
     assert!(office.finish("c").1.turns.is_empty());
     office.pass_time(AFTER_FAILED_MESSAGE);
@@ -512,12 +522,16 @@ fn the_user_removes_a_waiting_session_and_frees_a_running_one() {
 fn calls_are_limited_by_the_hour_but_a_finish_is_not() {
     let mut office = Office::with(&[plain("q")]);
     office.session("a", "shop");
-    for _ in 0..CALLS_PER_HOUR {
+    office.ask("a", "q").unwrap();
+    for _ in 1..CALLS_PER_HOUR {
         office.desk.list("a", office.now).unwrap();
     }
     assert!(office.desk.list("a", office.now).unwrap_err().contains("Do not poll"));
     assert!(office.ask("a", "q").is_err());
     office.finish("a");
+    assert!(office.file().requests.is_empty());
+    let nothing = FinishTurnParams { result: crate::agent_sessions::queues::RunResult::Passed, note: None };
+    assert!(office.desk.finish("a", &nothing, office.now).unwrap_err().contains("Do not poll"), "it had nothing to finish");
     office.pass_time(HOUR);
     office.desk.list("a", office.now).unwrap();
 }
@@ -576,4 +590,245 @@ fn events_mean_what_the_queues_need() {
     assert_eq!(signal_of(&SessionEvent::Exited { code: None, requested: true }), Some(Signal::Exited { requested: true }));
     assert_eq!(signal_of(&SessionEvent::RetryCancelled), Some(Signal::WorkEnded));
     assert_eq!(signal_of(&SessionEvent::MessageChunk { text: "x".into(), subagent_id: None }), None);
+}
+
+// ── States of a waiting session ──────────────────────────────────────────
+
+#[test]
+fn a_session_that_cannot_take_a_turn_is_passed_over_until_it_can() {
+    type Change = fn(&mut Holder);
+    let set: [(SessionBlock, bool, Change, Change); 6] = [
+        (SessionBlock::Paused, true, |h| h.paused = true, |h| h.paused = false),
+        (SessionBlock::OnHold, true, |h| h.on_hold = true, |h| h.on_hold = false),
+        (SessionBlock::Question, true, |h| state(h, SessionActivity::Question), |h| state(h, SessionActivity::Waiting)),
+        (SessionBlock::Approval, true, |h| state(h, SessionActivity::NeedsApproval), |h| state(h, SessionActivity::Waiting)),
+        (SessionBlock::Retrying, false, |h| retry(h, true), |h| retry(h, false)),
+        (SessionBlock::Busy, false, |h| turn(h, true), |h| turn(h, false)),
+    ];
+    for (block, blocked, enter, leave) in set {
+        let office = Office::with(&[plain("q")]);
+        for id in ["a", "b", "c"] {
+            office.session(id, "shop");
+        }
+        office.ask("a", "q").unwrap();
+        office.wait("b", "q");
+        office.wait("c", "q");
+        office.change("b", enter);
+        assert_eq!(told(&office.finish("a").1), ["c"], "{:?}", block);
+        assert_eq!(office.waiting(), ["b"], "{:?}", block);
+        let row = office.desk.overview(office.now).unwrap().0.queues[0].waiting[0].clone();
+        assert_eq!((row.reason, row.blocked), (Some(WaitReason::Session(block).to_string()), blocked));
+        office.finish("c");
+        office.change("b", leave);
+        assert_eq!(told(&office.look()), ["b"], "{:?}", block);
+    }
+}
+
+fn state(holder: &mut Holder, state: SessionActivity) {
+    holder.work.as_mut().unwrap().state = state;
+}
+
+fn retry(holder: &mut Holder, pending: bool) {
+    holder.work.as_mut().unwrap().retry_pending = pending;
+}
+
+fn turn(holder: &mut Holder, active: bool) {
+    holder.work.as_mut().unwrap().turn_active = active;
+}
+
+/// `a` has the only slot of `q`, and `b` waits for it.
+fn one_runs_one_waits(queue: QueueSettings) -> Office {
+    let office = Office::with(&[queue]);
+    office.session("a", "shop");
+    office.session("b", "shop");
+    office.ask("a", "q").unwrap();
+    office.wait("b", "q");
+    office
+}
+
+#[test]
+fn a_session_put_on_hold_keeps_its_place() {
+    let office = one_runs_one_waits(plain("q"));
+    office.change("b", |h| h.returning = true);
+    office.exit("b", true);
+    assert!(office.look().again.contains(&COMES_BACK), "nothing tells when the hold is saved");
+    office.change("b", |h| (h.returning, h.on_hold) = (false, true));
+    office.look();
+    let row = office.desk.overview(office.now).unwrap().0.queues[0].waiting[0].clone();
+    assert_eq!(row.reason, Some(WaitReason::Session(SessionBlock::OnHold).to_string()));
+    office.change("b", |h| h.on_hold = false);
+    office.look();
+    assert_eq!(office.waiting(), ["b"], "released, and not resumed yet");
+    office.session("b", "shop");
+    office.end_turn("b");
+    assert_eq!(told(&office.finish("a").1), ["b"]);
+}
+
+#[test]
+fn a_hold_frees_the_slot_of_a_run() {
+    let office = one_runs_one_waits(plain("q"));
+    office.change("a", |h| h.returning = true);
+    office.exit("a", true);
+    assert_eq!(told(&office.look()), ["b"]);
+}
+
+#[test]
+fn a_session_automatic_starts_again_keeps_its_place_unless_the_start_fails() {
+    for starts in [true, false] {
+        let mut office = one_runs_one_waits(plain("q"));
+        office.change("b", |h| h.returning = true);
+        office.exit("b", true);
+        office.look();
+        office.pass_time(COMES_BACK * 3);
+        office.look();
+        assert_eq!(office.waiting(), ["b"], "a start can take long");
+        if starts {
+            office.session("b", "shop");
+            office.end_turn("b");
+        }
+        office.change("b", |h| h.returning = false);
+        let pass = office.look();
+        assert!(pass.again.is_empty(), "nothing left to look for");
+        assert_eq!(office.waiting().len(), usize::from(starts));
+        if starts {
+            assert_eq!(told(&office.finish("a").1), ["b"]);
+            office.look();
+            assert_eq!(office.running(), ["b"], "its earlier end does not end the new run");
+        }
+    }
+}
+
+#[test]
+fn a_running_session_moved_out_of_the_queues_projects_is_told() {
+    let scope = Some(Scope::Many { projects: vec!["shop".into()], groups: vec![] });
+    let office = one_runs_one_waits(QueueSettings { scope, ..plain("q") });
+    office.change("b", |h| h.returning = true);
+    office.exit("b", true);
+    office.look();
+    office.session("b", "garden");
+    office.end_turn("b");
+    let pass = office.look();
+    assert!(office.waiting().is_empty());
+    assert_eq!(pass.notices, [("b".to_string(), not_covered_text())]);
+}
+
+#[test]
+fn the_apps_own_quit_drops_no_waiting_request() {
+    let mut office = one_runs_one_waits(plain("q"));
+    office.host.unreadable.lock().unwrap().extend(["a".to_string(), "b".to_string()]);
+    office.exit("b", true);
+    office.look();
+    office.pass_time(COMES_BACK);
+    office.look();
+    let office = office.restarted();
+    assert_eq!(office.waiting(), ["b"]);
+}
+
+// ── Reads that fail ──────────────────────────────────────────────────────
+
+#[test]
+fn a_damaged_session_of_another_project_is_not_named() {
+    let office = Office::with(&[plain("q")]);
+    office.session("secret-id", "garden");
+    office.session("b", "shop");
+    office.ask("secret-id", "q").unwrap();
+    office.host.unreadable.lock().unwrap().insert("secret-id".into());
+    let text = office.desk.list("b", office.now).unwrap();
+    assert!(text.contains("Running: A run in another project"), "{}", text);
+    assert!(!text.contains("secret-id"));
+}
+
+#[test]
+fn a_queue_whose_projects_cannot_be_read_is_left_out_for_agents() {
+    let office = Office::with(&[unreadable("broken"), plain("q")]);
+    office.session("a", "shop");
+    let text = office.desk.list("a", office.now).unwrap();
+    assert!(text.contains("\"q\"") && !text.contains("broken") && !text.contains("hidden-group"), "{}", text);
+    let refused = office.ask("a", "broken").unwrap_err();
+    assert!(!refused.contains("broken") && !refused.contains("hidden-group"), "{}", refused);
+    assert!(office.ask("a", "q").unwrap().contains("Start now"));
+    let file = office.file();
+    let covering = queues_for(&file.queues, "shop", |scope| office.host.covered(scope));
+    assert_eq!(covering.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), ["q"], "the session's instructions name it too");
+}
+
+#[test]
+fn a_renamed_queue_does_not_tell_its_new_name_to_a_project_it_left() {
+    let office = one_runs_one_waits(plain("q"));
+    let scope = Some(Scope::Many { projects: vec!["garden".into()], groups: vec![] });
+    let changed = QueueSettings { scope, ..plain("Hidden name") };
+    let (_, pass) = office.desk.change(office.now, |file| Ok((file.update("q", changed)?, HashMap::new()))).unwrap();
+    assert_eq!(pass.notices.len(), 1);
+    assert!(!pass.notices[0].1.contains("Hidden name"), "{}", pass.notices[0].1);
+}
+
+#[test]
+fn a_read_that_failed_is_tried_again_once() {
+    let mut office = one_runs_one_waits(plain("q"));
+    assert!(office.look().again.is_empty());
+    office.host.unreadable.lock().unwrap().insert("b".into());
+    assert_eq!(office.look().again, [AFTER_FAILURE]);
+    assert!(office.look().again.is_empty(), "one is planned already");
+    assert_eq!(office.desk.after_failed_look(office.now), None);
+    office.pass_time(AFTER_FAILURE);
+    assert_eq!(office.look().again, [AFTER_FAILURE], "it still fails");
+    office.host.unreadable.lock().unwrap().clear();
+    office.pass_time(AFTER_FAILURE);
+    assert!(office.look().again.is_empty());
+    *office.host.settings_damaged.lock().unwrap() = true;
+    assert_eq!(office.look().again, [AFTER_FAILURE], "the settings count too");
+    office.pass_time(AFTER_FAILURE);
+    assert_eq!(office.desk.after_failed_look(office.now), Some(AFTER_FAILURE), "a whole pass that failed");
+}
+
+#[test]
+fn a_waiting_request_whose_queue_cannot_be_read_is_tried_again() {
+    let office = one_runs_one_waits(plain("q"));
+    let (_, pass) = office.desk.change(office.now, |file| Ok((file.update("q", unreadable("q"))?, HashMap::new()))).unwrap();
+    assert_eq!(pass.again, [AFTER_FAILURE]);
+    assert_eq!(office.waiting(), ["b"]);
+}
+
+// ── Turns that hang ──────────────────────────────────────────────────────
+
+#[test]
+fn a_late_message_that_never_arrives_gives_the_slot_back() {
+    let office = one_runs_one_waits(plain("q"));
+    let grant = office.finish("a").1.turns.remove(0).grant;
+    office.start_turn("b");
+    assert!(!office.desk.take_back_late("b", grant, office.now).unwrap().0, "its turn may yet take the message");
+    assert_eq!(office.running(), ["b"]);
+    office.end_turn("b");
+    assert!(office.desk.take_back_late("b", grant, office.now).unwrap().0);
+    assert!(office.running().is_empty());
+    assert_eq!(office.waiting(), ["b"]);
+}
+
+#[test]
+fn a_late_message_that_arrived_keeps_the_slot() {
+    let office = one_runs_one_waits(plain("q"));
+    let grant = office.finish("a").1.turns.remove(0).grant;
+    office.desk.note("b", Signal::Taken, office.now);
+    assert!(office.desk.take_back_late("b", grant, office.now).unwrap().0);
+    assert_eq!(office.running(), ["b"]);
+}
+
+#[test]
+fn a_run_of_a_deleted_queue_is_shown_and_can_be_freed() {
+    let office = Office::with(&[heavy("q"), heavy("other")]);
+    for id in ["a", "b", "c"] {
+        office.session(id, "shop");
+    }
+    office.ask("a", "q").unwrap();
+    office.ask("b", "q").unwrap();
+    office.wait("c", "other");
+    office.desk.delete("q", office.now).unwrap();
+    let json = serde_json::to_value(office.desk.overview(office.now).unwrap().0).unwrap();
+    let orphans: Vec<&str> = json["orphans"].as_array().unwrap().iter().map(|r| r["sessionId"].as_str().unwrap()).collect();
+    assert_eq!(orphans, ["a", "b"]);
+    assert!(json["orphans"][0]["since"].is_string() && json["orphans"][0]["reason"].is_null());
+    assert_eq!(json["queues"].as_array().unwrap().len(), 1);
+    assert_eq!(told(&office.desk.free_slot("a", office.now).unwrap().1), ["c"]);
+    let (overview, _) = office.desk.overview(office.now).unwrap();
+    assert_eq!(overview.orphans.len(), 1);
 }
