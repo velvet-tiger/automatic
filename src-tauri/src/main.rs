@@ -73,7 +73,11 @@ fn main() {
         // servers finds a dead path for `automatic` and everything proxied
         // through it. Runs synchronously (there is no GUI event loop here to
         // block) so the repair completes before the server starts serving.
-        automatic_lib::bootstrap::run_startup_housekeeping();
+        // Skipped in a session of the app, which has done it: the agent's
+        // first turn waits for this server.
+        if !automatic_lib::bootstrap::app_did_housekeeping() {
+            automatic_lib::bootstrap::run_startup_housekeeping();
+        }
 
         // Run as MCP server on stdio
         let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");

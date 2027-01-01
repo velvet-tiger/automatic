@@ -192,10 +192,12 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             // it never blocks the UI. The standalone `mcp-serve` process
             // (see main.rs) runs the same housekeeping synchronously, since
             // it has no GUI event loop to block and needs the repair done
-            // before it starts serving.
+            // before it starts serving. Sessions started after this is done
+            // are marked, so their `mcp-serve` skips it.
             std::thread::spawn(|| {
                 bootstrap::move_gateway_tokens();
                 bootstrap::run_startup_housekeeping();
+                bootstrap::mark_housekeeping_done();
                 bootstrap::replace_plain_text_mcp_values();
                 commands::project_sweeps::queue_owed_repair();
             });
