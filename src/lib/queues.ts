@@ -68,6 +68,8 @@ export interface QueuesOverview {
   /** How many heavy runs can go at once on this computer, 1 to {@link QUEUE_COUNT_MAX}. */
   heavyLimit: number;
   queues: QueueView[];
+  /** Runs whose queue was deleted, in start order. They hold their slots until they end or the user frees them. */
+  orphans: QueueRequest[];
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -187,7 +189,11 @@ export function deleteQueueText(queue: QueueView): string {
   const waiting = queue.waiting.length;
   const lines: string[] = [];
   if (running > 0) {
-    lines.push(`${running === 1 ? "1 session has" : `${running} sessions have`} a turn now. Deleting the queue does not stop what runs.`);
+    lines.push(
+      running === 1
+        ? "1 session has a turn now. Deleting the queue does not stop its run, which keeps its slot until it ends."
+        : `${running} sessions have a turn now. Deleting the queue does not stop their runs, which keep their slots until they end.`,
+    );
   }
   if (waiting > 0) {
     lines.push(

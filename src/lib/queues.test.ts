@@ -60,7 +60,7 @@ describe("queue words", () => {
     const inUse = queueFixture("q", { running: [requestFixture("a")], waiting: [requestFixture("b"), requestFixture("c")] });
     expect(isQueueInUse(inUse)).toBe(true);
     expect(deleteQueueText(inUse)).toBe(
-      "1 session has a turn now. Deleting the queue does not stop what runs. 2 sessions wait. Automatic tells them that the queue is gone.",
+      "1 session has a turn now. Deleting the queue does not stop its run, which keeps its slot until it ends. 2 sessions wait. Automatic tells them that the queue is gone.",
     );
   });
 });

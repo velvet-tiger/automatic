@@ -19,6 +19,7 @@ import { useClock } from "../../lib/useClock";
 import { useAgentSessions } from "../utilities/agent-sessions/AgentSessionsProvider";
 import AreaSwitcher, { type SwitcherArea } from "./projects/AreaSwitcher";
 import { COUNT_OPTIONS } from "./queues/countOptions";
+import DeletedQueueRuns from "./queues/DeletedQueueRuns";
 import { QUEUE_BUTTON, QUEUE_PRIMARY_BUTTON } from "./queues/queueClasses";
 import QueueForm from "./queues/QueueForm";
 import QueueSection from "./queues/QueueSection";
@@ -35,9 +36,10 @@ interface OpenForm {
 /**
  * The Queues area of the Workspace's All page: every queue with the sessions
  * that have a turn or wait for one, and the limit that heavy queues share on
- * this computer. With no queue it says what one is for. New queue and Edit
- * show the form in place of the list. Automatic decides whose turn it is.
- * This page shows that, and lets the user step in.
+ * this computer. Runs whose queue was deleted show last. With no queue it
+ * says what one is for. New queue and Edit show the form in place of the
+ * list. Automatic decides whose turn it is. This page shows that, and lets
+ * the user step in.
  *
  * The area switcher sits in the top bar, as on All sessions.
  * `onShowScopeSessions` is its Sessions, and is also where a row's title
@@ -107,6 +109,23 @@ export default function AllQueues({ onShowScopeSessions, onShowScopeProjects, on
   };
 
   const queues = overview?.queues ?? [];
+  const orphans = overview?.orphans ?? [];
+
+  const limitPicker = (limit: number) => (
+    <div className="flex items-center gap-2 text-[12px] text-text-base">
+      <span aria-hidden="true">Heavy runs at once on this computer</span>
+      <FooterSelect
+        size="field"
+        label="Heavy runs at once on this computer"
+        value={String(limit)}
+        options={COUNT_OPTIONS}
+        disabled={busy}
+        align="end"
+        onChange={(next) => void act("change the limit", () => setHeavyLimit(Number(next)))}
+        className="w-16"
+      />
+    </div>
+  );
   const areas: SwitcherArea[] = [
     "sessions",
     ...(onShowScopeMap ? (["map"] as const) : []),
@@ -153,7 +172,10 @@ export default function AllQueues({ onShowScopeSessions, onShowScopeProjects, on
           ) : overview === null ? (
             readError === null && <p className="text-[13px] text-text-muted">Loading the queues…</p>
           ) : queues.length === 0 ? (
-            <FirstQueue onCreate={() => setForm({ queue: null })} />
+            <>
+              <FirstQueue onCreate={() => setForm({ queue: null })} />
+              {orphans.length > 0 && limitPicker(overview.heavyLimit)}
+            </>
           ) : (
             <>
               <h1 className="sr-only">Queues</h1>
@@ -161,19 +183,7 @@ export default function AllQueues({ onShowScopeSessions, onShowScopeProjects, on
                 <p className={`min-w-52 flex-1 text-[12px] text-text-muted ${UI2_PAGE_INTRO}`}>
                   Work that waits its turn. Each queue sets how many go at once.
                 </p>
-                <div className="flex items-center gap-2 text-[12px] text-text-base">
-                  <span aria-hidden="true">Heavy runs at once on this computer</span>
-                  <FooterSelect
-                    size="field"
-                    label="Heavy runs at once on this computer"
-                    value={String(overview.heavyLimit)}
-                    options={COUNT_OPTIONS}
-                    disabled={busy}
-                    align="end"
-                    onChange={(limit) => void act("change the limit", () => setHeavyLimit(Number(limit)))}
-                    className="w-16"
-                  />
-                </div>
+                {limitPicker(overview.heavyLimit)}
                 <button type="button" onClick={() => setForm({ queue: null })} className={QUEUE_PRIMARY_BUTTON}>
                   New queue
                 </button>
@@ -196,6 +206,15 @@ export default function AllQueues({ onShowScopeSessions, onShowScopeProjects, on
                 />
               ))}
             </>
+          )}
+          {form === null && orphans.length > 0 && (
+            <DeletedQueueRuns
+              runs={orphans}
+              now={now}
+              busy={busy}
+              onOpenSession={openSession}
+              onFreeSlot={(request) => void freeSlot(request)}
+            />
           )}
         </div>
       </div>

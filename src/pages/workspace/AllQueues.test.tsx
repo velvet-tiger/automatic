@@ -9,7 +9,7 @@ import { QUEUES_CHANGED_EVENT, type QueuesOverview } from "../../lib/queues";
 import { setUi2 } from "../../lib/ui2";
 import { choose, shownText } from "../../test/footerPickers";
 import { sessionFixture } from "../../test/agentMapFixtures";
-import { queueFixture, requestFixture } from "../../test/queueFixtures";
+import { overviewFixture, queueFixture, requestFixture } from "../../test/queueFixtures";
 
 const provider = vi.hoisted(() => ({ sessions: [] as SessionSummary[], open: vi.fn(async () => {}) }));
 
@@ -67,7 +67,7 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
 
   it("shows the switcher with Queues pressed, and its buttons leave for the other areas", async () => {
     provider.sessions = [sessionFixture("s", "key-app")];
-    const { onShowScopeProjects } = await renderPage({ heavyLimit: 2, queues: [] });
+    const { onShowScopeProjects } = await renderPage(overviewFixture([]));
     const switcher = screen.getByRole("group", { name: "Workspace area" });
     const names = within(switcher).getAllByRole("button").map((b) => b.textContent);
     expect(names.map((name) => name?.replace(/[^\w ]|Working/g, ""))).toEqual(["Sessions", "Projects", "Queues", "Pull Requests"]);
@@ -77,7 +77,7 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
   });
 
   it("says what a queue is for before there is one, without tickets or orchestrators", async () => {
-    const { container } = await renderPage({ heavyLimit: 2, queues: [] });
+    const { container } = await renderPage(overviewFixture([]));
     expect(screen.getByText(/agent sessions take turns/)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/ticket|orchestrator/i);
     expect(screen.queryByRole("button", { name: LIMIT })).toBeNull();
@@ -86,7 +86,7 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
   });
 
   it("shows who runs and who waits, in order, and why each one waits", async () => {
-    const { container } = await renderPage({ heavyLimit: 2, queues: [busyQueue] });
+    const { container } = await renderPage(overviewFixture([busyQueue]));
     expect(screen.getByText("1 of 3 running")).toBeInTheDocument();
     expect(screen.getByText("All projects · Heavy work")).toBeInTheDocument();
     const rows = [...container.querySelectorAll("[data-queue-request]")];
@@ -99,14 +99,14 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
   });
 
   it("opens a row's session in the Sessions area", async () => {
-    const { onShowScopeSessions } = await renderPage({ heavyLimit: 2, queues: [busyQueue] });
+    const { onShowScopeSessions } = await renderPage(overviewFixture([busyQueue]));
     await press("Hedge arch");
     expect(provider.open).toHaveBeenCalledWith("w1");
     expect(onShowScopeSessions).toHaveBeenCalledTimes(1);
   });
 
   it("frees a slot only after saying that the command goes on", async () => {
-    await renderPage({ heavyLimit: 2, queues: [busyQueue] });
+    await renderPage(overviewFixture([busyQueue]));
     expect(screen.getByRole("button", { name: "Free slot: Screens" })).toHaveAttribute("title", expect.stringContaining("does not stop the command"));
     vi.mocked(ask).mockResolvedValueOnce(false);
     await press("Free slot: Screens");
@@ -117,7 +117,7 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
   });
 
   it("removes a waiting session, and pauses and resumes a queue", async () => {
-    await renderPage({ heavyLimit: 2, queues: [busyQueue, queueFixture("p", { paused: true })] });
+    await renderPage(overviewFixture([busyQueue, queueFixture("p", { paused: true })]));
     await press("Remove: Hedge arch");
     expect(calls("queue_remove_request")).toEqual([["queue_remove_request", { sessionId: "w1" }]]);
     await press("Pause Tests and builds");
@@ -129,18 +129,37 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
   });
 
   it("asks before it deletes a queue in use, and not for an empty one", async () => {
-    await renderPage({ heavyLimit: 2, queues: [busyQueue, queueFixture("e")] });
+    await renderPage(overviewFixture([busyQueue, queueFixture("e")]));
     vi.mocked(ask).mockResolvedValueOnce(false);
     await press("Delete Tests and builds");
     expect(ask).toHaveBeenCalledWith(expect.stringContaining("2 sessions wait"), expect.objectContaining({ title: 'Delete "Tests and builds"?' }));
+    expect(ask).toHaveBeenCalledWith(expect.stringContaining("keeps its slot until it ends"), expect.anything());
     expect(calls("queue_delete")).toHaveLength(0);
     await press("Delete Queue e");
     expect(ask).toHaveBeenCalledTimes(1);
     expect(calls("queue_delete")).toEqual([["queue_delete", { queueId: "e" }]]);
   });
 
+  it.each([
+    ["no queue is left", []],
+    ["other queues exist", [queueFixture("e")]],
+  ])("shows a run from a deleted queue, with Free slot and the limit, when %s", async (_when, queues) => {
+    const orphan = requestFixture("o1", { sessionTitle: "Start-up timing" });
+    const { container } = await renderPage(overviewFixture(queues, { orphans: [orphan] }));
+    const section = screen.getByRole("region", { name: "Runs from deleted queues" });
+    expect(section.querySelector("[data-queue-request]")).toHaveTextContent("Running");
+    expect(screen.queryAllByText(/agent sessions take turns/)).toHaveLength(queues.length === 0 ? 1 : 0);
+    expect(shownText(LIMIT)).toBe("2");
+    expect(container.querySelectorAll("[data-queue-request]")).toHaveLength(1);
+
+    mockInvoke({ queues_overview: overviewFixture(queues) });
+    await press("Free slot: Start-up timing");
+    expect(calls("queue_free_slot")).toEqual([["queue_free_slot", { sessionId: "o1" }]]);
+    expect(screen.queryByText("Runs from deleted queues")).toBeNull();
+  });
+
   it("sets the limit for this computer from Automatic's own list", async () => {
-    const { container } = await renderPage({ heavyLimit: 2, queues: [busyQueue] });
+    const { container } = await renderPage(overviewFixture([busyQueue]));
     expect(container.querySelector("select")).toBeNull();
     expect(shownText(LIMIT)).toBe("2");
     await choose(LIMIT, "4");
@@ -150,7 +169,7 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
 
   it("shows a failed action and keeps the queues", async () => {
     await renderPage(
-      { heavyLimit: 2, queues: [busyQueue] },
+      overviewFixture([busyQueue]),
       { queue_remove_request: () => Promise.reject(new Error("It has a turn now")) },
     );
     await press("Remove: Hedge arch");
@@ -160,20 +179,20 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
   });
 
   it("shows a failed read instead of the first-use text, and can try again", async () => {
-    await renderPage({ heavyLimit: 2, queues: [] }, { queues_overview: () => Promise.reject(new Error("queues.json is damaged")) });
+    await renderPage(overviewFixture([]), { queues_overview: () => Promise.reject(new Error("queues.json is damaged")) });
     expect(screen.getByRole("alert")).toHaveTextContent("Could not read the queues: Error: queues.json is damaged");
     expect(screen.queryByText(/agent sessions take turns/)).toBeNull();
-    mockInvoke({ queues_overview: { heavyLimit: 2, queues: [busyQueue] } });
+    mockInvoke({ queues_overview: overviewFixture([busyQueue]) });
     await press("Try again");
     expect(screen.getByText("Tests and builds")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("merges a burst of changes into one read and one follow-up", async () => {
-    await renderPage({ heavyLimit: 2, queues: [] });
+    await renderPage(overviewFixture([]));
     const handler = vi.mocked(listen).mock.calls.find(([name]) => name === QUEUES_CHANGED_EVENT)![1] as () => void;
     const before = calls("queues_overview").length;
-    mockInvoke({ queues_overview: { heavyLimit: 2, queues: [busyQueue] } });
+    mockInvoke({ queues_overview: overviewFixture([busyQueue]) });
     act(() => {
       for (let i = 0; i < 50; i += 1) handler();
     });
@@ -183,7 +202,7 @@ describe.each([false, true])("Queues area, UI 2.0 %s", (ui2) => {
   });
 
   it("edits a queue with its saved settings, then shows the list again", async () => {
-    await renderPage({ heavyLimit: 2, queues: [busyQueue] });
+    await renderPage(overviewFixture([busyQueue]));
     await press("Edit Tests and builds");
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Tests and builds");
     await press("Save");
