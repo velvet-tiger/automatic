@@ -4102,9 +4102,9 @@ esac
             "heavyLimit": 2,
             "queues": [{ "id": "q1", "settings": { "name": "Builds", "useFor": "x", "scope": null, "maxRunning": 1, "heavy": false, "alone": false } }],
             "requests": [
-                { "sessionId": "runs", "queueId": "q1", "title": "t", "commands": "c", "askedAt": "t1", "startedAt": "t2" },
-                { "sessionId": "asks", "queueId": "q1", "title": "t", "commands": "c", "askedAt": "t3" },
-                { "sessionId": "waits", "queueId": "q1", "title": "t", "commands": "c", "askedAt": "t4" }
+                { "sessionId": "runs", "queueId": "q1", "project": "proj", "title": "t", "commands": "c", "askedAt": "t1", "startedAt": "t2" },
+                { "sessionId": "asks", "queueId": "q1", "project": "proj", "title": "t", "commands": "c", "askedAt": "t3" },
+                { "sessionId": "waits", "queueId": "q1", "project": "proj", "title": "t", "commands": "c", "askedAt": "t4" }
             ]
         }))
         .unwrap();

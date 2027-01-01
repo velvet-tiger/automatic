@@ -29,6 +29,7 @@ fn request(session: &str, queue: &str, runs: bool) -> TurnRequest {
     TurnRequest {
         session_id: session.into(),
         queue_id: queue.into(),
+        project: "shop".into(),
         title: format!("Run of {}", session),
         commands: "make check".into(),
         asked_at: "2027-01-01T00:00:00+00:00".into(),

@@ -713,6 +713,29 @@ fn a_running_session_moved_out_of_the_queues_projects_is_told() {
 }
 
 #[test]
+fn a_session_moved_within_the_queues_projects_has_to_ask_again() {
+    for running in [true, false] {
+        let office = one_runs_one_waits(plain("q"));
+        office.session("c", "garden");
+        if running {
+            office.change("b", |h| h.returning = true);
+            office.exit("b", true);
+            office.look();
+        }
+        office.session("b", "garden");
+        let text = office.desk.list("c", office.now).unwrap();
+        assert!(!text.contains("cmd-b") && !text.contains("Title b"), "{}", text);
+        assert!(office.look().notices.is_empty(), "it is in a turn");
+        assert!(office.waiting().is_empty());
+        office.end_turn("b");
+        assert_eq!(office.look().notices, [("b".to_string(), moved_text())]);
+        assert!(office.finish("a").1.turns.is_empty(), "its old request gets no turn");
+        office.start_turn("b");
+        assert!(office.ask("b", "q").unwrap().contains("Start now"));
+    }
+}
+
+#[test]
 fn the_apps_own_quit_drops_no_waiting_request() {
     let mut office = one_runs_one_waits(plain("q"));
     office.host.unreadable.lock().unwrap().extend(["a".to_string(), "b".to_string()]);
@@ -796,7 +819,7 @@ fn a_late_message_that_never_arrives_gives_the_slot_back() {
     let office = one_runs_one_waits(plain("q"));
     let grant = office.finish("a").1.turns.remove(0).grant;
     office.start_turn("b");
-    assert!(!office.desk.take_back_late("b", grant, office.now).unwrap().0, "its turn may yet take the message");
+    assert!(!office.desk.take_back_late("b", grant, office.now).unwrap().0, "its turn ends first");
     assert_eq!(office.running(), ["b"]);
     office.end_turn("b");
     assert!(office.desk.take_back_late("b", grant, office.now).unwrap().0);

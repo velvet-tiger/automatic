@@ -22,7 +22,7 @@ use crate::agent_sessions::activity::SessionActivity;
 use crate::agent_sessions::events::{PromptOrigin, SessionEvent, SubagentStatus};
 use crate::agent_sessions::instructions::QueueFact;
 use crate::agent_sessions::queues::{
-    agent_line, deleted_text, finished_text, list_text, must_wait_text, named, next_turns, not_covered_text, release, start_now_text,
+    agent_line, deleted_text, finished_text, list_text, moved_text, must_wait_text, named, next_turns, not_covered_text, release, start_now_text,
     turn_message, FinishTurnParams, ListedDetails, ListedRequest, Queue, QueueCall, QueueSettings, QueueStore, QueuesEdit, QueuesFile,
     RequestTurnParams, RunCheck, RunTrack, SessionBlock, TurnRequest, Turns, WaitReason, COMMANDS_CHARS, NOTE_CHARS, TITLE_CHARS,
 };
@@ -299,9 +299,9 @@ struct Decided {
 }
 
 /// Take out of `file` the runs that are over and the waiting requests that
-/// no longer stand. Returns what to tell the sessions whose project a queue
-/// stopped covering. A session that could not be read keeps what it has.
-/// Pure.
+/// no longer stand. Returns what to tell the sessions that moved to another
+/// project, or whose project a queue stopped covering. A session that could
+/// not be read keeps what it has. Pure.
 fn drop_over(file: &mut QueuesFile, was: &Live, seen: &Seen, now: Instant) -> HashMap<String, String> {
     let mut told = HashMap::new();
     let QueuesFile { queues, requests, .. } = file;
@@ -325,6 +325,9 @@ fn drop_over(file: &mut QueuesFile, was: &Live, seen: &Seen, now: Instant) -> Ha
         if !covered {
             // Without its name, which may be new since the session could see it.
             told.insert(id.clone(), not_covered_text());
+        } else if holder.project != request.project {
+            told.insert(id.clone(), moved_text());
+            return false;
         }
         covered
     });
@@ -676,7 +679,8 @@ impl<H: QueueHost> Desk<H> {
             eprintln!("[automatic] could not read session {} for list_queues: {}", request.session_id, e);
             None
         });
-        let details = holder.filter(|h| h.project == project).map(|holder| ListedDetails {
+        // A session that moved asked for a run in the project it left.
+        let details = holder.filter(|h| h.project == project && request.project == project).map(|holder| ListedDetails {
             own: request.session_id == asker,
             session: title_of(Some(&holder)),
             title: request.title.clone(),
@@ -703,7 +707,7 @@ impl<H: QueueHost> Desk<H> {
             live.ended.remove(asker);
             live.gone.remove(asker);
         }
-        place_request(&mut edit.file, asker, &queue.id, title, commands);
+        place_request(&mut edit.file, asker, &queue.id, holder.project.clone(), title, commands);
         let mut pass = self.pass(&mut edit, Some(asker), HashMap::new(), now)?;
         let asked = edit.file.request(asker).ok_or("Your request no longer stands. Call list_queues.")?;
         if asked.runs() {
@@ -868,8 +872,9 @@ impl<H: QueueHost> Desk<H> {
     }
 
     /// Take back the turn `grant` of `session` when its message is late and
-    /// has still not reached the agent. Returns whether that is settled. It
-    /// is not while a turn is running, which may yet take the message.
+    /// has still not reached the agent. It never will: the session drops one
+    /// that nobody waits for any more. Returns whether that is settled. It
+    /// is not while a turn is running, which ends first.
     fn take_back_late(&self, session: &str, grant: u64, now: Instant) -> Result<(bool, Pass), String> {
         let untaken = self.live().tracks.get(session).is_some_and(|track| track.grant == grant && !track.taken);
         if !untaken {
@@ -911,9 +916,10 @@ fn queues_for<'a>(
 
 /// Put `asker`'s request in queue `queue_id`. One that waits there already
 /// changes and keeps its place. Any other goes to the end.
-fn place_request(file: &mut QueuesFile, asker: &str, queue_id: &str, title: String, commands: String) {
+fn place_request(file: &mut QueuesFile, asker: &str, queue_id: &str, project: String, title: String, commands: String) {
     let waits_here = |r: &&mut TurnRequest| r.session_id == asker && r.queue_id == queue_id && !r.runs();
     if let Some(request) = file.requests.iter_mut().find(waits_here) {
+        request.project = project;
         request.title = title;
         request.commands = commands;
         return;
@@ -922,6 +928,7 @@ fn place_request(file: &mut QueuesFile, asker: &str, queue_id: &str, title: Stri
     file.requests.push(TurnRequest {
         session_id: asker.to_string(),
         queue_id: queue_id.to_string(),
+        project,
         title,
         commands,
         asked_at: chrono::Utc::now().to_rfc3339(),

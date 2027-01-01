@@ -133,6 +133,9 @@ pub struct RunLoad {
 pub struct TurnRequest {
     pub session_id: String,
     pub queue_id: String,
+    /// The key of the project the session was in when it asked. The title
+    /// and the commands are about that project.
+    pub project: String,
     /// What the run is, and what the session will run, in its agent's words.
     pub title: String,
     pub commands: String,
@@ -756,6 +759,12 @@ pub fn deleted_text(queue: &str) -> String {
 /// The message to a session whose project a queue no longer covers. Pure.
 pub fn not_covered_text() -> String {
     will_not_come("The queue you waited in no longer covers this session's project")
+}
+
+/// The message to a session that moved to another project while it waited.
+/// Pure.
+pub fn moved_text() -> String {
+    will_not_come("This session moved to another project")
 }
 
 fn will_not_come(why: &str) -> String {
