@@ -343,6 +343,8 @@ mod starting {
         resumes_after_stop: Mutex<bool>,
         /// The orchestrator service. `None`: orchestrators are turned off.
         service: Mutex<Option<Arc<Running>>>,
+        /// A client for a stand-in for Linear.
+        linear: Mutex<Option<LinearClient>>,
     }
 
     impl Sessions for Arc<FakeSessions> {
@@ -416,6 +418,10 @@ mod starting {
             let service = self.service.lock().unwrap().clone();
             Box::pin(async move { service.ok_or_else(|| "Orchestrators are turned off".to_string()) })
         }
+
+        fn linear(&self) -> Result<LinearClient, String> {
+            self.linear.lock().unwrap().take().ok_or_else(|| "No client".to_string())
+        }
     }
 
     /// A trusted project in a real repository, with a session that asks.
@@ -487,6 +493,58 @@ mod starting {
             assert_eq!(git(&self.folder, &["worktree", "list"]).lines().count(), 1);
             assert_eq!(self.session_branches(), "");
         }
+    }
+
+    #[tokio::test]
+    async fn an_agent_reads_the_task_its_session_is_linked_to_now() {
+        use crate::core::tasks::linear::test_server::{Answer, TestServer};
+        use crate::core::tasks::{save_task_tracker, LinearProject, TaskLink, TaskTracker};
+        let f = fixture();
+        let store = TranscriptStore::default_location().unwrap();
+        let refused = || async { f.book.read_task(ASKER).await.unwrap_err() };
+        assert!(refused().await.contains("plugin is off"));
+        crate::core::set_app_plugin_enabled("tasks", true).unwrap();
+        assert!(refused().await.contains("not linked"));
+
+        let owner = serde_json::json!({ "data": { "viewer": { "id": "sam", "displayName": "Sam", "organization": { "id": "acme", "name": "Acme" } } } });
+        let nothing = || Answer::json(200, serde_json::json!({ "data": { "found": { "nodes": [] } } }));
+        let issue = serde_json::json!({
+            "id": "t1", "identifier": "SHOP-142", "title": "Retry webhooks", "priority": 2, "url": "https://linear.app/x",
+            "updatedAt": "2026-12-30T01:02:03.000Z", "state": { "id": "s1", "name": "Doing", "color": "#5E6AD2", "type": "started" },
+            "assignee": null, "cycle": null, "labels": { "nodes": [] }, "description": "Five times.",
+            "comments": { "nodes": [], "pageInfo": { "hasNextPage": false } },
+        });
+        let task = || Answer::json(200, serde_json::json!({ "data": { "found": { "nodes": [issue.clone()] } } }));
+        let (held, release) = task().held();
+        let server = TestServer::start(vec![Answer::json(200, owner), task(), nothing(), held]);
+        let account = crate::core::tasks::linear::add_api_key(&server.client(), "lin_api_MARKERhost0001", None).await.unwrap().id;
+        let record = store.load_record(ASKER).unwrap();
+        let ident = crate::core::canonical_project_ident(&record.project).unwrap();
+        let source = LinearProject { id: "p1".into(), name: "Storefront".into() };
+        save_task_tracker(&ident, Some(&TaskTracker::Linear { account: account.clone(), project: source })).unwrap();
+        let link = TaskLink { tracker: "linear".into(), account, task_id: "t1".into(), key: "SHOP-142".into() };
+        let linked = SessionRecord { task_link: Some(link), ..record };
+        store.save_record(&linked).unwrap();
+        let connect = || *f.sessions.linear.lock().unwrap() = Some(server.client());
+
+        connect();
+        assert!(f.book.read_task(ASKER).await.unwrap().contains("Retry webhooks"));
+        connect();
+        assert!(refused().await.contains("no longer has it"));
+        // The user unlinks the session while the tracker answers.
+        connect();
+        let (read, ()) = tokio::join!(f.book.read_task(ASKER), async {
+            while server.requests().len() < 4 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            store.save_record(&SessionRecord { task_link: None, ..linked.clone() }).unwrap();
+            drop(release);
+        });
+        let refusal = read.unwrap_err();
+        assert!(refusal.contains("not linked") && !refusal.contains("Retry"), "{}", refusal);
+
+        store.save_record(&SessionRecord { orchestrator_id: Some("o1".into()), ..linked }).unwrap();
+        assert!(refused().await.contains("orchestrator"));
     }
 
     #[tokio::test]
@@ -900,6 +958,10 @@ mod live_approval {
 
         fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
             Box::pin(async { Err("Orchestrators are turned off".into()) })
+        }
+
+        fn linear(&self) -> Result<LinearClient, String> {
+            Err("No tasks here".into())
         }
     }
 

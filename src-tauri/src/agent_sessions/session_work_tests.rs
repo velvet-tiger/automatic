@@ -1,0 +1,335 @@
+use super::*;
+use std::path::PathBuf;
+use std::process::Command;
+
+use crate::agent_sessions::transcript::SessionRepository;
+use crate::agent_sessions::AgentKind;
+use crate::core::git_guard::git_available;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(output.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A repository on `main` in `root`, with one commit.
+fn init(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join(".gitignore"), ".automatic/\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "init"]);
+}
+
+/// A project with a session in a worktree on `session/one`.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    wt: PathBuf,
+    record: SessionRecord,
+    project: Project,
+}
+
+const BRANCH: &str = "session/one";
+
+impl Fixture {
+    fn new() -> Option<Self> {
+        if !git_available() {
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap().join("app");
+        init(&root);
+        let wt = root.join(".automatic/worktrees/session-one");
+        git(&root, &["worktree", "add", "-q", "-b", BRANCH, &wt.to_string_lossy()]);
+        let record = SessionRecord { worktree_branch: Some(BRANCH.into()), ..record(&wt) };
+        let project = Project { name: "demo".into(), directory: root.to_string_lossy().into_owned(), ..Default::default() };
+        Some(Self { _dir: dir, root, wt, record, project })
+    }
+
+    fn commit(&self, name: &str) {
+        commit(&self.wt, name);
+    }
+
+    fn merge(&self, args: &[&str]) {
+        git(&self.root, &[&["merge", "-q"][..], args].concat());
+    }
+
+    /// Remove the worktree and its branch, merged or not.
+    fn clean_up(&self) {
+        git(&self.root, &["worktree", "remove", "--force", &self.wt.to_string_lossy()]);
+        git(&self.root, &["branch", "-q", "-D", BRANCH]);
+    }
+
+    fn work(&self, events: &[SessionEvent]) -> SessionWork {
+        session_work(&self.record, &self.project, || Ok(events.to_vec()))
+    }
+
+    fn state(&self) -> WorkState {
+        self.work(&[]).state
+    }
+}
+
+fn record(folder: &Path) -> SessionRecord {
+    let choice = Default::default();
+    SessionRecord::new("s1", AgentKind::Claude, "demo", &folder.to_string_lossy(), &choice, Default::default(), "2026-01-01T00:00:00Z")
+}
+
+fn commit(dir: &Path, name: &str) {
+    std::fs::write(dir.join(name), name).unwrap();
+    git(dir, &["add", name]);
+    git(dir, &["commit", "-q", "-m", name]);
+}
+
+fn just_now(at: Option<DateTime<Utc>>) -> bool {
+    at.is_some_and(|at| (Utc::now() - at).num_seconds().abs() < 300)
+}
+
+fn state(state: NextStepState) -> SessionEvent {
+    SessionEvent::WorkStateChanged { state }
+}
+
+fn acted(action: SessionGitAction, branch: &str, commit: &str) -> SessionEvent {
+    SessionEvent::GitActed { action, branch: Some(branch.into()), into: Some("main".into()), commit: Some(commit.into()), note: None }
+}
+
+#[test]
+fn work_in_a_worktree_is_read_as_it_goes() {
+    let Some(f) = Fixture::new() else { return };
+    assert_eq!(f.state(), WorkState::NoWork);
+    std::fs::write(f.wt.join("a"), "a").unwrap();
+    assert_eq!(f.state(), WorkState::Unmerged, "not committed");
+    f.commit("a");
+    assert_eq!(f.state(), WorkState::Unmerged, "not merged");
+    commit(&f.root, "other");
+    f.merge(&["--no-edit", BRANCH]);
+    let work = f.work(&[]);
+    assert_eq!(work.state, WorkState::Merged);
+    assert!(just_now(work.merged_at));
+    f.commit("b");
+    assert_eq!(f.state(), WorkState::Unmerged, "more work after the merge");
+}
+
+#[test]
+fn the_merge_time_is_when_main_first_had_the_work() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    let merge = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--ff-only", BRANCH])
+        .env("GIT_COMMITTER_DATE", "2026-06-01T10:00:00Z")
+        .current_dir(&f.root)
+        .status()
+        .unwrap();
+    assert!(merge.success());
+    commit(&f.root, "later");
+    assert_eq!(f.work(&[]).merged_at.unwrap().to_rfc3339(), "2026-06-01T10:00:00+00:00");
+}
+
+#[test]
+fn a_branch_that_only_caught_up_with_main_has_no_work() {
+    let Some(f) = Fixture::new() else { return };
+    commit(&f.root, "other");
+    git(&f.wt, &["merge", "-q", "--ff-only", "main"]);
+    assert_eq!(f.state(), WorkState::NoWork);
+}
+
+#[test]
+fn a_removed_branch_that_was_merged_is_proved_by_the_reflog() {
+    let message = format!("Merge branch '{BRANCH}' into main");
+    let by_orchestrator = format!("Merge {BRANCH} (by orchestrator Builder)");
+    for how in ["branch", "fast-forward", "commit", "orchestrator"] {
+        let Some(f) = Fixture::new() else { return };
+        f.commit("a");
+        let head = git(&f.wt, &["rev-parse", "HEAD"]);
+        match how {
+            "branch" => f.merge(&["--no-ff", "--no-edit", BRANCH]),
+            "fast-forward" => f.merge(&["--ff-only", BRANCH]),
+            "commit" => f.merge(&["--no-ff", "-m", &message, &head]),
+            _ => f.merge(&["--no-ff", "-m", &by_orchestrator, &head]),
+        }
+        f.clean_up();
+        let work = f.work(&[]);
+        assert_eq!(work.state, WorkState::Merged, "{how}");
+        assert!(just_now(work.merged_at), "{how}");
+    }
+}
+
+#[test]
+fn a_branch_deleted_without_a_merge_is_unknown_and_never_merged() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    // Another session's merge, whose branch name starts the same way.
+    git(&f.root, &["branch", "session/one-more", BRANCH]);
+    git(&f.root, &["commit", "-q", "--allow-empty", "-m", &format!("Merge branch '{BRANCH}'")]);
+    f.merge(&["--no-ff", "--no-edit", "session/one-more"]);
+    git(&f.root, &["reset", "-q", "--hard", "HEAD~2"]);
+    f.clean_up();
+    assert_eq!(f.state(), WorkState::Unknown);
+    // What the session recorded before does not prove a merge either.
+    for events in [
+        vec![state(NextStepState::Unmerged), state(NextStepState::Finished)],
+        vec![state(NextStepState::Merged)],
+        vec![acted(SessionGitAction::Merge, "session/two", "c1")],
+        vec![acted(SessionGitAction::Push, BRANCH, "c1")],
+    ] {
+        assert_eq!(f.work(&events), SessionWork::of(WorkState::Unknown), "{events:?}");
+    }
+}
+
+#[test]
+fn a_merge_that_was_undone_proves_nothing() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    let head = git(&f.wt, &["rev-parse", "HEAD"]);
+    f.merge(&["--ff-only", BRANCH]);
+    git(&f.root, &["reset", "-q", "--hard", "HEAD~1"]);
+    f.clean_up();
+    assert_eq!(f.work(&[acted(SessionGitAction::Merge, BRANCH, &head)]), SessionWork::of(WorkState::Unknown));
+}
+
+#[test]
+fn a_merge_before_the_session_started_proves_nothing() {
+    let Some(mut f) = Fixture::new() else { return };
+    f.commit("a");
+    f.merge(&["--ff-only", BRANCH]);
+    f.clean_up();
+    f.record.started_at = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
+fn a_squash_merge_leaves_no_proof() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    f.merge(&["--squash", BRANCH]);
+    git(&f.root, &["commit", "-q", "-m", "squashed"]);
+    assert_eq!(f.state(), WorkState::Unmerged, "while the branch is there");
+    f.clean_up();
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
+fn the_sessions_own_record_proves_a_merge_the_reflog_no_longer_has() {
+    let Some(mut f) = Fixture::new() else { return };
+    f.commit("a");
+    let head = git(&f.wt, &["rev-parse", "HEAD"]);
+    f.merge(&["--ff-only", BRANCH]);
+    f.clean_up();
+    git(&f.root, &["reflog", "expire", "--expire=now", "--all"]);
+    assert_eq!(f.state(), WorkState::Unknown, "nothing else proves it");
+    let merged = WorkState::Merged;
+    assert_eq!(f.work(&[acted(SessionGitAction::Merge, BRANCH, &head)]), SessionWork::of(merged), "no time");
+    assert_eq!(f.work(&[state(NextStepState::Unmerged), state(NextStepState::Merged)]).state, merged);
+    f.record.work_state = Some(NextStepState::Merged);
+    assert_eq!(f.work(&[state(NextStepState::Unmerged)]).state, merged, "a check saved it without an event");
+}
+
+#[test]
+fn a_record_that_cannot_be_read_is_unknown() {
+    let Some(f) = Fixture::new() else { return };
+    f.clean_up();
+    assert_eq!(session_work(&f.record, &f.project, || Err("damaged".into())).state, WorkState::Unknown);
+    std::fs::write(f.root.join(".git/config"), "[broken").unwrap();
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
+fn another_branch_of_the_session_needs_its_own_proof() {
+    let Some(mut f) = Fixture::new() else { return };
+    f.commit("a");
+    f.merge(&["--ff-only", BRANCH]);
+    git(&f.root, &["branch", "feature/y", BRANCH]);
+    f.clean_up();
+    f.record.worktree_other_branch = Some("feature/y".into());
+    assert_eq!(f.state(), WorkState::Merged, "it is there, and main has it");
+    git(&f.root, &["branch", "-q", "-D", "feature/y"]);
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
+fn work_after_a_recorded_merge_takes_its_proof_away() {
+    let merge = || acted(SessionGitAction::Merge, BRANCH, "c1");
+    let found = |events: &[SessionEvent]| recorded_merge(BRANCH, events, None, None).is_some();
+    assert!(found(&[merge(), state(NextStepState::Finished)]));
+    for later in [
+        state(NextStepState::Uncommitted),
+        state(NextStepState::Unmerged),
+        acted(SessionGitAction::Commit, BRANCH, "c2"),
+        acted(SessionGitAction::Amend, BRANCH, "c2"),
+        SessionEvent::ProjectMoved { project: "p".into(), project_name: "P".into(), folder: "/p".into(), running: false },
+    ] {
+        assert!(!found(&[merge(), later.clone()]), "{later:?}");
+        assert!(found(&[merge(), later, merge()]));
+    }
+}
+
+#[test]
+fn each_repository_of_a_session_needs_its_own_proof() {
+    if !git_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let holder = std::fs::canonicalize(dir.path()).unwrap();
+    let set = holder.join(".automatic/worktrees/.sets/one");
+    let mut record = record(&set);
+    for name in ["api", "web"] {
+        init(&holder.join(name));
+        let wt = set.join(name);
+        git(&holder.join(name), &["worktree", "add", "-q", "-b", BRANCH, &wt.to_string_lossy()]);
+        commit(&wt, "a");
+        record.repositories.push(SessionRepository {
+            name: name.into(),
+            folder: wt.to_string_lossy().into_owned(),
+            branch: Some(BRANCH.into()),
+            start_branch: None,
+            other_branch: None,
+            head_at_start: None,
+            dirty_at_start: None,
+        });
+    }
+    let project = Project { name: "demo".into(), directory: holder.to_string_lossy().into_owned(), ..Default::default() };
+    let work = |events: &[SessionEvent]| session_work(&record, &project, || Ok(events.to_vec())).state;
+    let clean_up = |name: &str| {
+        git(&holder.join(name), &["worktree", "remove", "--force", &set.join(name).to_string_lossy()]);
+        git(&holder.join(name), &["branch", "-q", "-D", BRANCH]);
+    };
+    git(&holder.join("api"), &["merge", "-q", "--ff-only", BRANCH]);
+    assert_eq!(work(&[]), WorkState::Unmerged, "web is not merged");
+    clean_up("web");
+    assert_eq!(work(&[]), WorkState::Unknown, "web was thrown away");
+    clean_up("api");
+    assert_eq!(work(&[]), WorkState::Unknown, "both are gone, and only api has proof");
+    let main = git(&holder.join("web"), &["rev-parse", "main"]);
+    let merge_in = |name: &str| acted(SessionGitAction::Merge, BRANCH, &main).in_repository(Some(name));
+    assert_eq!(work(&[merge_in("api")]), WorkState::Unknown);
+    assert_eq!(work(&[merge_in("web")]), WorkState::Merged);
+}
+
+#[test]
+fn only_a_merge_of_the_branch_itself_counts() {
+    let entry = |subject: &str, commit_subject: &str| ReflogEntry {
+        commit: "c".into(),
+        at: Utc::now(),
+        subject: subject.into(),
+        commit_subject: commit_subject.into(),
+    };
+    let proves = |subject: &str, commit_subject: &str| merges(&entry(subject, commit_subject), "s/1");
+    assert!(proves("merge s/1: Fast-forward", "a"));
+    assert!(proves("commit (merge): Merge branch 's/1'", "Merge branch 's/1'"), "finished after conflicts");
+    for (subject, commit_subject) in [
+        ("merge s/10: Fast-forward", "a"),
+        ("merge x/s/1: Fast-forward", "a"),
+        ("merge abc: Merge made by the 'ort' strategy.", "Merge branch 's/10'"),
+        ("merge abc: Merge made by the 'ort' strategy.", "Merge s/1 notes"),
+        ("merge abc: Fast-forward", "Merge branch 's/1'"),
+        ("commit: Merge branch 's/1'", "Merge branch 's/1'"),
+        ("reset: moving to s/1", "a"),
+    ] {
+        assert!(!proves(subject, commit_subject), "{subject} / {commit_subject}");
+    }
+}

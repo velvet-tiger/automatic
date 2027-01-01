@@ -23,12 +23,14 @@ use crate::agent_sessions::session_requests::{
     agent_and_plan, check_choice, check_move_text, check_work_type_text, config_root, names_a_choice, progress_in, settle, worth_keeping, Answer, Asker, Ended, Kept,
     Pending, Place, Progress, RequestBook, RequestHost, SessionToolAccess, SessionTools, StartSessionParams,
 };
+use crate::agent_sessions::task_links::{read_for_agent, readable_task, ReadableTask};
 use crate::agent_sessions::transcript::{SessionRecord, TranscriptStore};
 use crate::agent_sessions::trust::TrustStore;
 use crate::agent_sessions::waiting::SessionWait;
 use crate::agent_sessions::work_type_requests::{check_unchanged, requested, types_text, WorkTypeParams};
 use crate::agent_sessions::work_types::{WorkTypeList, WorkTypeStore};
 use crate::agent_sessions::{attachments, setup, AgentKind};
+use crate::core::tasks::linear::LinearClient;
 use crate::orchestrators::tools::{Awaited, SessionMessageParams, SessionSender};
 use crate::orchestrators::{Hub, Running};
 use crate::sync::{UntrackedFiles, WorktreeRemoval};
@@ -225,6 +227,8 @@ trait Sessions: Send + Sync {
     /// The orchestrator service, started when needed. An error for the
     /// agent while orchestrators are turned off.
     fn orchestrators(&self) -> Pending<'_, Arc<Running>>;
+    /// The client that reads tasks.
+    fn linear(&self) -> Result<LinearClient, String>;
 }
 
 /// The app's own sessions.
@@ -270,6 +274,10 @@ impl Sessions for AppSessions {
 
     fn orchestrators(&self) -> Pending<'_, Arc<Running>> {
         Box::pin(super::orchestrators::running_for_session(&self.app))
+    }
+
+    fn linear(&self) -> Result<LinearClient, String> {
+        LinearClient::new().map_err(|_| "The task was not read: Automatic could not prepare the request.".to_string())
     }
 }
 
@@ -398,6 +406,22 @@ impl<S: Sessions> RequestHost for SessionHost<S> {
     fn dev_servers(&self, asker: String, call: ServerCall) -> Pending<'_, ServerAnswer> {
         Box::pin(blocking(move || super::session_servers::answer(&TranscriptStore::default_location()?.load_record(&asker)?, &call)))
     }
+
+    fn read_task(&self, asker: String) -> Pending<'_, String> {
+        Box::pin(async move {
+            let task = blocking({
+                let asker = asker.clone();
+                move || task_of(&asker)
+            })
+            .await?;
+            let read = read_for_agent(&self.sessions.linear()?, &task).await?;
+            // The user can unlink the session or turn Tasks off meanwhile.
+            if blocking(move || task_of(&asker)).await? != task {
+                return Err("The user changed this session's task while it was read. Call read_task again.".into());
+            }
+            Ok(read)
+        })
+    }
 }
 
 impl<S: Sessions> SessionHost<S> {
@@ -431,6 +455,8 @@ impl<S: Sessions> SessionHost<S> {
             external_ref: None,
             work_type: None,
             requested_by,
+            // The user links a session to a task, never an agent.
+            task_link: None,
         };
         let launched = match new.record().await {
             Ok(record) => self.sessions.launch(record).await,
@@ -692,6 +718,15 @@ fn refuse_work_type(record: &SessionRecord) -> Result<(), String> {
         return Err("This session is archived, so its work type cannot be changed".into());
     }
     Ok(())
+}
+
+/// The task session `id`'s agent may read now. Blocks.
+fn task_of(id: &str) -> Result<ReadableTask, String> {
+    let record = TranscriptStore::default_location()?.load_record(id)?;
+    if !may_request_sessions(&record) {
+        return Err("An orchestrator directs this session, so it cannot read a task here".into());
+    }
+    readable_task(&record)
 }
 
 /// Session `id` as the sender of a message to an orchestrator, from its

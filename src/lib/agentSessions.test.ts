@@ -265,6 +265,13 @@ describe("applyEvent", () => {
     expect(after).toEqual(before);
   });
 
+  it("leaves the conversation alone for a linked task, and reads the list again", () => {
+    const before = replay([{ type: "userPrompt", text: "codeword?" }]);
+    const link = { tracker: "linear", account: "a1", taskId: "t1", key: "SHOP-142" };
+    expect(replay([{ type: "taskLinkChanged", link }, { type: "taskLinkChanged", link: null }], before)).toEqual(before);
+    expect(LIST_CHANGING_EVENTS.has("taskLinkChanged")).toBe(true);
+  });
+
   it("joins streamed chunks into one reply and keeps thoughts apart", () => {
     const view = replay(
       [

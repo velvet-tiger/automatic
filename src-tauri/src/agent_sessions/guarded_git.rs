@@ -7,9 +7,12 @@
 //!
 //! [`git_guard`]: crate::core::git_guard
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 
 use crate::core::git_guard::{
     check_git_reads_repo_config, check_git_supports, git_command, parse_repo_config, GitInstall, RepoConfig,
@@ -214,6 +217,21 @@ impl<'a> GuardedGit<'a> {
         }
     }
 
+    /// Whether local branch `into` has `commit`, a full hash, in its
+    /// history. False when the repository no longer has the commit.
+    pub(crate) fn has_in_history(&self, commit: &str, into: &str) -> Result<bool, String> {
+        if !self.has_commit(commit)? {
+            return Ok(false);
+        }
+        let output = self.run(&["merge-base", "--is-ancestor", commit, &format!("refs/heads/{}", into)], "merge-base")?;
+        // Exit 1 means "not an ancestor"; anything else is a failure.
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(self.failure("merge-base", &output)),
+        }
+    }
+
     /// The commits HEAD has that local branch `main` does not.
     pub(crate) fn ahead_of(&self, main: &str) -> Result<Option<u64>, String> {
         let range = format!("refs/heads/{}..HEAD", main);
@@ -228,6 +246,39 @@ impl<'a> GuardedGit<'a> {
         let reference = format!("refs/heads/{}", branch);
         let output = self.run_ok(&["log", "--walk-reflogs", "--format=%H", &reference, "--"], "log")?;
         Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|l| !l.is_empty()).count())
+    }
+
+    /// Local branch `branch`'s reflog, newest first. Empty when reflogs are
+    /// off. Git drops entries after 90 days by default.
+    pub(crate) fn reflog(&self, branch: &str) -> Result<Vec<ReflogEntry>, String> {
+        let reference = format!("refs/heads/{}", branch);
+        let args = [
+            "log",
+            "--walk-reflogs",
+            "--no-show-signature",
+            "--no-color",
+            "--date=unix",
+            "--format=%H%x00%gd%x00%gs%x00%s",
+            &reference,
+            "--",
+        ];
+        let output = self.run_ok(&args, "log")?;
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| ReflogEntry::parse(line).ok_or_else(|| format!("git log in {} gave a reflog entry Automatic cannot read", self.dir.display())))
+            .collect()
+    }
+
+    /// The head of local branch `branch`, and the commits of local branch
+    /// `into` that have it in their history: each of them has all the work
+    /// on `branch`.
+    pub(crate) fn commits_on_the_way(&self, branch: &str, into: &str) -> Result<HashSet<String>, String> {
+        let range = format!("refs/heads/{}..refs/heads/{}", branch, into);
+        let after = self.run_ok(&["rev-list", "--ancestry-path", &range], "rev-list")?;
+        let head = self.run_ok(&["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", branch)], "rev-parse")?;
+        let text = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
+        Ok([text(&after), text(&head)].iter().flat_map(|found| found.lines().map(str::to_string)).collect())
     }
 
     /// The branch checked out in this folder. `None` when HEAD is detached.
@@ -345,6 +396,34 @@ impl<'a> GuardedGit<'a> {
         let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z", "--", "."];
         args.extend(excluded.iter().map(String::as_str));
         Ok(self.run_ok(&args, "ls-files")?.stdout)
+    }
+}
+
+/// One move of a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReflogEntry {
+    /// The commit the branch moved to.
+    pub commit: String,
+    pub at: DateTime<Utc>,
+    /// What moved it, such as `merge session/x: Fast-forward`.
+    pub subject: String,
+    /// The first line of `commit`'s message.
+    pub commit_subject: String,
+}
+
+impl ReflogEntry {
+    /// A line of [`GuardedGit::reflog`]'s format. The second field is the
+    /// entry's name, `main@{<seconds>}`.
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.splitn(4, '\0');
+        let (commit, name, subject, commit_subject) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+        let seconds = name.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()?;
+        Some(Self {
+            commit: commit.to_string(),
+            at: DateTime::from_timestamp(seconds, 0)?,
+            subject: subject.to_string(),
+            commit_subject: commit_subject.to_string(),
+        })
     }
 }
 

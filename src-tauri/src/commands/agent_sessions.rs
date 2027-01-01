@@ -24,6 +24,7 @@ use crate::agent_sessions::handover::{handover_text, HANDOVER_LIMIT};
 use crate::agent_sessions::before_session::{self, FileFingerprints};
 use crate::agent_sessions::guarded_git::GuardedGit;
 use crate::core::git_ops::branches::MergeHints;
+use crate::core::tasks::TaskLink;
 use crate::agent_sessions::hold::{self, HeldWith, HoldReason};
 use crate::agent_sessions::launch::LaunchSpec;
 use crate::agent_sessions::instructions::{session_instructions, RepositoryFacts, SessionFacts, WorktreeFacts};
@@ -813,7 +814,8 @@ pub async fn agent_session_default_choice(project: String, agent: String, plan: 
 /// when given, names the work it is for, such as `owner/repo#12` for a pull
 /// request review; session lists show it before the title. `work_type` is the
 /// id of the work type whose instructions the session gets; `None` adds
-/// none, not even the user's own for General.
+/// none, not even the user's own for General. `task_link`, when given, is the
+/// tracker task the session is for.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_session_start(
@@ -830,12 +832,17 @@ pub async fn agent_session_start(
     title: Option<String>,
     external_ref: Option<String>,
     work_type: Option<String>,
+    task_link: Option<TaskLink>,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
     let choice = ModelChoice { model, effort };
     choice.check(kind)?;
     let title = title.as_deref().map(transcript::chosen_title).transpose()?;
     let external_ref = external_ref.as_deref().map(start_external_ref).transpose()?;
+    if let Some(link) = task_link.clone() {
+        let project = project.clone();
+        blocking(move || crate::agent_sessions::task_links::check_link(&project, &link)).await?;
+    }
     let work_type = match work_type {
         Some(id) => blocking(move || WorkTypeStore::default_location()?.choose(&id)).await?,
         None => None,
@@ -876,6 +883,7 @@ pub async fn agent_session_start(
         external_ref,
         work_type,
         requested_by: None,
+        task_link,
     };
     launch(&app, &sessions, new.record().await?, None, Vec::new()).await?;
     Ok(id)
@@ -924,6 +932,8 @@ pub(crate) struct NewSession {
     pub work_type: Option<ChosenWorkType>,
     /// The session whose request it was started for.
     pub requested_by: Option<String>,
+    /// The tracker task the user started it for.
+    pub task_link: Option<TaskLink>,
 }
 
 impl NewSession {
@@ -944,6 +954,7 @@ impl NewSession {
         record.external_ref = self.external_ref;
         record.work_type = self.work_type;
         record.requested_by = self.requested_by;
+        record.task_link = self.task_link;
         record.repositories = match (&self.worktree, self.repositories) {
             (None, found) if found.is_empty() => {
                 let (folder, project) = (self.folder.clone(), self.project.clone());
@@ -4666,6 +4677,7 @@ esac
             external_ref: None,
             work_type: Some(chosen.clone()),
             requested_by: None,
+            task_link: None,
         };
         let store = TranscriptStore::at(folder.path().join("transcripts"));
         store.save_record(&new.record().await.unwrap()).unwrap();
@@ -4680,6 +4692,36 @@ esac
         let text = std::fs::read_to_string(folder.path().join("transcripts").join(format!("{ID}.json"))).unwrap();
         assert!(!text.contains("workType"));
         assert_eq!(facts_from(&store.load_record(ID).unwrap(), launch_reads()).work_type, None);
+    }
+
+    #[tokio::test]
+    async fn a_linked_task_is_on_the_record_and_adds_nothing_to_the_instructions() {
+        let folder = tempfile::tempdir().unwrap();
+        let link = TaskLink { tracker: "linear".into(), account: "a1".into(), task_id: "t1".into(), key: "SHOP-142".into() };
+        let new = NewSession {
+            id: ID.into(),
+            agent: AgentKind::Claude,
+            plan: None,
+            choice: ModelChoice::default(),
+            permission_mode: PermissionMode::Ask,
+            project: "proj".into(),
+            folder: folder.path().to_path_buf(),
+            worktree: None,
+            repositories: Vec::new(),
+            title: None,
+            external_ref: Some("acme/app#12".into()),
+            work_type: None,
+            requested_by: None,
+            task_link: Some(link.clone()),
+        };
+        let linked = new.record().await.unwrap();
+        assert_eq!((linked.task_link.as_ref(), linked.external_ref.as_deref()), (Some(&link), Some("acme/app#12")));
+        assert_eq!(linked.title, None, "the first message names the session, as for any other");
+        let plain = SessionRecord { task_link: None, ..linked.clone() };
+        let instructions = |record: &SessionRecord| session_instructions(&facts_from(record, launch_reads()));
+        assert_eq!(instructions(&linked), instructions(&plain));
+        let listed = serde_json::to_value(SessionSummary::new(linked, None)).unwrap();
+        assert_eq!(listed["taskLink"]["key"], "SHOP-142");
     }
 
     #[test]

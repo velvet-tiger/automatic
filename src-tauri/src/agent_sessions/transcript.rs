@@ -167,6 +167,10 @@ pub struct SessionRecord {
     /// id. An orchestrator uses it so it does not start the same work twice.
     #[serde(default)]
     pub external_ref: Option<String>,
+    /// The tracker task the user linked the session to. It holds no text of
+    /// the task. `None` in records saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_link: Option<crate::core::tasks::TaskLink>,
     /// The work type the user chose or last switched to, with its text as it was then, so a
     /// resume or a change of agent keeps it after the type is edited or
     /// deleted. `None` for General, and in records saved before it existed.
@@ -357,10 +361,10 @@ impl TranscriptStore {
         }
     }
 
-    /// Save `record` as a launch does. The saved record's `title` and
-    /// `title_from_message` win over `record`'s, since a model's name or a
-    /// rename made while the session was stopped is saved there, and the copy
-    /// the launch holds may be older. A session with no readable saved record
+    /// Save `record` as a launch does. The saved record's `title`,
+    /// `title_from_message` and `task_link` win over `record`'s, since a
+    /// model's name, a rename or a link made while the session was stopped is
+    /// saved there, and the copy the launch holds may be older. A session with no readable saved record
     /// is saved as it is. The read and the save happen under the record lock.
     /// Returns the record as saved.
     pub fn save_launched(&self, record: &SessionRecord) -> Result<SessionRecord, String> {
@@ -373,7 +377,12 @@ impl TranscriptStore {
             }
         };
         let next = match saved {
-            Some(saved) => SessionRecord { title: saved.title, title_from_message: saved.title_from_message, ..record.clone() },
+            Some(saved) => SessionRecord {
+                title: saved.title,
+                title_from_message: saved.title_from_message,
+                task_link: saved.task_link,
+                ..record.clone()
+            },
             None => record.clone(),
         };
         self.save_record(&next)?;
@@ -681,6 +690,7 @@ impl SessionRecord {
             orchestrator_id: None,
             requested_by: None,
             external_ref: None,
+            task_link: None,
             work_type: None,
             orchestrator_run: None,
             reviews: None,
@@ -906,6 +916,10 @@ pub fn updated_record(record: &SessionRecord, event: &SessionEvent, now: &str) -
             complete_override: *complete,
             ..record.clone()
         }),
+        SessionEvent::TaskLinkChanged { link } if record.task_link != *link => Some(SessionRecord {
+            task_link: link.clone(),
+            ..record.clone()
+        }),
         SessionEvent::ModeChanged { mode, .. } if record.permission_mode != *mode => Some(SessionRecord {
             permission_mode: *mode,
             ..record.clone()
@@ -1114,6 +1128,7 @@ mod tests {
             orchestrator_id: None,
             requested_by: None,
             external_ref: None,
+            task_link: None,
             work_type: None,
             orchestrator_run: None,
             reviews: None,
@@ -1137,6 +1152,53 @@ mod tests {
         let old = serde_json::to_value(record()).unwrap();
         assert!(old.get("requestedBy").is_none());
         assert_eq!(serde_json::from_value::<SessionRecord>(old).unwrap().requested_by, None);
+    }
+
+    fn task_link(key: &str) -> crate::core::tasks::TaskLink {
+        crate::core::tasks::TaskLink { tracker: "linear".into(), account: "a1".into(), task_id: format!("id-{key}"), key: key.into() }
+    }
+
+    #[test]
+    fn a_task_link_round_trips_beside_the_external_ref_and_old_records_load_without_it() {
+        let linked = SessionRecord { task_link: Some(task_link("SHOP-142")), external_ref: Some("acme/app#12".into()), ..record() };
+        let saved = serde_json::to_value(&linked).unwrap();
+        assert_eq!(
+            saved["taskLink"],
+            serde_json::json!({ "tracker": "linear", "account": "a1", "taskId": "id-SHOP-142", "key": "SHOP-142" })
+        );
+        assert_eq!(serde_json::from_value::<SessionRecord>(saved).unwrap(), linked);
+        let old = serde_json::to_value(record()).unwrap();
+        assert!(old.get("taskLink").is_none());
+        assert_eq!(serde_json::from_value::<SessionRecord>(old).unwrap().task_link, None);
+    }
+
+    #[test]
+    fn a_running_session_keeps_its_link_through_later_events_and_can_replace_and_remove_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let before = SessionRecord { external_ref: Some("acme/app#12".into()), ..record() };
+        store.save_record(&before).unwrap();
+        let recorder = Recorder::new(store.clone(), before.clone(), 0);
+        for link in [Some(task_link("SHOP-142")), Some(task_link("SHOP-9")), None] {
+            recorder.record(&SessionEvent::TaskLinkChanged { link: link.clone() });
+            recorder.record(&SessionEvent::Renamed { title: format!("{link:?}") });
+            let saved = store.load_record(ID).unwrap();
+            assert_eq!(saved.task_link, link);
+            assert_eq!(saved.external_ref, before.external_ref);
+            assert_eq!(saved.updated_at, before.updated_at, "a link is not a use of the session");
+        }
+    }
+
+    #[test]
+    fn a_launch_keeps_the_link_saved_while_it_was_prepared() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::at(dir.path().to_path_buf());
+        let linked = SessionRecord { task_link: Some(task_link("SHOP-142")), ..record() };
+        for (launching, saved) in [(record(), linked.clone()), (linked, record())] {
+            store.save_record(&saved).unwrap();
+            assert_eq!(store.save_launched(&launching).unwrap().task_link, saved.task_link);
+            assert_eq!(store.load_record(ID).unwrap().task_link, saved.task_link);
+        }
     }
 
     #[test]

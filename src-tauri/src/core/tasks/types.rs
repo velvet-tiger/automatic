@@ -1,13 +1,13 @@
 //! The task shape every tracker is turned into, and why a read failed.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::core::integrations::ApiKeyError;
 
 /// Where a status sits in the flow of work. Rules use this and never the
 /// status's name, because teams rename statuses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatusKind {
     Backlog,

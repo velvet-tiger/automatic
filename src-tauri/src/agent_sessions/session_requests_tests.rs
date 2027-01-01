@@ -59,6 +59,8 @@ pub(in crate::agent_sessions) struct FakeHost {
     messaged: Mutex<Vec<(String, SessionMessageParams)>>,
     /// Who used the dev servers, and how.
     served: Mutex<Vec<(String, ServerCall)>>,
+    /// Who read their task.
+    read_tasks: Mutex<Vec<String>>,
     /// Server starts need the user's approval.
     servers_ask: Mutex<bool>,
 }
@@ -166,6 +168,11 @@ impl RequestHost for FakeHost {
         };
         self.served.lock().unwrap().push((asker, call));
         Box::pin(async { Ok(answer) })
+    }
+
+    fn read_task(&self, asker: String) -> Pending<'_, String> {
+        self.read_tasks.lock().unwrap().push(asker);
+        Box::pin(async { Ok("the task".into()) })
     }
 
     fn awaited(&self, _asker: String, orchestrator_id: String) -> Pending<'_, Awaited> {
@@ -796,7 +803,7 @@ async fn open_mcp(url: &str, token: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_endpoint_serves_twelve_tools_and_none_can_approve() {
+async fn the_endpoint_serves_thirteen_tools_and_none_can_approve() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("agent-sessions").join("mcp");
     let (host, book) = book();
@@ -805,7 +812,7 @@ async fn the_endpoint_serves_twelve_tools_and_none_can_approve() {
     let session = open_mcp(&access.url, &access.token).await;
 
     let (_, _, listed) = post(&access.url, &access.token, session.as_deref(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    assert_eq!(listed.matches("\"inputSchema\"").count(), 12, "{}", listed);
+    assert_eq!(listed.matches("\"inputSchema\"").count(), 13, "{}", listed);
     assert!(listed.contains("start_session") && listed.contains("list_session_requests") && listed.contains("move_session"));
     assert!(listed.contains("\"list_orchestrators\"") && listed.contains("\"message_orchestrator\"") && listed.contains("\"set_waiting\""));
 
@@ -859,6 +866,27 @@ async fn an_orchestrator_message_is_sent_as_the_tokens_session_whatever_the_argu
     let (_, _, set) = post(&access.url, &access.token, session.as_deref(), call).await;
     assert!(set.contains("waits for the user"), "{}", set);
     assert_eq!(host.events.lock().unwrap().keys().collect::<Vec<_>>(), [ASKER]);
+}
+
+#[tokio::test]
+async fn read_task_reads_the_tokens_session_and_no_task_the_agent_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, book) = book();
+    let tools = SessionTools::default();
+    let access = tools.access(Arc::clone(&book), &dir.path().join("agent-sessions").join("mcp"), ASKER).await.unwrap();
+    let session = open_mcp(&access.url, &access.token).await;
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_task","arguments":{
+        "task_id":"t2","session_id":"other"}}});
+    let (_, _, read) = post(&access.url, &access.token, session.as_deref(), call).await;
+    assert!(read.contains("the task"), "{}", read);
+    assert_eq!(*host.read_tasks.lock().unwrap(), [ASKER]);
+    assert!(host.events.lock().unwrap().is_empty(), "it asks the user nothing");
+
+    for _ in 1..MAX_TASK_READS {
+        book.read_task(ASKER).await.unwrap();
+    }
+    assert!(book.read_task(ASKER).await.unwrap_err().contains("60 times"));
+    assert!(book.read_task("other").await.is_ok(), "each session has its own limit");
 }
 
 fn waiting(on: WaitingOn, orchestrator_id: Option<&str>, reason: &str) -> SetWaitingParams {
