@@ -325,7 +325,8 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 - `src-tauri/src/agent_sessions/task_links.rs`: links between sessions and tasks, and the linked task for an agent.
 - `src-tauri/src/agent_sessions/session_work.rs`: whether a session's work is merged.
 - `src-tauri/src/commands/session_tasks.rs`: the commands for both.
-- `src/plugins/tasks/`: the screens. `tasksStore.ts` decides when to read.
+- `src/plugins/tasks/`: the screens. `tasksStore.ts` decides when to read. `sessionLogic.ts` holds the rules for tasks and their sessions. `taskLinks.ts` changes links and holds the one change that Undo takes back.
+- `src/pages/utilities/agent-sessions/rail/TaskPanel.tsx`: the Task panel in a session. `chips.tsx` beside it has the chip.
 - `src/components/integrations/LinearKeys.tsx`: adding, replacing and removing a key.
 
 **Keys are managed in Library > Integrations**, with the plugin on or off. Linear always has one row there. While Linear's integration is not in the library, or the user has not added it, the app supplies the row. The key is separate from Linear's browser sign-in, which agents use through Linear's MCP server. Removing one leaves the other.
@@ -335,6 +336,10 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 - Tasks are held in memory only. No text of a task is written to disk or browser storage. Only the last layout, List or Table, and the link on a session are saved.
 - A failed read keeps the last list, with its age and the reason. It never shows as an empty list. This includes a failed read of the project's tracker setting.
 - Automatic reads when Tasks opens, when the window gets focus, on Refresh, and every minute while Tasks shows. It does not read before a rate limit ends. After a keychain failure, only the user starts the next read, because a read can show the keychain dialog again.
+- A session also reads the task it is linked to: when the session opens, when its Task panel opens, when the window gets focus, and when a rate limit ends. It reads in the background, so the session does not wait for it. It reads only when the last read is over a minute old, and never while any project with the same account has a hold. A link of another tracker or account is not read. Until the read works, the chip shows the key alone.
+- The list is also read when a session is offered tasks to link to, under the same rules.
+- These session reads run one at a time for each account. The next one then sees that the user refused the keychain dialog, and does not show it again.
+- Only a key of the plain form, such as `SHOP-142`, can start or link a session, because the key goes into the first message. `isTaskKey` and `src-tauri/src/core/tasks/link.rs` hold the same rule.
 - An answer for a tracker, account or key that is no longer in use is dropped.
 - `integrations-changed` is sent when a key command fails too. It may only reload the list of accounts.
 - A key exists in the screens only as the value of one password field. Never put it in React state, a store, a log, an error or a URL. `toTaskError` replaces every error it does not know, because Tauri's own text can repeat an argument.
@@ -346,6 +351,10 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 
 - A link needs the plugin on, and the tracker and account the project uses now. Removing one always works. Runs of an orchestrator cannot be linked.
 - Nothing about the task goes into the session's instructions. A first message may name the key, never the task's text.
+- **Start session** on a task opens the new session screen with the task and a first message. The start sends the link. The link goes to that one start only. Starting without the task, or moving to another project, drops it.
+- An unchanged first message goes with the task, and the text typed before it comes back as it was. If the user changed the message, all of the text stays and only the link goes.
+- The links on screen come from the session list. So do the sessions in a task's detail, archived ones included.
+- While agents are off, links still show and can be changed. Everything that needs an agent is hidden: opening or starting a session, and the `no_session` reason.
 
 **Out of step.** `project_task_sessions` compares the tasks a screen shows with the project's sessions. `src-tauri/src/core/tasks/out_of_step.rs` holds the rules. They use the kind of a status, never its name, and nothing is stored.
 
@@ -355,6 +364,9 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 | Started and assigned to the user | No linked session, archived ones included | `no_session` |
 | Done or canceled | A linked session that is not archived has unmerged work | `session_open` |
 
+- The Tasks area compares after each read of its list, and when a session's link, archive state or work state changes. Nothing compares while Tasks is not showing, except the Task panel of a session.
+- The Task panel compares its one task and keeps the answer itself. It never goes into `tasksStore.ts`, where it would replace the project's comparison.
+- A result counts only while the task's status and links are still those that were compared. When a comparison fails, or is still running after a second, the screen says so. The Task panel waits for a turn to end before it compares. No screen says that everything is in step.
 - A session with unmerged or unknown work holds `merged` back, archived or not. A session with no work holds it back until it is archived.
 - A status type this version does not know gives no result.
 - Work that cannot be read, or whose branch is gone without proof of a merge, is unknown. Unknown work is never reported as merged.
@@ -363,6 +375,7 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 - A resume makes a branch that is gone again, under the same name. Each earlier version of the branch then needs its own proof, or the session's work is unknown. A merge made after the branch was made again proves nothing about an earlier version.
 - Work committed before the session started counts only when the main branch got it after the start. When git does not say, it is unknown.
 - The merge time is when the main branch got the last commit that added work. For a merge that was undone with a reset and made again, it is the second time. It is left out when it is not known.
+- Only tasks in the list are compared. The list stops at a fixed number of finished tasks and says when there are more. An open session linked to a finished task past that number is missing from "Out of step". It is not in "Sessions with no task" either, because it has one. Its own Task panel still compares it.
 
 Known limits. This list may not be complete, because git does not record which session did what. A merged result is a suggestion: nothing may change a task's status from it alone.
 

@@ -7,6 +7,7 @@ import {
   Gauge,
   GitBranch,
   GitPullRequest,
+  ListChecks,
   NotebookPen,
   RotateCw,
   Settings2,
@@ -21,6 +22,7 @@ import {
   type RailChipId,
 } from "../../../../lib/contextRail";
 import { contextPercent, severityOf } from "../../../../lib/agentSessions";
+import { StatusIcon } from "../../../../plugins/tasks/parts";
 import { isPullWorkBranch, pullAttention } from "../../../../plugins/github-prs/logic";
 import type { RailValue } from "./RailContext";
 import { Dot } from "./ui";
@@ -29,7 +31,8 @@ import { Dot } from "./ui";
  * The chips this session can show now, in rail order, before the user's
  * own choices. Sync health shows only when something needs the user, or
  * after a sync the running session has not picked up yet. The
- * feature chip needs the Build plugin. The dev servers chip needs the
+ * feature chip needs the Build plugin. The task chip needs the Tasks plugin,
+ * and a link or a project with a task tracker. The dev servers chip needs the
  * plugin and at least one configured server, and stays while a read of
  * them fails, so the failure shows. The scripts chip needs its plugin. The pull request chip needs the
  * Pull Requests plugin and a session worktree, since a pull request is
@@ -44,6 +47,10 @@ export function availableChips(rail: RailValue): RailChipId[] {
         return attentionNotices(rail.project.notices).length > 0 || rail.syncPending;
       case "feature":
         return rail.buildOn;
+      case "task": {
+        const { status } = rail.task.project.tracker;
+        return rail.tasksOn && (rail.task.link !== null || status === "chosen" || status === "failed");
+      }
       case "servers":
         return (
           rail.serversOn &&
@@ -74,6 +81,7 @@ export function chipTone(id: RailChipId, rail: RailValue): "plain" | "warn" | "b
     return severity === "danger" ? "bad" : severity === "warning" ? "warn" : "plain";
   }
   if (id === "feature" && rail.feature) return "strong";
+  if (id === "task" && rail.task.link !== null) return "strong";
   if (id === "pulls") {
     const attention = rail.pulls.list.map(pullAttention);
     if (attention.includes("bad")) return "bad";
@@ -106,7 +114,7 @@ function Label({ show, children }: { show: boolean; children: ReactNode }) {
  * The inside of a chip: an icon, a short label and, where useful, a count.
  * `showLabel` off shows the icon and count only. Git, Feature and Sync
  * health always show their text, because it is the value, not a label, as
- * does the number of a single pull request.
+ * do the key of a linked task and the number of a single pull request.
  */
 export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; rail: RailValue; showLabel?: boolean }) {
   switch (id) {
@@ -148,6 +156,27 @@ export function ChipContent({ id, rail, showLabel = true }: { id: RailChipId; ra
       ) : (
         <>Feature</>
       );
+    case "task": {
+      const { link, read } = rail.task;
+      if (link === null) {
+        return (
+          <>
+            <ListChecks size={12} aria-hidden="true" />
+            <Label show={showLabel}>No task</Label>
+          </>
+        );
+      }
+      // Only a read that worked says what the status is now.
+      const status = read?.error === null ? (read.detail?.task.status ?? null) : null;
+      return (
+        <>
+          {status === null ? <ListChecks size={12} aria-hidden="true" /> : <StatusIcon status={status} />}
+          <Label show={false}>Task </Label>
+          {link.key}
+          {status !== null && <span className="max-w-[120px] truncate text-[11px] text-text-muted">{status.name}</span>}
+        </>
+      );
+    }
     case "contexts": {
       const n = rail.project.project ? attachedContexts(rail.project.project).length : 0;
       return (

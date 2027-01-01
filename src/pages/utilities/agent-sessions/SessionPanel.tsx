@@ -147,6 +147,7 @@ export default function SessionPanel({
   agents,
   projectName,
   projectDirectory,
+  taskProjectKey = session.project,
   orchestratorScope = null,
   onOpenProject,
   onShowInProject,
@@ -184,6 +185,8 @@ export default function SessionPanel({
   /** The project's folder, or null when the session's project is not known.
    * The Context Rail shows only for a known project. */
   projectDirectory: string | null;
+  /** The local_key of the session's project, whose tasks it can be linked to. An older session names its project by name. */
+  taskProjectKey?: string;
   /** For an orchestrator run, the name of what the orchestrator works on.
    * A run works in Automatic's own folder and may cover several projects, so
    * this name stands in for the project's, Changes is hidden, and Skills
@@ -1072,6 +1075,12 @@ export default function SessionPanel({
       agent={session.agent}
       directory={projectDirectory}
       worktree={ownBranch !== null ? { branch: ownBranch, folder: session.folder } : null}
+      task={
+        // The engine refuses a link for an orchestrator's run.
+        orchestratorScope === null
+          ? { projectKey: taskProjectKey, projectName, sessionTitle: session.title ?? "New session", link: session.taskLink ?? null }
+          : undefined
+      }
       repositories={session.repositories}
       turnActive={turnRunning}
       running={running}

@@ -1,6 +1,7 @@
 /** The rules of the task screens. Nothing here reads or stores anything. */
 
 import { relativeTime } from "../../pages/workspace/projects/helpers";
+import { isTaskKey } from "./sessionLogic";
 import type { Task, TaskComment, TaskDetail, TaskErrorKind, TaskList, TaskPriority, TaskStatusKind } from "./types";
 
 export type TaskView = "mine" | "cycle" | "open";
@@ -12,7 +13,7 @@ export const TASK_VIEWS: { value: TaskView; label: string }[] = [
 ];
 
 export interface TaskGroup {
-  kind: TaskStatusKind;
+  kind: TaskStatusKind | "out_of_step";
   title: string;
   tasks: Task[];
 }
@@ -55,17 +56,50 @@ function inView(task: Task, view: TaskView): boolean {
  * The tasks to show, grouped by the kind of their status, highest priority
  * first. A view holds open tasks only. While the user searches, the finished
  * tasks of the view that match show too, so a finished key can be found.
- * Groups with no task are left out.
+ * The tasks in `outOfStep` form a first group of their own, whatever the view:
+ * only the search applies to them. Groups with no task are left out.
  */
-export function taskGroups(tasks: readonly Task[], view: TaskView, search: string): TaskGroup[] {
-  const words = search.trim().toLowerCase();
-  const shown = tasks
-    .filter((task) => inView(task, view))
-    .filter((task) => (words === "" ? !isFinished(task) : `${task.key} ${task.title}`.toLowerCase().includes(words)))
-    .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]);
-  return GROUPS.map((group) => ({ ...group, tasks: shown.filter((task) => task.status.kind === group.kind) })).filter(
-    (group) => group.tasks.length > 0,
-  );
+export function taskGroups(
+  tasks: readonly Task[],
+  view: TaskView,
+  search: string,
+  outOfStep: { has: (id: string) => boolean } = new Set<string>(),
+): TaskGroup[] {
+  const found = tasks.filter((task) => matchesSearch(`${task.key} ${task.title}`, search)).sort(byPriority);
+  const searching = search.trim() !== "";
+  const shown = found.filter((task) => !outOfStep.has(task.id) && inView(task, view) && (searching || !isFinished(task)));
+  const groups: TaskGroup[] = [
+    { kind: "out_of_step", title: "Out of step", tasks: found.filter((task) => outOfStep.has(task.id)) },
+    ...GROUPS.map((group) => ({ ...group, tasks: shown.filter((task) => task.status.kind === group.kind) })),
+  ];
+  return groups.filter((group) => group.tasks.length > 0);
+}
+
+/** Whether `text` holds what the user typed. An empty search matches all. */
+export function matchesSearch(text: string, search: string): boolean {
+  return text.toLowerCase().includes(search.trim().toLowerCase());
+}
+
+function byPriority(a: Task, b: Task): number {
+  return PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+}
+
+/** `list` with each task once, as its newest version. A task that changes status during a read can be in the answer twice. */
+export function withUniqueTasks(list: TaskList): TaskList {
+  const byId = new Map<string, Task>();
+  for (const task of list.tasks) {
+    const known = byId.get(task.id);
+    if (known === undefined || Date.parse(task.updated_at) > Date.parse(known.updated_at)) byId.set(task.id, task);
+  }
+  return byId.size === list.tasks.length ? list : { ...list, tasks: [...byId.values()] };
+}
+
+/** The open tasks a session can be linked to that match the search: the user's own first, then by priority. */
+export function tasksToLink(tasks: readonly Task[], search: string): Task[] {
+  const others = (task: Task) => Number(task.assignee?.is_me !== true);
+  return tasks
+    .filter((task) => !isFinished(task) && isTaskKey(task.key) && matchesSearch(`${task.key} ${task.title}`, search))
+    .sort((a, b) => others(a) - others(b) || byPriority(a, b));
 }
 
 /** Which tasks the list leaves out. The counts come from the list, because the caps belong to the engine. */

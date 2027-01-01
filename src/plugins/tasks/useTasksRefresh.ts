@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { clearTasks, refreshTasks, useProjectTasks } from "./tasksStore";
+import type { SessionSummary } from "../../lib/agentSessions";
+import { sessionsKey } from "./sessionLogic";
+import { clearTasks, compareSessions, refreshTasks, useProjectTasks } from "./tasksStore";
 
 /** How often the list is read while Tasks is showing. */
 export const REFRESH_INTERVAL_MS = 60 * 1000;
@@ -42,6 +44,37 @@ export function useTasksRefresh(projectKey: string): void {
     );
     return () => clearTimeout(timer);
   }, [projectKey, until]);
+}
+
+/**
+ * Keeps the comparison of the project's tasks with its sessions fresh while
+ * mounted: after each read of the list, and when a session's link, archive
+ * state or work state changes. `sessions` null compares nothing.
+ */
+export function useComparison(projectKey: string, sessions: readonly SessionSummary[] | null): void {
+  const { list, epoch } = useProjectTasks(projectKey);
+  const readAt = list?.fetched_at ?? null;
+  const seen = sessions === null ? null : sessionsKey(sessions);
+  useEffect(() => {
+    if (readAt !== null && seen !== null) void compareSessions(projectKey);
+  }, [projectKey, epoch, readAt, seen]);
+}
+
+/** How long a comparison can run before the screen says so. Most are quicker, and a line that flashes each minute would move the list. */
+const SLOW_MS = 1000;
+
+/** Whether `running` has been true for over a second. */
+export function useSlow(running: boolean): boolean {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!running) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [running]);
+  return running && slow;
 }
 
 /** Drops every list while the Tasks plugin is off. The areas, and their timers, are gone by then. */

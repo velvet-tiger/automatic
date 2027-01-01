@@ -14,7 +14,7 @@ import {
   Siren,
   type LucideIcon,
 } from "lucide-react";
-import { UI2_BOX, UI2_BUTTON, UI2_PRIMARY_BUTTON } from "../../lib/ui2Classes";
+import { UI2_BOX, UI2_BUTTON, UI2_PRIMARY_BUTTON, UI2_ROW_BUTTON } from "../../lib/ui2Classes";
 import { PRIORITY_LABEL } from "./logic";
 import type { TaskPriority, TaskStatus, TaskStatusKind } from "./types";
 
@@ -23,6 +23,8 @@ export const SECTION_LABEL =
 export const BOX = `bg-bg-input border border-border-strong/40 rounded-lg ${UI2_BOX}`;
 export const BUTTON = `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] border border-border-strong/40 text-text-base hover:bg-surface-hover disabled:opacity-40 whitespace-nowrap ${UI2_BUTTON}`;
 export const PRIMARY_BUTTON = `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] bg-brand hover:bg-brand-hover text-white disabled:opacity-40 whitespace-nowrap ${UI2_PRIMARY_BUTTON}`;
+/** A button inside a row. */
+export const SMALL_BUTTON = `inline-flex shrink-0 items-center gap-1 px-2 py-0.5 rounded-[5px] text-[11px] border border-border-strong/40 bg-bg-input text-text-base hover:bg-surface-hover disabled:opacity-40 whitespace-nowrap ${UI2_ROW_BUTTON}`;
 export const ICON_BUTTON =
   "p-1.5 rounded-md text-text-muted hover:text-text-base hover:bg-surface-hover disabled:opacity-40 disabled:hover:bg-transparent";
 /** A row of the list or the table, open or not. */

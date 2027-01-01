@@ -1,4 +1,17 @@
-import type { KeyAccount, Task, TaskComment, TaskDetail, TaskError, TaskErrorKind, TaskList, TaskStatusKind, TaskTracker } from "./types";
+import type { TaskLink } from "../../lib/agentSessions";
+import type {
+  KeyAccount,
+  SessionTaskLink,
+  Task,
+  TaskComment,
+  TaskDetail,
+  TaskError,
+  TaskErrorKind,
+  TaskList,
+  TaskSessions,
+  TaskStatusKind,
+  TaskTracker,
+} from "./types";
 
 /** Names a team could choose. None of them says what kind the status is. */
 export const STATUS_NAMES: Readonly<Record<TaskStatusKind, string>> = {
@@ -53,3 +66,16 @@ export function keyAccount(id: string, label = "Acme", over: Partial<KeyAccount>
 }
 
 export const TRACKER: TaskTracker = { tracker: "linear", account: "acc-1", project: { id: "p1", name: "Storefront" } };
+
+/** A link to the task `key` of {@link task}, made with {@link TRACKER}. */
+export function link(key: string, over: Partial<TaskLink> = {}): TaskLink {
+  return { tracker: "linear", account: TRACKER.account, taskId: `id-${key}`, key, ...over };
+}
+
+export function sessionLink(sessionId: string, key: string, over: Partial<SessionTaskLink> = {}): SessionTaskLink {
+  return { sessionId, link: link(key), archived: false, work: null, mergedAt: null, ...over };
+}
+
+export function taskSessions(over: Partial<TaskSessions> = {}): TaskSessions {
+  return { outOfStep: [], links: [], withoutTask: [], ...over };
+}

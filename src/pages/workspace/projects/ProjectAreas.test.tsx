@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
-import { taskList, TRACKER } from "../../../plugins/tasks/fixtures";
+import { detailOf, link, task, taskList, taskSessions, TRACKER } from "../../../plugins/tasks/fixtures";
 import { clearTasks } from "../../../plugins/tasks/tasksStore";
 import { refreshPlugins } from "../../../plugins/usePlugin";
 import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
@@ -103,7 +103,7 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
 });
 
 /** Set the Enable agents setting, the Dev Servers, GitHub, Git, Scripts and Tasks plugins, and load them. */
-async function setAgents(enabled: boolean, servers = false, pulls = false, git = false, scripts = false, tasks = false) {
+async function setAgents(enabled: boolean, servers = false, pulls = false, git = false, scripts = false, tasks = false, over: Record<string, unknown> = {}) {
   mockInvoke({
     read_project_task_tracker: tasks ? TRACKER : null,
     list_project_tasks: taskList([]),
@@ -116,6 +116,9 @@ async function setAgents(enabled: boolean, servers = false, pulls = false, git =
       { id: "scripts", enabled: scripts },
       { id: "tasks", enabled: tasks },
     ],
+    project_task_sessions: taskSessions(),
+    agent_session_list: [],
+    ...over,
   });
   await act(() => loadAgentSessionsEnabled());
   await act(() => refreshPlugins());
@@ -189,6 +192,58 @@ describe("the Tasks area", () => {
     });
     expect(screen.queryByRole("button", { name: "Tasks" })).toBeNull();
     expect(taskCalls()).toEqual([]);
+  });
+
+  describe("with sessions", () => {
+    const LINKED = task("SHOP-142", "started", { title: "Fix the cart" });
+    const WAITING = task("SHOP-7", "to_do", { title: "Add a coupon" });
+    const list = {
+      list_project_tasks: taskList([LINKED, WAITING]),
+      read_project_task: (args?: Record<string, unknown>) => detailOf(args?.taskId === WAITING.id ? WAITING : LINKED),
+    };
+    const openTask = async (title: string) => {
+      fireEvent.click(await screen.findByText(title));
+      return within((await screen.findByRole("region", { name: "Sessions" })).parentElement!);
+    };
+
+    beforeEach(() => {
+      resetAgentSessionsEnabledForTests();
+      localStorage.clear();
+      provider.projectFilter = "key-a";
+      provider.open.mockReset();
+      provider.startDraft.mockReset();
+      sessions = [running({ taskLink: link("SHOP-142") })];
+    });
+    afterEach(() => {
+      sessions = [];
+    });
+
+    it("starts a session from a task with its link and no text of its own", async () => {
+      await setAgents(true, false, false, false, false, true, list);
+      const onOpenArea = renderAreas({ area: "tasks" });
+      const detail = await openTask("Add a coupon");
+      fireEvent.click(detail.getByRole("button", { name: "Start session" }));
+      expect(provider.startDraft).toHaveBeenCalledWith("key-a", "", link("SHOP-7"));
+      expect(onOpenArea).toHaveBeenCalledWith("sessions");
+    });
+
+    it("opens a linked session", async () => {
+      await setAgents(true, false, false, false, false, true, list);
+      const onOpenArea = renderAreas({ area: "tasks" });
+      const detail = await openTask("Fix the cart");
+      fireEvent.click(detail.getByRole("button", { name: "Open session" }));
+      await waitFor(() => expect(provider.open).toHaveBeenCalledWith("s1"));
+      expect(onOpenArea).toHaveBeenCalledWith("sessions");
+    });
+
+    it("still shows links with agents off, and nothing that needs an agent", async () => {
+      await setAgents(false, false, false, false, false, true, { ...list, agent_session_list: sessions });
+      renderAreas({ area: "tasks", sessions: null });
+      const detail = await openTask("Fix the cart");
+      expect(await detail.findByText("Fix")).toBeInTheDocument();
+      expect(detail.getByRole("button", { name: /^Unlink/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^(Open|Start) session/ })).toBeNull();
+    });
   });
 });
 

@@ -12,6 +12,7 @@ import { PullPanel } from "./PullPanel";
 import { ScriptsPanel } from "./ScriptsPanel";
 import { ServersPanel } from "./ServersPanel";
 import { SyncPanel } from "./SyncPanel";
+import { TaskPanel } from "./TaskPanel";
 import { UsagePanel } from "./UsagePanel";
 
 /** One rail panel: its heading, body, footer line, and the project tab its link opens. */
@@ -46,6 +47,11 @@ export const PANELS: Record<RailChipId, PanelSpec> = {
     title: "Feature",
     Body: FeaturePanel,
     footer: () => "Build plugin",
+  },
+  task: {
+    title: "Task",
+    Body: TaskPanel,
+    footer: () => "From Linear",
   },
   contexts: {
     title: "Contexts",

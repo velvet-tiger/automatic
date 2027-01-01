@@ -12,7 +12,9 @@ import { loadAgentMapEnabled, resetAgentMapEnabledForTests } from "./lib/agentMa
 import { resetSessionColumnWidthsForTests } from "./lib/useSessionColumnWidths";
 import { refreshPlugins, resetPluginsForTests } from "./plugins/usePlugin";
 import { clearTasks, projectTasks, refreshTasks } from "./plugins/tasks/tasksStore";
-import { task, taskList } from "./plugins/tasks/fixtures";
+import { link, task, taskList } from "./plugins/tasks/fixtures";
+import { requestShowTask } from "./plugins/tasks/showTask";
+import { changeLink, forgetLastLink } from "./plugins/tasks/taskLinks";
 import type { ScopeKeysState } from "./lib/sessionScope";
 import { LAST_AREAS_STORAGE_KEY } from "./lib/projectAreas";
 import { INBOX_STORAGE_KEY } from "./plugins/github-prs/inboxStore";
@@ -303,6 +305,20 @@ describe("App Workspace navigation", () => {
     expect(screen.getByText("tasks project: none")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "back to tasks" }));
     expect(screen.getByRole("heading", { name: "Integrations page" })).toBeInTheDocument();
+  });
+
+  it("opens a project's Tasks area when a session asks for its task, and offers Undo for a link", async () => {
+    mockInvoke({ ...appRoutes(false, false, true), list_app_plugins: [{ id: "tasks", enabled: true }] });
+    await act(() => refreshPlugins());
+    render(<App />);
+    await screen.findByTestId("projects");
+    await openFromTree("key-b");
+    act(() => requestShowTask({ project: "key-a", taskId: "t1" }));
+    await waitFor(() => expect(projects()).toHaveAttribute("data-key", "key-a"));
+    expect(projects()).toHaveAttribute("data-area", "tasks");
+    await act(() => changeLink({ id: "s1", title: "My session" }, null, link("A-1")));
+    expect(screen.getByText("“My session” linked to A-1")).toBeInTheDocument();
+    act(() => forgetLastLink());
   });
 
   it("offers no way back to Tasks once the plugin is off, and drops the tasks it read", async () => {

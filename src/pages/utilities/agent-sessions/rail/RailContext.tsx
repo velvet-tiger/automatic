@@ -5,8 +5,9 @@ import type { McpConnectionStatus } from "../../../../components/McpConnectionBa
 import type { DevServerStatus } from "../../../../plugins/dev-servers/types";
 import type { ScriptList } from "../../../../plugins/scripts/types";
 import type { Feature } from "../../../../plugins/build/Features";
-import { FULL_USAGE_SUPPORT, type AgentId, type SessionRepository, type SessionUsage, type UsageSupport } from "../../../../lib/agentSessions";
+import { FULL_USAGE_SUPPORT, type AgentId, type SessionRepository, type SessionUsage, type TaskLink, type UsageSupport } from "../../../../lib/agentSessions";
 import { usePlugin } from "../../../../plugins/usePlugin";
+import { useSessionTask, type SessionTask } from "../../../../plugins/tasks/useSessionTask";
 import { useInboxState } from "../../../../plugins/github-prs/inboxStore";
 import { pullsForBranch } from "../../../../plugins/github-prs/logic";
 import type { PullSummary } from "../../../../plugins/github-prs/types";
@@ -82,6 +83,10 @@ export interface RailValue {
   feature: Feature | null;
   /** Pick the feature this session works on. Remembered for the session. */
   chooseFeature: (featureId: string) => void;
+  /** True when the Tasks plugin is on and the session can have a task. An orchestrator run cannot. */
+  tasksOn: boolean;
+  /** The tracker task the session is linked to. */
+  task: SessionTask;
   /** True when the Dev Servers plugin is on. */
   serversOn: boolean;
   servers: Loaded<DevServerStatus[]>;
@@ -157,6 +162,8 @@ export interface RailProviderProps {
   /** The project's folder, or null when the project is not known. Null reads nothing and shows no rail. */
   directory: string | null;
   worktree: { branch: string; folder: string } | null;
+  /** The session's place in Tasks. Missing where it cannot be linked to a task, such as an orchestrator run. */
+  task?: { projectKey: string; projectName: string; sessionTitle: string; link: TaskLink | null };
   /** See {@link RailValue.repositories}. */
   repositories?: readonly SessionRepository[];
   /** The agent is working on a turn. The rail reads again when a turn ends. */
@@ -218,6 +225,9 @@ export function RailProvider(props: RailProviderProps) {
   const serversOn = usePlugin("dev-servers");
   const scriptsOn = usePlugin("scripts");
   const pullsOn = usePlugin("github_prs");
+  const tasksPlugin = usePlugin("tasks");
+  const tasksOn = enabled && tasksPlugin && props.task !== undefined;
+  const task = useSessionTask(props.task ?? { projectKey, projectName: "", sessionTitle: "", link: null }, tasksOn);
   const repositories = props.repositories ?? NO_REPOSITORIES;
   const several = repositories.length > 0;
   const pulls = useSessionPulls(projectKey, pullsOn ? props.worktree?.branch ?? null : null, repositories);
@@ -306,6 +316,8 @@ export function RailProvider(props: RailProviderProps) {
             setFeatureChoice(featureId);
             saveFeatureChoice(sessionId, featureId);
           },
+          tasksOn,
+          task,
           serversOn,
           servers,
           reloadServers,

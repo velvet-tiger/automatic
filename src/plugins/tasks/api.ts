@@ -1,6 +1,7 @@
 /** The task commands, with every failure as a `TaskError`. */
 
 import { invoke } from "@tauri-apps/api/core";
+import type { TaskLink } from "../../lib/agentSessions";
 import type {
   KeyAccount,
   KeyAccounts,
@@ -9,7 +10,9 @@ import type {
   TaskDetail,
   TaskError,
   TaskErrorKind,
+  TaskFacts,
   TaskList,
+  TaskSessions,
   TaskTracker,
 } from "./types";
 
@@ -70,3 +73,10 @@ export const writeTracker = (project: string, tracker: TaskTracker | null) =>
   call<void>("save_project_task_tracker", { project, tracker });
 export const listTasks = (project: string) => call<TaskList>("list_project_tasks", { project });
 export const readTask = (project: string, taskId: string) => call<TaskDetail>("read_project_task", { project, taskId });
+/** Compare `tasks`, read with `account`, with the project's sessions. Reads git, so it can take a while. */
+export const compareTasks = (project: string, account: string, tasks: readonly TaskFacts[]) =>
+  call<TaskSessions>("project_task_sessions", { project, account, tasks });
+
+/** Link a session to a task in place of any other, or unlink it with null. Rejects with the engine's sentence. */
+export const setSessionTask = (sessionId: string, taskLink: TaskLink | null) =>
+  invoke<void>("agent_session_set_task", { sessionId, taskLink });

@@ -71,6 +71,8 @@ import DevServersOverview from "./plugins/dev-servers/DevServersOverview";
 import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import PullRequests from "./plugins/github-prs/PullRequests";
 import { InboxPoller } from "./plugins/github-prs/useInboxPoller";
+import { onShowTaskRequested } from "./plugins/tasks/showTask";
+import { TaskLinkToast } from "./plugins/tasks/TaskLinkToast";
 import { useForgetTasksWhenOff } from "./plugins/tasks/useTasksRefresh";
 import { InboxTaskLog } from "./plugins/github-prs/InboxTaskLog";
 import { clearInbox } from "./plugins/github-prs/inboxStore";
@@ -594,6 +596,10 @@ function App() {
     openProject(projectKey, area, tab ?? null);
   };
 
+  // A session's Task panel asks for its task. Runs after every render, because
+  // `openProjectArea` is a new function each time.
+  useEffect(() => onShowTaskRequested(({ project }) => openProjectArea(project, "tasks")));
+
   /** Open a project on its Servers area, with one dev server shown. */
   const openProjectServer = (projectKey: string, serverId: string) => {
     openProject(projectKey, "servers", null);
@@ -832,6 +838,7 @@ function App() {
     <RightPanelShortcut />
     <AnalyticsBootstrap />
     <Snowfall />
+    {tasksEnabled && <TaskLinkToast />}
     {githubPrsEnabled && <InboxPoller />}
     {githubPrsEnabled && <InboxTaskLog />}
     <NewSessionShortcut enabled={sessionsColumnShown} />

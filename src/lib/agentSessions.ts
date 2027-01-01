@@ -2237,6 +2237,7 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * asks before it acts. `plan` is the agent's plan; null is its Default plan.
  * `labels.title` names the session instead of its first message, and
  * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
+ * `labels.taskLink` is the tracker task it is for.
  * `workType` is the id of the work type whose instructions the session gets;
  * null adds none, not even the user's own for General.
  * `set` starts it in a folder {@link createSessionSet} made, instead of `worktree`.
@@ -2249,7 +2250,7 @@ export function startSession(
   permissionMode: PermissionMode = DEFAULT_MODE,
   worktree: { folder: string; branch: string; startBranch?: string | null } | null = null,
   plan: string | null = null,
-  labels: { title?: string; externalRef?: string } = {},
+  labels: { title?: string; externalRef?: string; taskLink?: TaskLink | null } = {},
   workType: string | null = null,
   set: SessionSet | null = null,
 ): Promise<string> {
@@ -2266,6 +2267,7 @@ export function startSession(
     worktree,
     title: labels.title ?? null,
     externalRef: labels.externalRef ?? null,
+    taskLink: labels.taskLink ?? null,
     workType,
   });
 }

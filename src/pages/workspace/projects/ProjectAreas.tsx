@@ -1,5 +1,5 @@
 import { useCallback, useMemo, type ComponentProps } from "react";
-import { isSetAside, mostUrgentState, savedDraft, sessionState, sessionsForProject, type SessionSummary } from "../../../lib/agentSessions";
+import { isSetAside, mostUrgentState, savedDraft, sessionState, sessionsForProject, type SessionSummary, type TaskLink } from "../../../lib/agentSessions";
 import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import { appendToMessage, type ProjectEditorTab } from "../../../lib/contextRail";
 import { shownArea, type ProjectArea } from "../../../lib/projectAreas";
@@ -7,10 +7,11 @@ import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
 import ServersPanel from "../../../plugins/dev-servers/ServersPanel";
 import ScriptsPanel from "../../../plugins/scripts/ScriptsPanel";
 import PullRequests from "../../../plugins/github-prs/PullRequests";
-import TasksArea from "../../../plugins/tasks/TasksArea";
+import TasksArea, { type AreaSessions } from "../../../plugins/tasks/TasksArea";
 import { usePlugin } from "../../../plugins/usePlugin";
 import AgentSessions from "../../utilities/AgentSessions";
 import { useAgentSessions } from "../../utilities/agent-sessions/AgentSessionsProvider";
+import { useSessionList } from "../../utilities/agent-sessions/useSessionList";
 import SessionListLayout from "../../utilities/agent-sessions/SessionListLayout";
 import AreaSwitcher from "./AreaSwitcher";
 import GitArea from "./git/GitArea";
@@ -183,6 +184,28 @@ export default function ProjectAreas({
       </div>
     ) : undefined;
 
+  // With agents off App reads no sessions. Their links still show in Tasks.
+  const { sessions: savedSessions, error: savedSessionsError } = useSessionList(shown === "tasks" && setting === false);
+  const areaSessions = useMemo((): AreaSessions => {
+    const all = setting === false ? savedSessions : sessions;
+    const list = all === null || projectKey === null ? null : sessionsForProject(all, projectKey, projectName);
+    if (agentsEnabled !== true || projectKey === null) return { list, error: setting === false ? savedSessionsError : null, agentsOn: false };
+    return {
+      list,
+      agentsOn: true,
+      open: (id) => {
+        void openSession(id);
+        onOpenArea("sessions");
+      },
+      start:
+        newSessionBlocked === null
+          ? (link: TaskLink) => {
+              startDraft(projectKey, "", link);
+              onOpenArea("sessions");
+            }
+          : undefined,
+    };
+  }, [setting, savedSessions, savedSessionsError, sessions, projectKey, projectName, agentsEnabled, newSessionBlocked, openSession, startDraft, onOpenArea]);
   const tasksArea =
     shown === "tasks" && projectKey !== null ? (
       <div className="h-full overflow-hidden">
@@ -193,6 +216,7 @@ export default function ProjectAreas({
           projectKey={projectKey}
           projectName={projectName}
           onOpenIntegrations={onManageLinearKeys}
+          sessions={areaSessions}
         />
       </div>
     ) : undefined;

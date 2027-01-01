@@ -1,19 +1,37 @@
 import { useEffect, useState } from "react";
+import type { SessionSummary, TaskLink } from "../../lib/agentSessions";
 import { BUTTON } from "./parts";
 import { TaskSetup } from "./TaskSetup";
 import { TasksView } from "./TasksView";
 import { loadTracker, useProjectTasks } from "./tasksStore";
+
+/** The project's sessions, for the task screens. */
+export interface AreaSessions {
+  /** The project's sessions, archived ones included. Null while they are not known. */
+  list: readonly SessionSummary[] | null;
+  /** Why the sessions could not be read. */
+  error?: string | null;
+  agentsOn: boolean;
+  /** Shows a session. Missing while agents are off. */
+  open?: (sessionId: string) => void;
+  /** Opens the new session screen for a task. Missing while the project cannot take a session. */
+  start?: (link: TaskLink) => void;
+}
+
+const NO_SESSIONS: AreaSessions = { list: null, agentsOn: false };
 
 /** A project's Tasks area: its tasks, or the setup screen while no tracker is chosen. */
 export default function TasksArea({
   projectKey,
   projectName,
   onOpenIntegrations,
+  sessions = NO_SESSIONS,
 }: {
   projectKey: string;
   projectName: string;
   /** Shows where Linear API keys are managed. */
   onOpenIntegrations: () => void;
+  sessions?: AreaSessions;
 }) {
   const { tracker } = useProjectTasks(projectKey);
   const [editing, setEditing] = useState(false);
@@ -51,6 +69,7 @@ export default function TasksArea({
       key={`${chosen.account} ${chosen.project.id}`}
       projectKey={projectKey}
       tracker={chosen}
+      sessions={sessions}
       onOpenSettings={() => setEditing(true)}
       onOpenIntegrations={onOpenIntegrations}
     />
