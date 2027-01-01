@@ -73,6 +73,12 @@ export interface Integration {
   update: IntegrationUpdate | null;
 }
 
+/** The id of Linear's integration in the library. Tasks reads Linear with an API key, with or without it. */
+export const LINEAR_ID = "linear";
+
+/** Tells Linear's browser sign-in from the API key that Tasks needs. */
+export const LINEAR_SIGN_IN_NOTE = "Agents use this sign-in through Linear's MCP server. It does not work for Tasks.";
+
 /** Whether the integration only works with a connected account. */
 export function needsAccount(item: Integration): boolean {
   return item.sign_in.some((option) => option.method === "mcp_oauth");

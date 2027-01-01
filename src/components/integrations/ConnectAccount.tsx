@@ -4,6 +4,8 @@ import { adoptServer, cancelSignIn, connectAccount, connectTarget, useSignIns } 
 import {
   freeAccountName,
   joinWords,
+  LINEAR_ID,
+  LINEAR_SIGN_IN_NOTE,
   projectsWaitingForAccount,
   requestedPermissions,
   serverHost,
@@ -127,6 +129,7 @@ export function ConnectAccount({
   return (
     <div className={`rounded-lg border border-border-strong/40 bg-bg-input/40 p-4 space-y-3 ${UI2_BOX}`}>
       <p className="text-[13px] font-medium text-text-base">Connect your {item.name} account</p>
+      {item.id === LINEAR_ID && <p className="text-[12px] leading-relaxed text-text-muted">{LINEAR_SIGN_IN_NOTE}</p>}
       {canAdopt && (
         <div role="tablist" aria-label="How to connect" className={`inline-flex gap-1 p-1 bg-bg-sidebar rounded-lg ${UI2_TABS}`}>
           {METHODS.map(({ id, label: name }) => (

@@ -7,6 +7,7 @@ import { newSessionBlockedReason } from "../../../lib/workspaceSessions";
 import ServersPanel from "../../../plugins/dev-servers/ServersPanel";
 import ScriptsPanel from "../../../plugins/scripts/ScriptsPanel";
 import PullRequests from "../../../plugins/github-prs/PullRequests";
+import TasksArea from "../../../plugins/tasks/TasksArea";
 import { usePlugin } from "../../../plugins/usePlugin";
 import AgentSessions from "../../utilities/AgentSessions";
 import { useAgentSessions } from "../../utilities/agent-sessions/AgentSessionsProvider";
@@ -32,11 +33,13 @@ interface ProjectAreasProps {
   /**
    * The area chosen for the project. Sessions shows only while agents are
    * on, Servers only while the Dev Servers plugin is on, Scripts only while
-   * the Scripts plugin is on, Pull Requests only while the GitHub plugin is on, and Git only while the Git plugin is on.
+   * the Scripts plugin is on, Pull Requests only while the GitHub plugin is on, Git only while the Git plugin is on, and Tasks only while the Tasks plugin is on.
    */
   area: ProjectArea;
   /** Show `area` for this project. A Settings `tab` opens that editor tab. */
   onOpenArea: (area: ProjectArea, tab?: ProjectEditorTab) => void;
+  /** Shows where Linear API keys are managed, with a way back to this project's Tasks. */
+  onManageLinearKeys: () => void;
   /** The dev server to show in the Servers area, once. */
   initialServerId?: string | null;
   onInitialServerConsumed?: () => void;
@@ -54,7 +57,8 @@ interface ProjectAreasProps {
  * its Sessions area (the project's agent sessions), its Servers area (the
  * project's dev servers), its Scripts area (the project's commands), its
  * Pull Requests area (the GitHub pull requests
- * tagged with the project) or its Git area (the project's repository). A
+ * tagged with the project), its Tasks area (the project's tasks in its
+ * tracker, while the Tasks plugin is on) or its Git area (the project's repository). A
  * switcher beside the title moves between them. Sessions is in it while
  * agents are on, Servers while the Dev Servers plugin is on, Scripts while
  * the Scripts plugin is on, Pull Requests
@@ -77,6 +81,7 @@ export default function ProjectAreas({
   readOnly,
   area,
   onOpenArea,
+  onManageLinearKeys,
   initialServerId,
   onInitialServerConsumed,
   onOpenServer,
@@ -100,7 +105,10 @@ export default function ProjectAreas({
   const pluginScripts = usePlugin("scripts");
   // Nor a Scripts area.
   const scriptsEnabled = projectKey !== null && pluginScripts;
-  const shown = shownArea(area, agentsEnabled, serversEnabled, pullsEnabled, gitEnabled, scriptsEnabled);
+  const pluginTasks = usePlugin("tasks");
+  // Nor a Tasks area.
+  const tasksEnabled = projectKey !== null && pluginTasks;
+  const shown = shownArea(area, agentsEnabled, serversEnabled, pullsEnabled, gitEnabled, scriptsEnabled, tasksEnabled);
 
   const state = useMemo(() => {
     if (sessions === null || projectKey === null || agentsEnabled !== true) return null;
@@ -111,13 +119,14 @@ export default function ProjectAreas({
   const areas = useMemo(() => {
     const list: ProjectArea[] = [];
     if (agentsEnabled === true) list.push("sessions");
+    if (tasksEnabled) list.push("tasks");
     list.push("settings");
     if (serversEnabled) list.push("servers");
     if (scriptsEnabled) list.push("scripts");
     if (pullsEnabled) list.push("pulls");
     if (gitEnabled) list.push("git");
     return list;
-  }, [agentsEnabled, serversEnabled, scriptsEnabled, pullsEnabled, gitEnabled]);
+  }, [agentsEnabled, serversEnabled, scriptsEnabled, pullsEnabled, gitEnabled, tasksEnabled]);
 
   const switcher =
     areas.length > 1 ? (
@@ -171,6 +180,20 @@ export default function ProjectAreas({
     shown === "pulls" && pullsScope !== undefined ? (
       <div className="flex h-full overflow-hidden">
         <PullRequests scope={pullsScope} onOpenSession={onOpenSession} />
+      </div>
+    ) : undefined;
+
+  const tasksArea =
+    shown === "tasks" && projectKey !== null ? (
+      <div className="h-full overflow-hidden">
+        {/* Screen readers only. The page shows no title row. */}
+        <h1 className="sr-only">{projectName}</h1>
+        <TasksArea
+          key={projectKey}
+          projectKey={projectKey}
+          projectName={projectName}
+          onOpenIntegrations={onManageLinearKeys}
+        />
       </div>
     ) : undefined;
 
@@ -237,7 +260,7 @@ export default function ProjectAreas({
       <ProjectEditor
         {...editorProps}
         topBarAccessory={switcher}
-        areaContent={sessionsArea ?? serversArea ?? scriptsArea ?? pullsArea ?? gitArea}
+        areaContent={sessionsArea ?? tasksArea ?? serversArea ?? scriptsArea ?? pullsArea ?? gitArea}
         serversAreaShown={serversArea !== undefined}
         onShowAgentSessions={agentsEnabled === true ? () => onOpenArea("sessions") : undefined}
         onSendToAgent={sendToAgent}

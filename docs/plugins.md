@@ -314,6 +314,29 @@ Scripts (`src-tauri/src/plugins/scripts/`, `src/plugins/scripts/`) lists the com
 
 **Agents** read the list with the `automatic_list_scripts` MCP tool. It leaves out hidden scripts, covers only the folder's own project, runs nothing, and is refused while the plugin is off. Scripts run with the terminal's Node, not the version chosen by "Use nvm for Dev Servers".
 
+## Tasks
+
+The Tasks plugin adds a **Tasks** area to each project. It shows the project's Linear tasks in a list or a table, and is read-only. It is off by default. While it is off, nothing is read from Linear.
+
+**Where the code is**
+
+- `src-tauri/src/core/tasks/`: the reads, and which Linear project a project uses.
+- `src-tauri/src/core/integrations/api_keys.rs`: the accounts and their keys.
+- `src/plugins/tasks/`: the screens. `tasksStore.ts` decides when to read.
+- `src/components/integrations/LinearKeys.tsx`: adding, replacing and removing a key.
+
+**Keys are managed in Library > Integrations**, with the plugin on or off. Linear always has one row there. While Linear's integration is not in the library, or the user has not added it, the app supplies the row. The key is separate from Linear's browser sign-in, which agents use through Linear's MCP server. Removing one leaves the other.
+
+**Rules to keep**
+
+- Tasks are held in memory only. Nothing about a task is written to disk or browser storage. Only the last layout, List or Table, is saved.
+- A failed read keeps the last list, with its age and the reason. It never shows as an empty list.
+- Automatic reads when Tasks opens, when the window gets focus, on Refresh, and every minute while Tasks shows. It does not read before a rate limit ends. After a keychain failure, only the user starts the next read, because a read can show the keychain dialog again.
+- An answer for a tracker, account or key that is no longer in use is dropped.
+- `integrations-changed` is sent when a key command fails too. It may only reload the list of accounts.
+- A key exists in the screens only as the value of one password field. Never put it in React state, a store, a log, an error or a URL. `toTaskError` replaces every error it does not know, because Tauri's own text can repeat an argument.
+- Task text is untrusted. Show it with `LimitedMarkdown` and `webLinksOnly`: no raw HTML, no images loaded, and links only to `http` and `https`, in the system browser. The app's CSP allows remote images, so this component is the only barrier.
+
 ## Dev Servers: Node version selection
 
 Dev Servers run `npm`, `pnpm` or `yarn` directly, with the `PATH` captured once at startup by `src-tauri/src/path_env.rs`. That `PATH` comes from the user's login shell in their home directory. It does not follow a project's `.nvmrc`.

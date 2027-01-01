@@ -206,6 +206,7 @@ fn bundled_plugins() -> Vec<PluginManifest> {
         crate::plugins::github_prs::manifest(),
         crate::plugins::maildev::manifest(),
         crate::plugins::scripts::manifest(),
+        crate::plugins::tasks::manifest(),
     ]
 }
 
@@ -968,6 +969,19 @@ mod tests {
         let git = bundled_plugins().into_iter().find(|m| m.id == "git").expect("the git plugin is bundled");
         assert!(!git.enabled_by_default);
         assert!(git.tool.is_none() && git.skills.is_empty() && git.rules.is_empty() && git.mcp_servers.is_empty());
+    }
+
+    /// Tasks reads a tracker over the network, so nobody gets it unasked.
+    #[test]
+    fn the_tasks_plugin_is_bundled_and_off_by_default() {
+        with_temp_home(|_| {
+            let tasks = list_app_plugins().expect("plugins").into_iter().find(|p| p.manifest.id == "tasks");
+            let tasks = tasks.expect("the tasks plugin is bundled");
+            assert!(!tasks.manifest.enabled_by_default && !tasks.enabled);
+            let manifest = tasks.manifest;
+            assert!(manifest.tool.is_none() && manifest.skills.is_empty());
+            assert!(manifest.rules.is_empty() && manifest.mcp_servers.is_empty());
+        });
     }
 
     /// A startup after a library upgrade force-writes every bundled rule

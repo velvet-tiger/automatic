@@ -14,6 +14,7 @@ const LABELS: Readonly<Record<SwitcherArea, string>> = {
   sessions: "Sessions",
   map: "Map",
   projects: "Projects",
+  tasks: "Tasks",
   settings: "Settings",
   servers: "Servers",
   scripts: "Scripts",

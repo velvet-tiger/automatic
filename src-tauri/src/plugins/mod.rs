@@ -5,3 +5,4 @@ pub mod git;
 pub mod github_prs;
 pub mod maildev;
 pub mod scripts;
+pub mod tasks;

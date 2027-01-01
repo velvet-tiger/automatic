@@ -35,6 +35,14 @@ describe("ConnectAccount", () => {
     resetSignIns();
   });
 
+  it("tells Linear's sign-in from the API key that Tasks needs, and says it for no other app", () => {
+    const { close } = show(integration({ id: "linear" }));
+    expect(screen.getByText(/It does not work for Tasks/)).toBeInTheDocument();
+    close();
+    show(integration({ id: "notion", name: "Notion" }));
+    expect(screen.queryByText(/It does not work for Tasks/)).toBeNull();
+  });
+
   it("signs in with the typed name, waits for the browser, and lets the screens read again", async () => {
     const { signIn } = pending();
     const { onConnected } = show();

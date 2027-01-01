@@ -17,6 +17,7 @@ use crate::core::run_blocking;
 
 use super::settings::projects_using_account;
 use super::types::TaskError;
+use rate_limit::Waits;
 
 /// The integration every Linear account belongs to.
 const INTEGRATION: &str = "linear";
@@ -77,10 +78,13 @@ pub async fn replace_api_key(
 /// projects that use it stay, so the next read of their tasks says that the
 /// account is missing.
 ///
+/// Needs no [`LinearClient`]: a connection that cannot be set up must not
+/// keep a credential in place.
+///
 /// It can wait for a keychain dialog, so do not call it on an async thread.
-pub fn remove_api_key(client: &LinearClient, id: &str) -> Result<RemovedKeyAccount, TaskError> {
+pub fn remove_api_key(id: &str) -> Result<RemovedKeyAccount, TaskError> {
     integrations::remove_key_account(id)?;
-    client.forget_wait(id);
+    Waits::shared().clear(id);
     // After the key is gone: a project list that cannot be read must not keep
     // a credential in place.
     Ok(match projects_using_account(id) {

@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
+import { invokeMock, mockInvoke, resetInvokeMock } from "../../../test/tauriMock";
 import { loadAgentSessionsEnabled, resetAgentSessionsEnabledForTests } from "../../../lib/agentSessionsSetting";
+import { clearTasks } from "../../../plugins/tasks/tasksStore";
 import { refreshPlugins } from "../../../plugins/usePlugin";
 import { resetSessionColumnWidthsForTests } from "../../../lib/useSessionColumnWidths";
 import { EMPTY_DRAFT, saveDraft, type SessionSummary } from "../../../lib/agentSessions";
@@ -100,15 +101,18 @@ const running = (over: Partial<SessionSummary>): SessionSummary => ({
   ...over,
 });
 
-/** Set the Enable agents setting, the Dev Servers, GitHub, Git and Scripts plugins, and load them. */
-async function setAgents(enabled: boolean, servers = false, pulls = false, git = false, scripts = false) {
+/** Set the Enable agents setting, the Dev Servers, GitHub, Git, Scripts and Tasks plugins, and load them. */
+async function setAgents(enabled: boolean, servers = false, pulls = false, git = false, scripts = false, tasks = false) {
   mockInvoke({
+    read_project_task_tracker: null,
+    list_linear_key_accounts: { accounts: [], damaged: [] },
     read_settings: { agent_sessions_enabled: enabled },
     list_app_plugins: [
       { id: "dev-servers", enabled: servers },
       { id: "github_prs", enabled: pulls },
       { id: "git", enabled: git },
       { id: "scripts", enabled: scripts },
+      { id: "tasks", enabled: tasks },
     ],
   });
   await act(() => loadAgentSessionsEnabled());
@@ -131,6 +135,7 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
       readOnly={false}
       area="settings"
       onOpenArea={onOpenArea}
+      onManageLinearKeys={vi.fn()}
       onOpenSession={onOpenSession}
       sessions={sessions}
       editorProps={{} as Parameters<typeof ProjectAreas>[0]["editorProps"]}
@@ -139,6 +144,47 @@ function renderAreas(over: Partial<Parameters<typeof ProjectAreas>[0]> = {}) {
   );
   return onOpenArea;
 }
+
+describe("the Tasks area", () => {
+  const taskCalls = () => invokeMock.mock.calls.map(([command]) => String(command)).filter((command) => /task|linear/.test(command));
+
+  beforeEach(() => {
+    resetInvokeMock();
+    clearTasks();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("is not there and reads nothing while the plugin is off", async () => {
+    await setAgents(false, true);
+    vi.useFakeTimers();
+    renderAreas({ area: "tasks" });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+    });
+    expect(screen.queryByRole("button", { name: "Tasks" })).toBeNull();
+    expect(screen.getByTestId("settings-area")).toBeVisible();
+    expect(taskCalls()).toEqual([]);
+  });
+
+  it("sits before Settings, and goes with its reads when the plugin is turned off", async () => {
+    await setAgents(false, false, false, false, false, true);
+    renderAreas({ area: "tasks" });
+    const names = within(screen.getByRole("group", { name: "Project area" })).getAllByRole("button").map((b) => b.textContent);
+    expect(names).toEqual(["Tasks", "Settings"]);
+    await vi.waitFor(() => expect(taskCalls()).toContain("read_project_task_tracker"));
+
+    vi.useFakeTimers();
+    await setAgents(false);
+    invokeMock.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+    });
+    expect(screen.queryByRole("button", { name: "Tasks" })).toBeNull();
+    expect(taskCalls()).toEqual([]);
+  });
+});
 
 describe("ProjectAreas", () => {
   beforeEach(async () => {

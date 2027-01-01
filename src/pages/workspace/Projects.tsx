@@ -44,6 +44,8 @@ interface ProjectsProps {
   onNavigateToSkillStoreWithResult?: (result: { id: string; name: string; source: string; installs: number }) => void;
   onNavigateToDiscoverMcp?: (slug: string) => void;
   onNavigateToIntegration?: (id: string) => void;
+  /** From the open project's Tasks area to Linear's API keys, which offers a way back. */
+  onManageLinearKeys?: (projectKey: string) => void;
   onNavigateToDiscoverIntegration?: (id: string | null) => void;
   onNavigateToGroup?: (groupName: string) => void;
   onNavigateToCommand?: (commandId: string) => void;
@@ -113,6 +115,7 @@ export default function Projects({
   onNavigateToSkillStoreWithResult,
   onNavigateToDiscoverMcp,
   onNavigateToIntegration,
+  onManageLinearKeys,
   onNavigateToDiscoverIntegration,
   onNavigateToGroup,
   onNavigateToCommand,
@@ -487,6 +490,9 @@ export default function Projects({
       initialServerId={initialServerId}
       onInitialServerConsumed={onInitialServerConsumed}
       onOpenServer={openKey !== null && onOpenProjectServer ? (serverId) => onOpenProjectServer(openKey, serverId) : undefined}
+      onManageLinearKeys={() => {
+        if (openKey !== null) onManageLinearKeys?.(openKey);
+      }}
       onOpenSession={(key) => onOpenProjectArea?.(key, "sessions")}
       sessions={agentSessionsEnabled === true ? sessions : null}
       editorProps={editorProps}
