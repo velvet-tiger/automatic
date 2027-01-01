@@ -302,13 +302,13 @@ fn text_for(worker: &WorkerInfo, sender: &Orchestrator, text: &str) -> String {
 /// Why a message from orchestrator `sender`, written by `origin`, may not
 /// go to `worker` now, or `None` when it may. The sender's send rules
 /// apply as [`policy::check_send_from`] reads them for `origin`, the
-/// sender must not be paused, the worker must be running, not paused by
-/// the user and not open in front of the user, a session the sender did not
-/// start must not be waiting on the user, and waking an idle worker of its
-/// own needs a free slot for its unit of work. `workers` is every
-/// worker, read under the start lock. Reads nothing else.
+/// sender must not be paused, the worker must be running and not paused by
+/// the user, a session the sender did not start must not be waiting on the
+/// user, and waking an idle worker of its own needs a free slot for its
+/// unit of work. A session the user has open still takes messages.
+/// `workers` is every worker, read under the start lock. Reads nothing
+/// else.
 fn why_not_send(
-    control: &dyn SessionControl,
     sender: &Orchestrator,
     worker: &WorkerInfo,
     workers: &[WorkerInfo],
@@ -329,9 +329,6 @@ fn why_not_send(
     }
     if worker.paused {
         return Some(PAUSED_BY_USER.into());
-    }
-    if control.user_is_viewing(&worker.id) {
-        return Some("the user has the session open".into());
     }
     if waits_on_its_user(worker, &sender.id) {
         return Some(WAITS_ON_USER.into());
@@ -412,7 +409,7 @@ pub async fn deliver(
                         (None, _) => Err("the session no longer exists".to_string()),
                         (_, Err(e)) => Err(e),
                         (Some(worker), Ok(sender)) => {
-                            match why_not_send(control.as_ref(), &sender, worker, &workers, message.origin) {
+                            match why_not_send(&sender, worker, &workers, message.origin) {
                                 Some(reason) => Err(reason),
                                 None => Ok(text_for(worker, &sender, &message.text)),
                             }
@@ -664,7 +661,7 @@ impl Toolbox {
             // The send rule applies after any resume, the run's or the
             // user's: the prompt wakes the worker as the orchestrator, and
             // only the engine's own merge and review messages skip it.
-            None => why_not_send(self.control.as_ref(), orchestrator, now, &workers, MessageOrigin::Run),
+            None => why_not_send(orchestrator, now, &workers, MessageOrigin::Run),
         };
         let failed = match why_not {
             Some(reason) => Some(reason),
@@ -1220,7 +1217,8 @@ impl Toolbox {
             .ok_or_else(|| format!("No session '{}' in this orchestrator's scope", session_id))
     }
 
-    /// Refuse to act in a session the user has open in a focused window.
+    /// Refuse to answer in a session the user has open in a focused window,
+    /// so the two do not answer one question at once. Messages still go.
     fn check_not_viewing(&self, session_id: &str) -> Result<(), String> {
         if self.control.user_is_viewing(session_id) {
             return Err("The user has this session open right now, so it is theirs to answer. \
@@ -1851,7 +1849,6 @@ impl Toolbox {
         if worker.paused {
             return Err(format!("The message was not sent: {}.", PAUSED_BY_USER));
         }
-        self.check_not_viewing(&worker.id)?;
         // Held to the end of the send, as a start holds it, so two calls
         // cannot both take the last slot. Waking an idle worker sets it
         // working, so it needs a free slot; one that holds a slot already
@@ -1871,7 +1868,6 @@ impl Toolbox {
         if current.paused {
             return Err(format!("The message was not sent: {}.", PAUSED_BY_USER));
         }
-        self.check_not_viewing(&worker.id)?;
         if waits_on_its_user(current, id) {
             return Err(format!("The message was not sent: {}. Use orch_answer with a listed option, or call orch_escalate.", WAITS_ON_USER));
         }
@@ -5430,7 +5426,7 @@ pub(crate) mod tests {
             let err = f.toolbox.send(&f.grant, send_params("users", "c1")).await.unwrap_err();
             assert!(err.contains("waiting for the user"), "{}", err);
             for origin in [MessageOrigin::Run, MessageOrigin::Engine] {
-                let why = why_not_send(f.control.as_ref(), &sender, &users, std::slice::from_ref(&users), origin);
+                let why = why_not_send(&sender, &users, std::slice::from_ref(&users), origin);
                 assert_eq!(why.as_deref(), Some(WAITS_ON_USER));
             }
         }
@@ -5530,15 +5526,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_the_user_has_open_is_left_to_the_user() {
+    async fn a_session_the_user_has_open_takes_messages_but_no_answers() {
         let f = fixture(Preset::Custom);
         f.control.workers.lock().unwrap().push(my_worker("w1", "p"));
         f.control.transcripts.lock().unwrap().insert("w1".into(), vec![asked("r1", false)]);
         *f.control.viewing.lock().unwrap() = Some("w1".into());
-        assert!(f.toolbox.send(&f.grant, send_params("w1", "c1")).await.unwrap_err().contains("orch_escalate"));
         let params = AnswerParams { session_id: "w1".into(), request_id: "r1".into(), answers: answers(), reason: "r".into() };
         assert!(f.toolbox.answer(&f.grant, params).unwrap_err().contains("open right now"));
-        *f.control.viewing.lock().unwrap() = None;
         assert_eq!(f.toolbox.send(&f.grant, send_params("w1", "c1")).await.unwrap(), "Sent.");
     }
 
@@ -5831,7 +5825,7 @@ pub(crate) mod tests {
         let err = f.toolbox.answer(&f.grant, answer).unwrap_err();
         assert!(err.contains("the user paused"), "{}", err);
         for origin in [MessageOrigin::Run, MessageOrigin::Engine] {
-            let why = why_not_send(f.control.as_ref(), &sender, &paused, std::slice::from_ref(&paused), origin);
+            let why = why_not_send(&sender, &paused, std::slice::from_ref(&paused), origin);
             assert_eq!(why.as_deref(), Some(PAUSED_BY_USER));
         }
         assert!(f.control.sent.lock().unwrap().is_empty());
@@ -5960,10 +5954,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn the_continue_prompt_is_not_sent_into_a_session_the_user_has_open() {
+    async fn the_continue_prompt_reaches_a_session_the_user_has_open() {
         let f = held_mid_turn(Preset::Custom).await;
         *f.control.viewing.lock().unwrap() = Some("w1".into());
-        assert_resumed_without_a_prompt(&f, "the user has the session open").await;
+        f.toolbox.set_state(&f.grant, state_params("w1"), StateChange::Resume).await.unwrap();
+        assert_eq!(f.control.sent.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -6208,7 +6203,9 @@ pub(crate) mod tests {
         assert!(f.ledgers.read(ORCH).unwrap().approvals.iter().any(|a| a.key == "message: w1"));
         assert_eq!(*changed.lock().unwrap(), vec![ORCH.to_string()], "the open view hears the held message");
 
-        // The engine's own message goes with the send rule off.
+        // The engine's own message goes with the send rule off, also while
+        // the user has the session open.
+        *f.control.viewing.lock().unwrap() = Some("w1".into());
         let sent = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
         assert_eq!(sent, vec![Delivery { session_id: "w1".into(), origin: MessageOrigin::Engine, conflict: None, result: Delivered::Sent }]);
         assert_eq!(f.control.sent.lock().unwrap().len(), 1);
@@ -6228,11 +6225,6 @@ pub(crate) mod tests {
         let paused = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
         assert_eq!(paused[0].result, held("the orchestrator is paused"));
         f.records.update(ORCH, |o| o.paused = false).unwrap();
-
-        *f.control.viewing.lock().unwrap() = Some("w1".into());
-        let viewing = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
-        assert_eq!(viewing[0].result, held("the user has the session open"));
-        *f.control.viewing.lock().unwrap() = None;
 
         f.control.workers.lock().unwrap()[0].running = false;
         let stopped = deliver(&control, &f.records, &f.ledgers, message(MessageOrigin::Engine), &sink, &on_change, &locks, &start_lock).await;
