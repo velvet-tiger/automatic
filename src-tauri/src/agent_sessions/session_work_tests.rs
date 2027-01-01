@@ -17,6 +17,23 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// [`git`], with what it writes dated `at`.
+fn git_at(dir: &Path, at: DateTime<Utc>, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_COMMITTER_DATE", at.to_rfc3339())
+        .current_dir(dir)
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A time in whole seconds, as git keeps it.
+fn seconds_from_now(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(Utc::now().timestamp() + seconds, 0).unwrap()
+}
+
 /// A repository on `main` in `root`, with one commit.
 fn init(root: &Path) {
     std::fs::create_dir_all(root).unwrap();
@@ -47,7 +64,8 @@ impl Fixture {
         init(&root);
         let wt = root.join(".automatic/worktrees/session-one");
         git(&root, &["worktree", "add", "-q", "-b", BRANCH, &wt.to_string_lossy()]);
-        let record = SessionRecord { worktree_branch: Some(BRANCH.into()), ..record(&wt) };
+        // As in the app, the worktree is made first.
+        let record = SessionRecord { worktree_branch: Some(BRANCH.into()), started_at: seconds_from_now(0).to_rfc3339(), ..record(&wt) };
         let project = Project { name: "demo".into(), directory: root.to_string_lossy().into_owned(), ..Default::default() };
         Some(Self { _dir: dir, root, wt, record, project })
     }
@@ -64,6 +82,15 @@ impl Fixture {
     fn clean_up(&self) {
         git(&self.root, &["worktree", "remove", "--force", &self.wt.to_string_lossy()]);
         git(&self.root, &["branch", "-q", "-D", BRANCH]);
+    }
+
+    /// Make the worktree and its branch again from `main`, as a resume does.
+    fn restore(&self, at: DateTime<Utc>) {
+        git_at(&self.root, at, &["worktree", "add", "-q", "-b", BRANCH, &self.wt.to_string_lossy(), "main"]);
+    }
+
+    fn merge_at(&self, at: DateTime<Utc>) {
+        git_at(&self.root, at, &["merge", "-q", "--no-ff", "--no-edit", BRANCH]);
     }
 
     fn work(&self, events: &[SessionEvent]) -> SessionWork {
@@ -96,6 +123,193 @@ fn state(state: NextStepState) -> SessionEvent {
 
 fn acted(action: SessionGitAction, branch: &str, commit: &str) -> SessionEvent {
     SessionEvent::GitActed { action, branch: Some(branch.into()), into: Some("main".into()), commit: Some(commit.into()), note: None }
+}
+
+/// A session over new repositories `names` in `holder`, each with a worktree
+/// on [`BRANCH`], and its project.
+fn session_set(holder: &Path, names: &[&str]) -> (SessionRecord, Project) {
+    let set = holder.join(".automatic/worktrees/.sets/one");
+    let mut record = record(&set);
+    for name in names {
+        init(&holder.join(name));
+        let wt = set.join(name);
+        git(&holder.join(name), &["worktree", "add", "-q", "-b", BRANCH, &wt.to_string_lossy()]);
+        record.repositories.push(SessionRepository {
+            name: name.to_string(),
+            folder: wt.to_string_lossy().into_owned(),
+            branch: Some(BRANCH.into()),
+            start_branch: None,
+            other_branch: None,
+            head_at_start: None,
+            dirty_at_start: None,
+        });
+    }
+    record.started_at = seconds_from_now(0).to_rfc3339();
+    let project = Project { name: "demo".into(), directory: holder.to_string_lossy().into_owned(), ..Default::default() };
+    (record, project)
+}
+
+fn restored() -> SessionEvent {
+    SessionEvent::WorktreeRestored { branch: BRANCH.into(), branch_recreated: true, warnings: Vec::new() }
+}
+
+/// The commit `main` is at.
+fn main_head(f: &Fixture) -> String {
+    git(&f.root, &["rev-parse", "main"])
+}
+
+/// A session whose unmerged work was thrown away with its branch, and that
+/// was then resumed on a new one.
+fn resumed_after_loss() -> Option<Fixture> {
+    let f = Fixture::new()?;
+    f.commit("a");
+    f.clean_up();
+    f.restore(seconds_from_now(60));
+    Some(f)
+}
+
+/// [`resumed_after_loss`], with new work that is merged, and that merge as
+/// the session records it.
+fn resumed_and_merged() -> Option<(Fixture, SessionEvent)> {
+    let f = resumed_after_loss()?;
+    f.commit("b");
+    f.merge_at(seconds_from_now(120));
+    let merge = acted(SessionGitAction::Merge, BRANCH, &main_head(&f));
+    Some((f, merge))
+}
+
+#[test]
+fn lost_work_is_unknown_after_a_resume_with_nothing_new() {
+    let Some(f) = resumed_after_loss() else { return };
+    // A resume that stopped for a trust review left no event.
+    for events in [vec![restored()], vec![]] {
+        assert_eq!(f.work(&events).state, WorkState::Unknown, "{events:?}");
+    }
+}
+
+#[test]
+fn lost_work_is_unknown_while_the_new_branch_is_merged() {
+    let Some((f, merge)) = resumed_and_merged() else { return };
+    for events in [vec![restored()], vec![restored(), merge.clone()], vec![], vec![merge]] {
+        assert_eq!(f.work(&events).state, WorkState::Unknown, "{events:?}");
+    }
+}
+
+#[test]
+fn lost_work_is_unknown_once_the_merged_new_branch_is_cleaned_up() {
+    let Some((f, merge)) = resumed_and_merged() else { return };
+    f.clean_up();
+    for events in [vec![restored()], vec![restored(), merge]] {
+        assert_eq!(f.work(&events).state, WorkState::Unknown, "{events:?}");
+    }
+}
+
+#[test]
+fn lost_work_is_unknown_when_the_new_branch_is_renamed() {
+    let Some((f, _)) = resumed_and_merged() else { return };
+    git(&f.wt, &["branch", "-m", "feature/z"]);
+    assert_eq!(f.work(&[restored()]).state, WorkState::Unknown);
+}
+
+#[test]
+fn lost_work_is_unknown_when_the_new_branch_is_gone_and_another_is_checked_out() {
+    let Some((f, merge)) = resumed_and_merged() else { return };
+    git(&f.wt, &["checkout", "-q", "-b", "feature/y"]);
+    git(&f.root, &["branch", "-q", "-D", BRANCH]);
+    assert_eq!(f.work(&[restored(), merge]).state, WorkState::Unknown);
+}
+
+#[test]
+fn work_merged_before_a_resume_stays_merged() {
+    let Some(f) = Fixture::new() else { return };
+    let (first, second) = (seconds_from_now(10), seconds_from_now(120));
+    f.commit("a");
+    f.merge_at(first);
+    let merge = || acted(SessionGitAction::Merge, BRANCH, &main_head(&f));
+    let mut events = vec![merge()];
+    f.clean_up();
+    f.restore(seconds_from_now(60));
+    events.push(restored());
+    f.commit("b");
+    assert_eq!(f.work(&events).state, WorkState::Unmerged);
+    f.merge_at(second);
+    for events in [&events[..], &[restored()], &[]] {
+        assert_eq!(f.work(events), merged_at(Some(second)), "{events:?}");
+    }
+    events.push(merge());
+    f.clean_up();
+    assert_eq!(f.work(&events), merged_at(Some(second)));
+}
+
+#[test]
+fn a_resume_with_no_new_work_keeps_the_earlier_merge() {
+    let Some(f) = Fixture::new() else { return };
+    let first = seconds_from_now(10);
+    f.commit("a");
+    f.merge_at(first);
+    f.clean_up();
+    f.restore(seconds_from_now(60));
+    assert_eq!(f.work(&[restored()]), merged_at(Some(first)));
+}
+
+#[test]
+fn one_proof_never_covers_two_versions_of_a_branch() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    f.merge_at(seconds_from_now(10));
+    let recorded = acted(SessionGitAction::Merge, BRANCH, &main_head(&f));
+    f.clean_up();
+    f.restore(seconds_from_now(60));
+    f.commit("b");
+    f.clean_up();
+    assert_eq!(f.work(&[recorded.clone(), restored()]).state, WorkState::Unknown, "the second version is lost");
+    f.restore(seconds_from_now(120));
+    for events in [vec![restored(), restored()], vec![recorded, restored(), restored()]] {
+        assert_eq!(f.work(&events).state, WorkState::Unknown, "a third one is there: {events:?}");
+    }
+}
+
+#[test]
+fn a_repository_added_later_is_not_taken_for_a_resumed_one() {
+    if !git_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let holder = std::fs::canonicalize(dir.path()).unwrap();
+    let (mut record, project) = session_set(&holder, &["api"]);
+    let state = |record: &SessionRecord, events: &[SessionEvent]| session_work(record, &project, || Ok(events.to_vec())).state;
+    let again = |name: &str| restored().in_repository(Some(name));
+    assert_eq!(state(&record, &[]), WorkState::NoWork);
+    record.started_at = seconds_from_now(-60).to_rfc3339();
+    let added = SessionEvent::RepositoriesAdded { repositories: record.repositories.clone() };
+    assert_eq!(state(&record, &[]), WorkState::Unknown, "its branch is newer than the session");
+    assert_eq!(state(&record, &[added.clone()]), WorkState::NoWork);
+    assert_eq!(state(&record, &[added.clone(), again("web")]), WorkState::NoWork, "another repository's");
+    assert_eq!(state(&record, &[added, again("api")]), WorkState::Unknown);
+}
+
+#[test]
+fn catching_up_with_main_after_the_merge_keeps_its_time() {
+    for catch_up in [&["merge", "-q", "--ff-only", "main"][..], &["reset", "-q", "--hard", "main"]] {
+        let Some(f) = Fixture::new() else { return };
+        let merged = seconds_from_now(10);
+        f.commit("a");
+        f.merge_at(merged);
+        git_at(&f.root, seconds_from_now(60), &["commit", "-q", "--allow-empty", "-m", "other"]);
+        git(&f.wt, catch_up);
+        assert_eq!(git(&f.wt, &["rev-parse", "HEAD"]), main_head(&f));
+        assert_eq!(f.work(&[]), merged_at(Some(merged)), "{catch_up:?}");
+    }
+}
+
+#[test]
+fn a_merge_time_that_cannot_be_known_is_left_empty() {
+    let Some(f) = Fixture::new() else { return };
+    f.commit("a");
+    f.merge_at(seconds_from_now(10));
+    // Whose commit this is, the reflog does not say.
+    git(&f.wt, &["merge", "-q", "--ff-only", &main_head(&f)]);
+    assert_eq!(f.work(&[]), merged_at(None));
 }
 
 #[test]
@@ -374,24 +588,11 @@ fn each_repository_of_a_session_needs_its_own_proof() {
     }
     let dir = tempfile::tempdir().unwrap();
     let holder = std::fs::canonicalize(dir.path()).unwrap();
-    let set = holder.join(".automatic/worktrees/.sets/one");
-    let mut record = record(&set);
+    let (record, project) = session_set(&holder, &["api", "web"]);
+    let set = PathBuf::from(&record.folder);
     for name in ["api", "web"] {
-        init(&holder.join(name));
-        let wt = set.join(name);
-        git(&holder.join(name), &["worktree", "add", "-q", "-b", BRANCH, &wt.to_string_lossy()]);
-        commit(&wt, "a");
-        record.repositories.push(SessionRepository {
-            name: name.into(),
-            folder: wt.to_string_lossy().into_owned(),
-            branch: Some(BRANCH.into()),
-            start_branch: None,
-            other_branch: None,
-            head_at_start: None,
-            dirty_at_start: None,
-        });
+        commit(&set.join(name), "a");
     }
-    let project = Project { name: "demo".into(), directory: holder.to_string_lossy().into_owned(), ..Default::default() };
     let work = |events: &[SessionEvent]| session_work(&record, &project, || Ok(events.to_vec())).state;
     let clean_up = |name: &str| {
         git(&holder.join(name), &["worktree", "remove", "--force", &set.join(name).to_string_lossy()]);

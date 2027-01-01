@@ -282,15 +282,13 @@ impl<'a> GuardedGit<'a> {
             .collect()
     }
 
-    /// The head of local branch `branch`, and the commits of local branch
-    /// `into` that have it in their history: each of them has all the work
-    /// on `branch`.
-    pub(crate) fn commits_on_the_way(&self, branch: &str, into: &str) -> Result<HashSet<String>, String> {
-        let range = format!("refs/heads/{}..refs/heads/{}", branch, into);
+    /// `commit`, a full hash, and the commits of local branch `into` that
+    /// have it in their history: each of them has all the work up to it.
+    pub(crate) fn commits_on_the_way(&self, commit: &str, into: &str) -> Result<HashSet<String>, String> {
+        let range = format!("{}..refs/heads/{}", checked_hash(commit)?, into);
         let after = self.run_ok(&["rev-list", "--ancestry-path", &range], "rev-list")?;
-        let head = self.run_ok(&["rev-parse", "--verify", &format!("refs/heads/{}^{{commit}}", branch)], "rev-parse")?;
-        let text = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
-        Ok([text(&after), text(&head)].iter().flat_map(|found| found.lines().map(str::to_string)).collect())
+        let after = String::from_utf8_lossy(&after.stdout).into_owned();
+        Ok(after.lines().chain([commit]).map(str::to_string).collect())
     }
 
     /// The branch checked out in this folder. `None` when HEAD is detached.

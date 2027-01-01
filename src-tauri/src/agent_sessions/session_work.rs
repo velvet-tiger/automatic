@@ -9,10 +9,15 @@
 //! it is gone, the session's own record of the merge or the reflog of the
 //! main branch must show it. Anything without proof is unknown.
 //!
+//! A branch that was gone when the session resumed is made again under the
+//! same name. Each version of it needs its own proof, because the new one
+//! holds nothing of the work on the old.
+//!
 //! `docs/plugins.md` lists the known limits.
 //!
 //! Read-only.
 
+use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -31,7 +36,8 @@ const PURPOSE: &str = "see whether a session's work is merged";
 
 /// Where the work of `record`'s session stands. `read_events` reads its
 /// transcript, which can be large, and is called only when the branch is
-/// gone. What cannot be read is logged and unknown. Blocks on git.
+/// gone or may have been made again. What cannot be read is logged and
+/// unknown. Blocks on git.
 pub fn session_work(
     record: &SessionRecord,
     project: &Project,
@@ -49,11 +55,7 @@ fn read_work(
     read_events: impl FnOnce() -> Result<Vec<SessionEvent>, String>,
 ) -> Result<SessionWork, String> {
     let step = next_step_for(record, project)?;
-    let finished = |step: &NextStep| step.state == NextStepState::Finished;
-    let events = match finished(&step) || step.repositories.iter().any(|repository| finished(&repository.step)) {
-        true => read_events()?,
-        false => Vec::new(),
-    };
+    let events = SavedEvents(LazyCell::new(Box::new(read_events)));
     if record.repositories.is_empty() {
         return checkout_work(record, project, &step, &events, None);
     }
@@ -70,13 +72,24 @@ fn read_work(
     Ok(SessionWork::combined(&parts.collect::<Result<Vec<_>, String>>()?))
 }
 
+type ReadEvents<'a> = Box<dyn FnOnce() -> Result<Vec<SessionEvent>, String> + 'a>;
+
+/// The session's transcript, read at most once and only when it is asked for.
+struct SavedEvents<'a>(LazyCell<Result<Vec<SessionEvent>, String>, ReadEvents<'a>>);
+
+impl SavedEvents<'_> {
+    fn read(&self) -> Result<&[SessionEvent], String> {
+        self.0.as_deref().map_err(Clone::clone)
+    }
+}
+
 /// The work of one checkout, whose next step is `step`. `repository` is its
 /// name in a session over several.
 fn checkout_work(
     record: &SessionRecord,
     project: &Project,
     step: &NextStep,
-    events: &[SessionEvent],
+    events: &SavedEvents,
     repository: Option<&str>,
 ) -> Result<SessionWork, String> {
     let here = match step.state {
@@ -91,36 +104,128 @@ fn checkout_work(
             _ => SessionWork::of(WorkState::Unknown),
         },
     };
-    Ok(match first_branch_work(record, step)? {
-        Some(first) => SessionWork::combined(&[here, first]),
+    Ok(match own_branch_work(record, step, events, repository)? {
+        Some(own) => SessionWork::combined(&[here, own]),
         None => here,
     })
 }
 
-/// The work on the branch the session's worktree was made on, when another
-/// one is checked out there now. `None` when there is no such branch, or
-/// when it only got another name.
-fn first_branch_work(record: &SessionRecord, step: &NextStep) -> Result<Option<SessionWork>, String> {
-    let (Some(first), Some(now), Some(main), Some(install)) =
-        (&record.worktree_branch, &step.branch, &step.main_branch, git_install())
-    else {
-        return Ok(None);
+/// The work on the branch the session's worktree was made on that the
+/// branch checked out there now does not show: the branch itself when
+/// another one is checked out, and its earlier versions. `None` when there
+/// is none of it.
+fn own_branch_work(
+    record: &SessionRecord,
+    step: &NextStep,
+    events: &SavedEvents,
+    repository: Option<&str>,
+) -> Result<Option<SessionWork>, String> {
+    let Some(own) = &record.worktree_branch else { return Ok(None) };
+    let (Some(main), Some(install)) = (&step.main_branch, git_install()) else {
+        return Ok(Some(SessionWork::of(WorkState::Unknown)));
     };
-    if first == now {
-        return Ok(None);
-    }
     let git = GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?;
-    if git.has_local_branch(first)? {
-        return branch_work(&git, first, main).map(Some);
+    let reflog = since_start(record, git.reflog(main)?)?;
+    let into = MergedInto { git: &git, main, reflog: &reflog };
+    let now = step.branch.as_deref();
+    if git.has_local_branch(own)? {
+        let mut parts = Vec::from_iter(earlier_versions_work(record, own, own, events, repository, &into)?);
+        if now.is_some_and(|now| now != own) {
+            parts.push(branch_work(&git, own, main)?);
+        }
+        return Ok((!parts.is_empty()).then(|| SessionWork::combined(&parts)));
     }
-    let renamed = format!("Branch: renamed refs/heads/{first} to ");
+    let Some(now) = now else { return Ok(None) };
+    let renamed = format!("Branch: renamed refs/heads/{own} to ");
     if git.reflog(now)?.iter().any(|entry| entry.subject.starts_with(&renamed)) {
+        return earlier_versions_work(record, own, now, events, repository, &into);
+    }
+    gone_versions_work(own, events.read()?, repository, &into).map(Some)
+}
+
+/// The work on the earlier versions of the session's branch `own`, whose
+/// current version is local branch `current`. `None` when there are none.
+fn earlier_versions_work(
+    record: &SessionRecord,
+    own: &str,
+    current: &str,
+    events: &SavedEvents,
+    repository: Option<&str>,
+    into: &MergedInto,
+) -> Result<Option<SessionWork>, String> {
+    // Git can have dropped the entry that says when the branch was made.
+    let made = into.git.reflog(current)?.pop().filter(|entry| entry.subject.starts_with("branch: Created from ")).map(|entry| entry.at);
+    // The worktree is made before the session's record is, so a branch that
+    // is older than the record is the first version.
+    let started = started_at(record)?;
+    if made.is_some_and(|made| made <= started) {
         return Ok(None);
     }
-    // The transcript was not read for this, so a merge only it knows of is
-    // unknown here.
-    let reflog = since_start(record, git.reflog(main)?)?;
-    gone_branch_work(first, None, &MergedInto { git: &git, main, reflog: &reflog }).map(Some)
+    let events = events.read()?;
+    let mut versions = branch_versions(events, repository);
+    versions.pop();
+    // A resume that stopped after it made the branch, such as for a trust
+    // review, left no event. Nothing recorded says which version it is about.
+    if versions.is_empty() && made.is_some() && !was_added_later(events, repository) {
+        versions.push(&[]);
+    }
+    if versions.is_empty() {
+        return Ok(None);
+    }
+    // A merge before the current version was made is one of an earlier
+    // version. With several of those, it does not say which.
+    let naming: Vec<ReflogEntry> = match (versions.len(), made) {
+        (1, Some(made)) => into.reflog.iter().filter(|entry| entry.at < made).cloned().collect(),
+        _ => Vec::new(),
+    };
+    versions_work(own, &versions, &naming, repository, into).map(Some)
+}
+
+/// The work on the session's branch `own`, which is gone, in all its
+/// versions. The reflog does not say which of several a merge was of, so
+/// then only the session's own record of each merge counts.
+fn gone_versions_work(own: &str, events: &[SessionEvent], repository: Option<&str>, into: &MergedInto) -> Result<SessionWork, String> {
+    let versions = branch_versions(events, repository);
+    let naming = if versions.len() == 1 { into.reflog } else { &[] };
+    versions_work(own, &versions, naming, repository, into)
+}
+
+/// The work of `versions` of `branch`, each the events of its time. None of
+/// them is there any more. `naming` are the moves of the main branch that
+/// can prove a merge by the branch's name.
+fn versions_work(
+    branch: &str,
+    versions: &[&[SessionEvent]],
+    naming: &[ReflogEntry],
+    repository: Option<&str>,
+    into: &MergedInto,
+) -> Result<SessionWork, String> {
+    let parts = versions.iter().map(|events| gone_branch_work(branch, recorded_merge(branch, events, repository), naming, into));
+    Ok(SessionWork::combined(&parts.collect::<Result<Vec<_>, String>>()?))
+}
+
+/// `events` split where the session's branch was made again. Never empty.
+fn branch_versions<'a>(events: &'a [SessionEvent], repository: Option<&str>) -> Vec<&'a [SessionEvent]> {
+    events
+        .split(|event| matches!(event_in(event, repository), SessionEvent::WorktreeRestored { branch_recreated: true, .. }))
+        .collect()
+}
+
+/// Whether `repository` joined the session after it started, so its branch
+/// is newer than the session.
+fn was_added_later(events: &[SessionEvent], repository: Option<&str>) -> bool {
+    events.iter().any(|event| match event {
+        SessionEvent::RepositoriesAdded { repositories } => repositories.iter().any(|added| Some(added.name.as_str()) == repository),
+        _ => false,
+    })
+}
+
+/// `event`, or the event it holds about `repository`.
+fn event_in<'a>(event: &'a SessionEvent, repository: Option<&str>) -> &'a SessionEvent {
+    match event {
+        SessionEvent::InRepository { repository: name, event } if Some(name.as_str()) == repository => event,
+        other => other,
+    }
 }
 
 /// The work on local branch `branch`. It is merged only when `main` has
@@ -137,10 +242,16 @@ fn branch_work(git: &GuardedGit, branch: &str, main: &str) -> Result<SessionWork
     if moves.is_empty() || git.has_commits_outside(&commits, main)? {
         return Ok(SessionWork::of(WorkState::Unknown));
     }
-    if !moves.iter().any(|entry| adds_work(&entry.subject, main)) {
+    let Some(last) = moves.iter().position(|entry| adds_work(&entry.subject, main)) else {
         return Ok(SessionWork::of(WorkState::NoWork));
+    };
+    // Any other later move may have brought work in too, and then the time
+    // of the last work is not known. A rename leaves the commit as it was.
+    let adds_nothing = |pair: &[ReflogEntry]| pair[0].commit == pair[1].commit || catches_up(&pair[0].subject, main);
+    if !moves[..=last].windows(2).all(adds_nothing) {
+        return Ok(merged_at(None));
     }
-    let having = git.commits_on_the_way(branch, main)?;
+    let having = git.commits_on_the_way(&moves[last].commit, main)?;
     Ok(merged_at(first_with(&git.reflog(main)?, &having)))
 }
 
@@ -154,11 +265,23 @@ fn adds_work(subject: &str, main: &str) -> bool {
     if let Some(merged) = subject.strip_prefix("merge ") {
         let from = merged.split(':').next().unwrap_or_default();
         // A hash does not say whose commit it was.
-        return from != main && !from.ends_with(&format!("/{main}")) && !is_commit_hash(from);
+        return !names_main(from, main) && !is_commit_hash(from);
     }
     ["commit", "cherry-pick", "revert", "am"].iter().any(|action| {
         subject.strip_prefix(action).is_some_and(|rest| rest.starts_with([':', ' ']))
     })
+}
+
+/// Whether the reflog entry `subject` of a session's branch moved it to what
+/// `main` had, and brought in nothing else.
+fn catches_up(subject: &str, main: &str) -> bool {
+    let merged = subject.strip_prefix("merge ").and_then(|rest| rest.split(':').next());
+    merged.or_else(|| subject.strip_prefix("reset: moving to ")).is_some_and(|from| names_main(from, main))
+}
+
+/// Whether `from` is `main`, or a remote's copy of it.
+fn names_main(from: &str, main: &str) -> bool {
+    from == main || from.ends_with(&format!("/{main}"))
 }
 
 /// When a branch first had one of `commits`, from its reflog, newest first.
@@ -168,9 +291,14 @@ fn first_with(reflog: &[ReflogEntry], commits: &HashSet<String>) -> Option<DateT
     (at + 1 < reflog.len()).then(|| reflog[at].at)
 }
 
+fn started_at(record: &SessionRecord) -> Result<DateTime<Utc>, String> {
+    let started = DateTime::parse_from_rfc3339(&record.started_at).map_err(|e| format!("its start time: {e}"))?;
+    Ok(started.to_utc())
+}
+
 /// The entries of `reflog` since `record`'s session started.
 fn since_start(record: &SessionRecord, mut reflog: Vec<ReflogEntry>) -> Result<Vec<ReflogEntry>, String> {
-    let started = DateTime::parse_from_rfc3339(&record.started_at).map_err(|e| format!("its start time: {e}"))?;
+    let started = started_at(record)?;
     reflog.retain(|entry| entry.at >= started);
     Ok(reflog)
 }
@@ -179,28 +307,30 @@ fn since_start(record: &SessionRecord, mut reflog: Vec<ReflogEntry>) -> Result<V
 fn finished_work(
     record: &SessionRecord,
     project: &Project,
-    events: &[SessionEvent],
+    events: &SavedEvents,
     repository: Option<&str>,
 ) -> Result<SessionWork, String> {
     let unknown = Ok(SessionWork::of(WorkState::Unknown));
+    let events = events.read()?;
     let (Some(branch), Some(install)) = (&record.worktree_branch, git_install()) else { return unknown };
     let repo = crate::core::session_main_checkout(Path::new(&project.directory), Path::new(&record.folder));
     let git = GuardedGit::open(install, &repo, PURPOSE)?;
     let Some(main) = git.merge_branch(record.merge_hints(project))?.found() else { return unknown };
     let reflog = since_start(record, git.reflog(&main)?)?;
     let into = MergedInto { git: &git, main: &main, reflog: &reflog };
-    let first = gone_branch_work(branch, recorded_merge(branch, events, repository), &into)?;
+    let first = gone_versions_work(branch, events, repository, &into)?;
     let Some(other) = &record.worktree_other_branch else { return Ok(first) };
     let second = match git.has_local_branch(other)? {
         true => branch_work(&git, other, &main)?,
-        false => gone_branch_work(other, recorded_merge(other, events, repository), &into)?,
+        false => gone_branch_work(other, recorded_merge(other, events, repository), &reflog, &into)?,
     };
     Ok(SessionWork::combined(&[first, second]))
 }
 
-/// The work of `branch`, which is gone: merged with proof, else unknown.
-fn gone_branch_work(branch: &str, recorded: Option<&str>, into: &MergedInto) -> Result<SessionWork, String> {
-    Ok(match merge_proof(branch, recorded, into)? {
+/// The work of `branch`, which is gone: merged with proof, else unknown. See
+/// [`merge_proof`].
+fn gone_branch_work(branch: &str, recorded: Option<&str>, naming: &[ReflogEntry], into: &MergedInto) -> Result<SessionWork, String> {
+    Ok(match merge_proof(branch, recorded, naming, into)? {
         Some(proof) => merged_at(proof.at),
         None => SessionWork::of(WorkState::Unknown),
     })
@@ -222,9 +352,10 @@ struct MergedInto<'a> {
 }
 
 /// Proof that `branch` was merged and that the merge was not undone since:
-/// from the reflog, else from the commit of the merge the session `recorded`.
-fn merge_proof(branch: &str, recorded: Option<&str>, into: &MergedInto) -> Result<Option<MergeProof>, String> {
-    for entry in into.reflog.iter().filter(|entry| merges(entry, branch)) {
+/// from `naming`, the moves of the main branch that can prove it by name, else
+/// from the commit of the merge the session `recorded`.
+fn merge_proof(branch: &str, recorded: Option<&str>, naming: &[ReflogEntry], into: &MergedInto) -> Result<Option<MergeProof>, String> {
+    for entry in naming.iter().filter(|entry| merges(entry, branch)) {
         if into.git.has_in_history(&entry.commit, into.main)? {
             return Ok(Some(MergeProof { at: Some(entry.at) }));
         }
@@ -258,11 +389,7 @@ fn merges(entry: &ReflogEntry, branch: &str) -> bool {
 fn recorded_merge<'a>(branch: &str, events: &'a [SessionEvent], repository: Option<&str>) -> Option<&'a str> {
     let mut merge = None;
     for event in events {
-        let event = match event {
-            SessionEvent::InRepository { repository: name, event } if Some(name.as_str()) == repository => &**event,
-            other => other,
-        };
-        match event {
+        match event_in(event, repository) {
             SessionEvent::GitActed { action: SessionGitAction::Merge, branch: Some(merged), commit: Some(commit), .. } if merged == branch => {
                 merge = Some(commit.as_str());
             }

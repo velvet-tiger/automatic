@@ -360,14 +360,19 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 - Work that cannot be read, or whose branch is gone without proof of a merge, is unknown. Unknown work is never reported as merged.
 - While the session's branch exists, its work is merged only when the main branch has every commit the branch was ever at. Commits that a reset, an amend or a rebase took off the branch make it unknown, even when their replacements are merged. The branch the worktree was made on counts too, when another one is checked out.
 - Once the branch is gone, the proof is a merge Automatic recorded in the session, or the reflog of the branch it merged into. Git keeps the reflog for 90 days by default. The merge must still be in that branch's history. A saved work state of merged is no proof.
+- A resume makes a branch that is gone again, under the same name. Each earlier version of the branch then needs its own proof, or the session's work is unknown. A merge made after the branch was made again proves nothing about an earlier version.
+- The merge time is when the main branch first had the last commit that added work. It is left out when that is not known.
 
 Known limits:
 
 - Commits added to a branch after its merge, and then force-deleted with it, still read as merged.
+- Work taken off a branch by a reset can show as merged. This happens once a later merge of that branch is cleaned up, because git deletes the branch's reflog with the branch.
+- When a branch was made again more than once, or is gone again, only merges Automatic recorded in the session prove its versions. The reflog does not say which version a merge was of. So versions merged by hand, and a last version with no work, are then unknown.
+- A resume that makes the branch again and then stops, such as for a trust review, leaves no record of it. While the branch exists, its age shows that it was made again. Once it is gone, or was made again once more, one merge can stand for the work of two versions. The same holds in a repository that was added to the session later, even while the branch exists.
 - Squash merges do not count as merged. The session shows unmerged work while its branch exists, and unknown work after that.
 - A merge undone with `git revert` still reads as merged, because it stays in the history. One undone with a reset does not.
 - Git can drop the record of commits taken off a branch after 30 days. They are not noticed after that.
-- Work committed straight to the main branch counts as no work. So does work on a branch that is no longer checked out in the project folder, on another branch than the worktree's first and current ones, or in the project a session was moved from.
+- Work committed straight to the main branch counts as no work. So does work on a branch that is no longer checked out in the project folder, on another branch than the worktree's first and current ones, or in the project a session was moved from. The session can then show as merged while that work is not.
 
 **`read_task`.** An agent reads its session's task with this tool of the `automatic-sessions` MCP server. Every session that gets `start_session` gets it. It takes no arguments, so it reads no other task, and it asks the user nothing.
 
