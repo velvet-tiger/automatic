@@ -390,6 +390,10 @@ mod starting {
             Box::pin(async { result })
         }
 
+        fn queues(&self, _asker: String, _call: QueueCall) -> Pending<'_, String> {
+            Box::pin(async { Err("these tests have no queues".to_string()) })
+        }
+
         fn stop(&self, id: String) -> Pending<'_, ()> {
             if !*self.resumes_after_stop.lock().unwrap() {
                 self.running.lock().unwrap().remove(&id);
@@ -877,6 +881,10 @@ mod live_approval {
 
         fn send(&self, id: String, text: String, origin: PromptOrigin) -> Pending<'_, sessions_cmd::PromptStatus> {
             Box::pin(async move { send_brief(&self.registry, &id, text, origin).await })
+        }
+
+        fn queues(&self, _asker: String, _call: QueueCall) -> Pending<'_, String> {
+            Box::pin(async { Err("these tests have no queues".to_string()) })
         }
 
         fn stop(&self, id: String) -> Pending<'_, ()> {

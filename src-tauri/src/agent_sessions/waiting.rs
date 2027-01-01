@@ -37,6 +37,15 @@ pub enum SessionWait {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Its turn in a queue ([`super::queues`]). Worked out from the queue
+    /// when the session list is read and not saved in the record, so it
+    /// ends exactly when the request stops waiting.
+    Queue {
+        queue_id: String,
+        name: String,
+        /// When it asked, as RFC 3339.
+        since: String,
+    },
 }
 
 /// Why the reply a session waits for can no longer come. The session then
@@ -67,23 +76,27 @@ pub enum WaitLoss {
 /// message from the awaited orchestrator is its reply, so it ends the wait.
 /// Any other message leaves that wait: the reply can still come. The user's
 /// own message answers the reason the agent gave for needing them. It can
-/// join a running turn, which starts no new one.
+/// join a running turn, which starts no new one. A message about a queue
+/// ends the wait for a turn there.
 pub fn after_prompt(wait: Option<&SessionWait>, origin: Option<&PromptOrigin>) -> Option<SessionWait> {
     let replied = match (wait, origin) {
         (Some(SessionWait::Orchestrator { orchestrator_id, .. }), Some(PromptOrigin::Orchestrator { id: Some(from), .. })) => {
             orchestrator_id == from
         }
         (Some(SessionWait::User { .. }), None) => true,
+        (Some(SessionWait::Queue { .. }), Some(PromptOrigin::Queue)) => true,
         _ => false,
     };
     if replied { None } else { wait.cloned() }
 }
 
 /// What is left of `wait` once a new turn started. The agent's reasons were
-/// about the turn before, so they go. A wait for an orchestrator stays.
+/// about the turn before, so they go. A wait for an orchestrator or a queue
+/// stays.
 pub fn after_turn_started(wait: Option<&SessionWait>) -> Option<SessionWait> {
     match wait {
         None | Some(SessionWait::User { .. }) => None,
+        Some(queue @ SessionWait::Queue { .. }) => Some(queue.clone()),
         Some(SessionWait::Orchestrator { orchestrator_id, name, since, .. }) => Some(SessionWait::Orchestrator {
             orchestrator_id: orchestrator_id.clone(),
             name: name.clone(),
@@ -95,7 +108,8 @@ pub fn after_turn_started(wait: Option<&SessionWait>) -> Option<SessionWait> {
 
 /// What is left of `wait` once a turn ended with `stop`. After a turn that
 /// failed or was cancelled the user comes first, so a wait for an
-/// orchestrator goes. Its reply still starts a turn when it comes.
+/// orchestrator goes. Its reply still starts a turn when it comes. A wait for
+/// a queue stays: the request keeps its place.
 pub fn after_turn_ended(wait: Option<&SessionWait>, stop: TurnStop) -> Option<SessionWait> {
     match (wait, stop) {
         (Some(SessionWait::Orchestrator { .. }), TurnStop::Failed | TurnStop::Cancelled) => None,
@@ -159,6 +173,21 @@ mod tests {
         assert_eq!(after_turn_started(Some(&SessionWait::User { reason: "Pick a colour".into() })), None);
         assert_eq!(after_turn_started(Some(&on_orchestrator("o1", Some("Second in the queue")))), Some(on_orchestrator("o1", None)));
         assert_eq!(after_turn_started(None), None);
+    }
+
+    #[test]
+    fn a_wait_for_a_queue_outlives_everything_but_its_message() {
+        let wait = SessionWait::Queue { queue_id: "q1".into(), name: "Builds".into(), since: "t1".into() };
+        for other in [None, Some(PromptOrigin::Automatic), Some(from_orchestrator(Some("o1")))] {
+            assert_eq!(after_prompt(Some(&wait), other.as_ref()), Some(wait.clone()), "{:?}", other);
+        }
+        assert_eq!(after_turn_started(Some(&wait)), Some(wait.clone()));
+        assert_eq!(after_turn_ended(Some(&wait), TurnStop::Failed), Some(wait.clone()));
+        assert_eq!(after_prompt(Some(&wait), Some(&PromptOrigin::Queue)), None);
+        assert_eq!(
+            serde_json::to_value(wait).unwrap(),
+            serde_json::json!({ "on": "queue", "queueId": "q1", "name": "Builds", "since": "t1" })
+        );
     }
 
     #[test]

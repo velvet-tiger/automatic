@@ -106,6 +106,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
         .manage(agent_sessions::attachments::OfferedFiles::default())
         .manage(commands::SessionRequests::default())
         .manage(commands::SessionMergeQueues::default())
+        .manage(commands::SessionQueues::default())
         .manage(orchestrators::Hub::default())
         .manage(terminal::TerminalRegistry::default())
         .manage(window_fit::ScreenFit::default())
@@ -146,6 +147,9 @@ fn run_app(other_copies: single_copy::OtherCopies) {
                 Ok(settings) if settings.agent_sessions_enabled => {
                     let handle = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
+                        // Before any session is back, so the queues hear
+                        // what each one does from its start.
+                        commands::prepare_turn_queues(&handle).await;
                         // Orchestrators start first, so they hear the resumed
                         // sessions' events, then catch up on what those
                         // sessions hold once they are back. Only when they
@@ -171,6 +175,7 @@ fn run_app(other_copies: single_copy::OtherCopies) {
                         // After the sessions are back, so a conflict can
                         // reach the agent of the session it is in.
                         commands::resume_merge_queues(&handle).await;
+                        commands::open_turn_queues(&handle).await;
                     });
                 }
                 Ok(_) => {}
@@ -621,6 +626,14 @@ fn run_app(other_copies: single_copy::OtherCopies) {
             session_merge_queue_remove,
             session_merge_queue_archive_when_done,
             session_merge_queue_list,
+            queues_overview,
+            queue_create,
+            queue_update,
+            queue_set_paused,
+            queue_delete,
+            queue_remove_request,
+            queue_free_slot,
+            queues_set_heavy_limit,
             git_rebase_branch,
             git_cherry_pick,
             git_revert,

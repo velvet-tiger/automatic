@@ -605,6 +605,7 @@ mod tests {
             own("Pause", PromptOrigin::Pause),
             own("Automatic", PromptOrigin::Automatic),
             own("Merge", PromptOrigin::MergeQueue),
+            own("Queue", PromptOrigin::Queue),
             message("fix it"),
             turn_ended(),
         ];

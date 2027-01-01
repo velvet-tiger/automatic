@@ -64,6 +64,10 @@ pub enum PromptOrigin {
     /// The project's session merge queue ([`super::session_merge_queue`])
     /// wrote it, to send a conflict back. A paused session refuses it.
     MergeQueue,
+    /// Automatic wrote it about a queue the session waited in
+    /// ([`super::queues`]): its turn came, or will not come. A paused
+    /// session refuses it.
+    Queue,
     /// Another session's agent wrote it as the brief for this session, and
     /// the user approved it. `title` is that session's title then.
     #[serde(rename_all = "camelCase")]
@@ -1360,6 +1364,10 @@ mod tests {
             (
                 SessionEvent::UserPrompt { text: "conflict".into(), attachments: vec![], origin: Some(PromptOrigin::MergeQueue) },
                 json!({ "type": "userPrompt", "text": "conflict", "origin": { "kind": "mergeQueue" } }),
+            ),
+            (
+                SessionEvent::UserPrompt { text: "your turn".into(), attachments: vec![], origin: Some(PromptOrigin::Queue) },
+                json!({ "type": "userPrompt", "text": "your turn", "origin": { "kind": "queue" } }),
             ),
             (
                 SessionEvent::MessageChunk { text: "hi".into(), subagent_id: Some("a1".into()) },

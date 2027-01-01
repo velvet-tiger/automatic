@@ -87,6 +87,7 @@ pub mod notice;
 #[cfg(all(test, unix))]
 mod live_tests;
 pub mod queued_merge;
+pub mod queues;
 pub mod registry;
 pub mod restart;
 pub mod retry;
