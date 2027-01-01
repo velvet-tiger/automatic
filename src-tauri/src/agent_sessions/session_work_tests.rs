@@ -342,6 +342,33 @@ fn a_branch_merged_before_the_session_is_not_its_work() {
 }
 
 #[test]
+fn older_merged_work_is_not_the_sessions_when_its_merge_is_amended() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    git_at(&f.root, seconds_from_now(3700), &["commit", "-q", "--amend", "-m", "amended"]);
+    assert_eq!(f.work(&[]), SessionWork::of(WorkState::NoWork));
+}
+
+#[test]
+fn older_merged_work_is_not_the_sessions_when_it_is_merged_again() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    git_at(&f.root, seconds_from_now(3700), &["reset", "-q", "--hard", "HEAD~1"]);
+    merge_old(&f, seconds_from_now(3800));
+    assert_eq!(f.work(&[]), SessionWork::of(WorkState::NoWork));
+}
+
+#[test]
+fn older_work_is_unknown_when_the_commit_main_was_at_is_gone() {
+    let Some(f) = on_an_older_branch() else { return };
+    merge_old(&f, seconds_from_now(60));
+    let merge = main_head(&f);
+    git_at(&f.root, seconds_from_now(3700), &["commit", "-q", "--amend", "-m", "amended"]);
+    std::fs::remove_file(f.root.join(".git/objects").join(&merge[..2]).join(&merge[2..])).unwrap();
+    assert_eq!(f.state(), WorkState::Unknown);
+}
+
+#[test]
 fn older_work_merged_during_the_session_is_merged() {
     let Some(f) = on_an_older_branch() else { return };
     let merged = seconds_from_now(3700);

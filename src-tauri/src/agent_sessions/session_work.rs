@@ -255,8 +255,8 @@ fn branch_work(git: &GuardedGit, branch: &str, main: &str, started: DateTime<Utc
     let having = git.commits_on_the_way(&moves[last].commit, main)?;
     let main_moves = git.reflog(main)?;
     if moves[last].at < started {
-        let main_then = main_moves.iter().find(|entry| entry.at < started);
-        match main_then.map(|entry| having.contains(&entry.commit)) {
+        let goes_back = main_moves.iter().any(|entry| entry.at < started);
+        match if goes_back { git.had_before(main, &moves[last].commit, started)? } else { None } {
             Some(true) if is_last => return Ok(SessionWork::of(WorkState::NoWork)),
             Some(false) => {}
             _ => return Ok(SessionWork::of(WorkState::Unknown)),

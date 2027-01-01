@@ -232,6 +232,26 @@ impl<'a> GuardedGit<'a> {
         }
     }
 
+    /// Whether local branch `branch` had `commit`, a full hash, just before
+    /// the second `at`, whatever became of its history since. `None` when the
+    /// commit it was at then is gone. Its reflog must go back that far. Asks
+    /// git by date, because [`Self::reflog`] leaves out commits that are gone.
+    pub(crate) fn had_before(&self, branch: &str, commit: &str, at: DateTime<Utc>) -> Result<Option<bool>, String> {
+        let name = format!("refs/heads/{}@{{{}}}", branch, at.timestamp() - 1);
+        let output = self.run_ok(&["rev-parse", "--verify", &name], "rev-parse")?;
+        let then = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !self.has_commit(&then)? {
+            return Ok(None);
+        }
+        let output = self.run(&["merge-base", "--is-ancestor", checked_hash(commit)?, &then], "merge-base")?;
+        // Exit 1 means "not an ancestor"; anything else is a failure.
+        match output.status.code() {
+            Some(0) => Ok(Some(true)),
+            Some(1) => Ok(Some(false)),
+            _ => Err(self.failure("merge-base", &output)),
+        }
+    }
+
     /// The commits HEAD has that local branch `main` does not.
     pub(crate) fn ahead_of(&self, main: &str) -> Result<Option<u64>, String> {
         let range = format!("refs/heads/{}..HEAD", main);
