@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { buildMapModel, orchestratorsInScope, projectGroupOf, type MapProject } from "../../lib/agentMap";
 import { isSetAside, mostUrgentState, sessionState, sessionsForProjects } from "../../lib/agentSessions";
 import { projectKeyOf } from "../../lib/projectIdentity";
 import { UNGROUPED_SCOPE, type SessionScope } from "../../lib/sessionScope";
+import { useClock } from "../../lib/useClock";
 import { useProjectGroups } from "../../lib/useProjectGroups";
 import { useReducedMotion } from "../../lib/useReducedMotion";
 import { useRunningSubagents } from "../../lib/useRunningSubagents";
@@ -20,16 +21,6 @@ function scopeTitle(scope: SessionScope): string {
   return `${scope} agent map`;
 }
 
-/** Now, read again every CLOCK_TICK_MS. */
-function useClock(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
-    return () => window.clearInterval(id);
-  }, []);
-  return now;
-}
-
 /**
  * The Map area of the Workspace's All, group and Other Projects pages: a
  * live map of the scope's projects, orchestrators, sessions and running
@@ -41,18 +32,20 @@ function useClock(): number {
  * Settings, shown only for a group. `onShowScopePulls` is its Pull
  * Requests, shown only while it is set.
  */
-export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSettings, onShowScopeProjects, onShowScopePulls }: {
+export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSettings, onShowScopeProjects, onShowScopeQueues, onShowScopePulls }: {
   scope: SessionScope;
   onShowScopeSessions: () => void;
   onOpenScopeSettings: () => void;
   onShowScopeProjects: () => void;
+  /** Opens Queues. Set on the All page only. */
+  onShowScopeQueues?: () => void;
   onShowScopePulls?: () => void;
 }) {
   const { sessions, orchestrators, orchestratorsOn, scopeFilter, projectName, open, openOrchestrator } = useAgentSessions();
   const { summaries, groups } = useProjectGroups();
   const runningSubagents = useRunningSubagents(sessions);
   const reducedMotion = useReducedMotion();
-  const now = useClock();
+  const now = useClock(CLOCK_TICK_MS);
 
   const shown = useMemo(
     () => (scopeFilter === null ? sessions : sessionsForProjects(sessions, scopeFilter, projectName)),
@@ -81,6 +74,7 @@ export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSet
     "map",
     "projects",
     ...(groupScope ? (["settings"] as const) : []),
+    ...(onShowScopeQueues ? (["queues"] as const) : []),
     ...(onShowScopePulls ? (["pulls"] as const) : []),
   ];
   return (
@@ -95,6 +89,7 @@ export default function AllAgentMap({ scope, onShowScopeSessions, onOpenScopeSet
             if (next === "sessions") onShowScopeSessions();
             else if (next === "projects") onShowScopeProjects();
             else if (next === "settings") onOpenScopeSettings();
+            else if (next === "queues") onShowScopeQueues?.();
             else if (next === "pulls") onShowScopePulls?.();
           }}
         />

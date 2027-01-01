@@ -29,8 +29,8 @@ import SessionDot from "./SessionDot";
  * - Your turn: a green dot and when the last turn ended. With a server left
  *   running, also "1 background task running". When the agent gave a reason,
  *   or the orchestrator it asked can no longer reply, that comes last.
- * - Waiting on others: its own dot, "Waiting on" the orchestrator, and when
- *   the session asked it.
+ * - Waiting on others: its own dot, "Waiting on" the orchestrator or the
+ *   session's place in a queue, and when the session asked.
  * - Not running: when it was last used.
  *
  * UI 2.0 puts the time at the right edge, and joins `children` to the words

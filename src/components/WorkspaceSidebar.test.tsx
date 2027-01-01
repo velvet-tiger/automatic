@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { invokeMock, mockInvoke, resetInvokeMock, type InvokeArgs } from "../test/tauriMock";
 import type { SessionSummary } from "../lib/agentSessions";
 import { FAVOURITES_COLLAPSED_STORAGE_KEY, FAVOURITES_STORAGE_KEY } from "../lib/favouriteProjects";
-import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
+import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_QUEUES_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import { changeProjectIntegrations, resetIntegrationChanges } from "../lib/projectIntegrationChanges";
 import { deferred } from "../test/integrationFixtures";
@@ -253,6 +253,17 @@ describe("WorkspaceSidebar scopes in the Sessions view", () => {
     fireEvent.click(await screen.findByText("View All"));
     expect(onFilterByGroup).toHaveBeenLastCalledWith(null);
     expect(onTabClick).toHaveBeenLastCalledWith(ALL_MAP_TAB);
+  });
+
+  it("keeps Queues for View All, and opens a group's Sessions from it", async () => {
+    const { onTabClick, onFilterByGroup } = renderOn(ALL_QUEUES_TAB, null);
+    const viewAll = (await screen.findByText("View All")).closest("button")!;
+    expect(viewAll.className).toContain("bg-bg-sidebar text-text-base");
+    fireEvent.click(viewAll);
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_QUEUES_TAB);
+    fireEvent.click(await screen.findByText("Core"));
+    expect(onFilterByGroup).toHaveBeenLastCalledWith("Core");
+    expect(onTabClick).toHaveBeenLastCalledWith(ALL_SESSIONS_TAB);
   });
 
   it("highlights the scope the Sessions view shows", async () => {

@@ -23,7 +23,7 @@ import { useProjectGroups } from "../lib/useProjectGroups";
 import { useShowArchivedProjects } from "../lib/showArchivedProjects";
 import { mostUrgentState, SESSION_GROUPS, type SessionState, type SessionSummary } from "../lib/agentSessions";
 import { sessionStatesByProject } from "../lib/workspaceSessions";
-import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
+import { ALL_MAP_TAB, ALL_PULLS_TAB, ALL_QUEUES_TAB, ALL_SESSIONS_TAB } from "../lib/sections";
 import SessionDot from "../pages/utilities/agent-sessions/SessionDot";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -137,15 +137,18 @@ export default function WorkspaceSidebar({ activeTab, onTabClick, onNavigateToPr
   // a Sessions view (All sessions) and a Pull Requests view. Picking a scope
   // from a Sessions view or a project's Sessions area opens the scope's
   // Sessions view, as picking a project in a Sessions area keeps Sessions.
-  // Pull Requests works the same way, and the Map keeps the Map. From
+  // Pull Requests works the same way, and the Map keeps the Map. Queues
+  // covers every project, so a group picked there opens its Sessions. From
   // anywhere else it opens the front page, which is the scope's Projects.
   const sessionsViewShown = activeTab === ALL_SESSIONS_TAB;
   const mapViewShown = activeTab === ALL_MAP_TAB;
+  const queuesViewShown = activeTab === ALL_QUEUES_TAB;
   const pullsViewShown = activeTab === ALL_PULLS_TAB;
-  const scopePageShown = (activeTab === "projects" && !activeProjectKey) || sessionsViewShown || mapViewShown || pullsViewShown;
+  const scopePageShown = (activeTab === "projects" && !activeProjectKey) || sessionsViewShown || mapViewShown || queuesViewShown || pullsViewShown;
   const openScope = (scope: string | null) => {
     onFilterByGroup(scope);
     if (mapViewShown) onTabClick(ALL_MAP_TAB);
+    else if (queuesViewShown) onTabClick(scope === null ? ALL_QUEUES_TAB : ALL_SESSIONS_TAB);
     else if (sessionsViewShown || projectSessionsShown) onTabClick(ALL_SESSIONS_TAB);
     else if (pullsViewShown || projectPullsShown) onTabClick(ALL_PULLS_TAB);
     else onTabClick("projects");

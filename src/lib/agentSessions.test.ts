@@ -153,6 +153,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { type: "userPrompt", text: "Fix the build", origin: { kind: "orchestrator", name: "Dispatcher" } },
       { type: "userPrompt", text: "You were held and resumed.", origin: { kind: "automatic" } },
       { type: "userPrompt", text: "Your branch conflicts.", origin: { kind: "mergeQueue" } },
+      { type: "userPrompt", text: "Your turn in Builds.", origin: { kind: "queue" } },
       { type: "userPrompt", text: "The work type changed.", origin: { kind: "workType", chosen: null } },
       { type: "userPrompt", text: "Status?" },
     ]);
@@ -162,6 +163,7 @@ describe("messages from the orchestrator engine and orchestrators", () => {
       { kind: "orchestrator", text: "Fix the build", name: "Dispatcher" },
       { kind: "orchestrator", text: "You were held and resumed.", name: "Automatic" },
       { kind: "orchestrator", text: "Your branch conflicts.", name: "Automatic" },
+      { kind: "orchestrator", text: "Your turn in Builds.", name: "Automatic" },
       { kind: "orchestrator", text: "The work type changed.", name: "Automatic" },
       { kind: "user", text: "Status?", attachments: [] },
     ]);
@@ -1193,6 +1195,25 @@ describe("session groups", () => {
       expect(waitLabel(lost)).toBe(texts[loss]);
       expect(waitingSince(lost)).toBe("2026-12-07T00:00:00Z");
     }
+  });
+
+  it("sets a session that waits for its turn in a queue apart from the user's turn, with its place", () => {
+    const queued: SessionSummary = {
+      ...session("queued", true, "waiting"),
+      wait: { on: "queue", queueId: "q1", name: "Tests and builds", since: "2026-12-07T01:00:00Z" },
+      queuePlace: 1,
+    };
+    expect(sessionState(queued)).toBe("onOthers");
+    expect(groupSessions([queued]).onOthers).toEqual([queued]);
+    expect(waitLabel(queued)).toBe("First in Tests and builds");
+    expect(waitLabel({ ...queued, queuePlace: null })).toBe("Waiting in Tests and builds");
+    expect(waitingSince(queued)).toBe("2026-12-07T01:00:00Z");
+    // What the session does now, and what the user set, still win.
+    expect(sessionState({ ...queued, activity: "working" })).toBe("working");
+    expect(sessionState({ ...queued, activity: "question" })).toBe("needsYou");
+    expect(sessionDotState({ ...queued, paused: true })).toBe("paused");
+    expect(sessionState({ ...queued, running: false, activity: null })).toBeNull();
+    expect(waitLabel({ ...queued, activity: "working" })).toBeNull();
   });
 
   it("believes an agent that says it needs the user, also while a task runs", () => {

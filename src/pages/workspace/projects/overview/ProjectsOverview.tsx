@@ -86,6 +86,8 @@ interface ProjectsOverviewProps {
    * the switcher shows Map after Sessions.
    */
   onShowScopeMap?: () => void;
+  /** Opens Queues. Set on the All page only, while agents are on. */
+  onShowScopeQueues?: () => void;
   /**
    * Opens the Pull Requests view of this page's scope. When set (the
    * GitHub plugin is on), the switcher shows Pull Requests.
@@ -496,7 +498,7 @@ function GroupSectionHeader({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, onShowScopeSessions, onShowScopeMap, onShowScopePulls }: ProjectsOverviewProps) {
+export function ProjectsOverview({ projects, summaries, projectsLoading, projectDetails, driftByProject, onSelect, onCreate, onFindProjects, onSyncAll, syncAllStatus, onRefreshChecks, checksRunning = false, lastCheckedAt = null, filterGroup = null, onOpenGroupSettings, sessionCounts, onShowSessions, onShowScopeSessions, onShowScopeMap, onShowScopeQueues, onShowScopePulls }: ProjectsOverviewProps) {
   const nameByKey = new Map(summaries.map((s) => [projectKeyOf(s), s.name] as const));
   const displayName = (key: string): string => nameByKey.get(key) ?? key;
   // Cards and rows mark archived projects with a badge, so labels leave them plain.
@@ -819,16 +821,18 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
   );
 
   // The area switcher: Sessions and Map (agents on), Projects, Settings (a
-  // group only) and Pull Requests (GitHub plugin on). This page is Projects,
+  // group only), Queues (agents on, All only) and Pull Requests (GitHub
+  // plugin on). This page is Projects,
   // pressed here. With neither Sessions nor Pull Requests on there is no
   // switcher, and a group shows the Group Settings button.
   const realGroup = filterGroup && filterGroup !== "__ungrouped__" ? filterGroup : null;
-  const otherViews = onShowScopeSessions !== undefined || onShowScopeMap !== undefined || onShowScopePulls !== undefined;
+  const otherViews = onShowScopeSessions !== undefined || onShowScopeMap !== undefined || onShowScopeQueues !== undefined || onShowScopePulls !== undefined;
   const scopeAreas: SwitcherArea[] = [
     ...(onShowScopeSessions ? (["sessions"] as const) : []),
     ...(onShowScopeMap ? (["map"] as const) : []),
     "projects",
     ...(realGroup ? (["settings"] as const) : []),
+    ...(onShowScopeQueues ? (["queues"] as const) : []),
     ...(onShowScopePulls ? (["pulls"] as const) : []),
   ];
   const scopeState = onShowScopeSessions
@@ -846,6 +850,7 @@ export function ProjectsOverview({ projects, summaries, projectsLoading, project
       onChange={(next) => {
         if (next === "sessions") onShowScopeSessions?.();
         else if (next === "map") onShowScopeMap?.();
+        else if (next === "queues") onShowScopeQueues?.();
         else if (next === "pulls") onShowScopePulls?.();
         else if (next === "settings" && realGroup) onOpenGroupSettings?.(realGroup);
       }}

@@ -51,6 +51,7 @@ import { useAgentSessionsEnabled } from "../../../lib/agentSessionsSetting";
 import { useOrchestratorsEnabled } from "../../../lib/orchestratorsSetting";
 import { isArchived, loadProjectSummaries, projectKeyOf } from "../../../lib/projectIdentity";
 import { mergedRefresh } from "../../../lib/mergedRefresh";
+import { QUEUES_CHANGED_EVENT } from "../../../lib/queues";
 
 /** One session's part of a bulk Pause All or Stop All. */
 type BulkStep = (sessionId: string) => Promise<PromptStatus | void>;
@@ -420,6 +421,23 @@ export function AgentSessionsProvider({ active, project = null, scope = null, ch
       unlisten?.();
     };
   }, [refreshSessions, refreshOrchestrators]);
+
+  // A queue that moves changes the place of every session that waits in it.
+  useEffect(() => {
+    if (!agentsOn) return;
+    let subscribed = true;
+    let unlisten: UnlistenFn | null = null;
+    listen(QUEUES_CHANGED_EVENT, () => void refreshSessions())
+      .then((fn) => {
+        if (subscribed) unlisten = fn;
+        else fn();
+      })
+      .catch((e: unknown) => setError(`Could not listen for queue changes: ${String(e)}`));
+    return () => {
+      subscribed = false;
+      unlisten?.();
+    };
+  }, [agentsOn, refreshSessions]);
 
   // Projects are read on every visit, not once: an agent can register one
   // through the MCP server, which sends no window event.

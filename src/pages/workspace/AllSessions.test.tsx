@@ -106,6 +106,15 @@ describe("AllSessions", () => {
     expect(onShowScopeMap).toHaveBeenCalledTimes(1);
   });
 
+  it("shows Queues only while it can open them, between Projects and Pull Requests", () => {
+    const onShowScopeQueues = vi.fn();
+    render(<AllSessions scope={null} onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onShowScopeQueues={onShowScopeQueues} onShowScopePulls={() => {}} onOpenSettings={() => {}} onShowInProject={() => {}} />);
+    const switcher = screen.getByRole("group", { name: "Workspace area" });
+    expect(within(switcher).getAllByRole("button").map((b) => b.textContent)).toEqual(["Sessions", "Projects", "Queues", "Pull Requests"]);
+    fireEvent.click(within(switcher).getByRole("button", { name: "Queues" }));
+    expect(onShowScopeQueues).toHaveBeenCalledTimes(1);
+  });
+
   it("names the group and marks the switcher as the group's", () => {
     render(<AllSessions scope="Aura" onOpenScopeSettings={() => {}} onShowScopeProjects={() => {}} onOpenSettings={() => {}} onShowInProject={() => {}} />);
     expect(screen.getByRole("group", { name: "Group area" })).toBeInTheDocument();

@@ -413,9 +413,10 @@ describe("needsYouItems and statusLine", () => {
         sessionFixture("e", "app", { paused: true }),
         sessionFixture("f", "app", { activity: "waiting" }),
         sessionFixture("g", "app", { activity: "waiting", wait: { on: "orchestrator", orchestratorId: "o", name: "Test Manager", since: "2026-12-07T00:00:00Z" } }),
+        sessionFixture("h", "app", { activity: "waiting", wait: { on: "queue", queueId: "q", name: "Builds", since: "2026-12-07T00:00:00Z" }, queuePlace: 2 }),
       ]),
     );
-    expect(model.sessions.map(statusLine)).toEqual(["Working · 2 subagents", "Merging", "Asked a question", "On hold", "Paused", "Your turn", "Waiting on others"]);
+    expect(model.sessions.map(statusLine)).toEqual(["Working · 2 subagents", "Merging", "Asked a question", "On hold", "Paused", "Your turn", "Waiting on others", "Second in Builds"]);
     expect(clusterBuckets(model.sessions).map((b) => b.label)).toContain("on others");
   });
 });

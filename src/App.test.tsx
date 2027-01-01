@@ -54,9 +54,10 @@ vi.mock("./components/WorkspaceSidebar", () => ({
   },
 }));
 vi.mock("./pages/workspace/AllSessions", () => ({
-  default: ({ onOpenScopeSettings, onShowScopePulls }: { onOpenScopeSettings: () => void; onShowScopePulls?: () => void }) => (
+  default: ({ onOpenScopeSettings, onShowScopeProjects, onShowScopePulls }: { onOpenScopeSettings: () => void; onShowScopeProjects: () => void; onShowScopePulls?: () => void }) => (
     <div data-testid="all-sessions" data-pulls={String(onShowScopePulls !== undefined)}>
       <button onClick={onOpenScopeSettings}>back from all sessions</button>
+      <button onClick={onShowScopeProjects}>sessions to projects</button>
       <button onClick={() => onShowScopePulls?.()}>sessions to pulls</button>
     </div>
   ),
@@ -66,6 +67,13 @@ vi.mock("./pages/workspace/AllAgentMap", () => ({
     <div data-testid="all-map" data-scope={scope ?? ""}>
       <button onClick={onShowScopeSessions}>map to sessions</button>
       <button onClick={onOpenScopeSettings}>back from map</button>
+    </div>
+  ),
+}));
+vi.mock("./pages/workspace/AllQueues", () => ({
+  default: ({ onShowScopeSessions }: { onShowScopeSessions: () => void }) => (
+    <div data-testid="all-queues">
+      <button onClick={onShowScopeSessions}>queues to sessions</button>
     </div>
   ),
 }));
@@ -104,6 +112,7 @@ vi.mock("./pages/workspace/Projects", () => ({
     onOpenProjectArea?: (key: string, area: ProjectArea) => void;
     onShowScopeSessions?: () => void;
     onShowScopeMap?: () => void;
+    onShowScopeQueues?: () => void;
     onShowScopePulls?: () => void;
     onManageLinearKeys?: (key: string) => void;
   }) {
@@ -132,6 +141,7 @@ vi.mock("./pages/workspace/Projects", () => ({
         <button onClick={() => key && props.onManageLinearKeys?.(key)}>manage keys</button>
         <button onClick={() => setKey(null)}>to front page</button>
         <button onClick={() => props.onShowScopeSessions?.()}>show scope sessions</button>
+        {props.onShowScopeQueues && <button onClick={() => props.onShowScopeQueues?.()}>show queues</button>}
         {props.onShowScopeMap && <button onClick={() => props.onShowScopeMap?.()}>show scope map</button>}
       </div>
     );
@@ -478,6 +488,31 @@ describe("App Workspace navigation", () => {
     fireEvent.click(await screen.findByRole("button", { name: "back from map" }));
     await screen.findByTestId("projects");
     expect(provider.active).toBe(false);
+  });
+
+  it("opens Queues with the session provider on for every project, and a group filter leaves it for the group's sessions", async () => {
+    await mountApp(true);
+    fireEvent.click(screen.getByRole("button", { name: "show queues" }));
+    expect(await screen.findByTestId("all-queues")).toBeInTheDocument();
+    expect(provider).toEqual({ active: true, project: null });
+    expect(localStorage.getItem("automatic.activeTab")).toBe("all-queues");
+
+    fireEvent.click(screen.getByRole("button", { name: "filter Core" }));
+    expect(await screen.findByTestId("all-sessions")).toBeInTheDocument();
+    expect(screen.queryByTestId("all-queues")).toBeNull();
+
+    // The group's own pages have no Queues.
+    fireEvent.click(screen.getByRole("button", { name: "sessions to projects" }));
+    await screen.findByTestId("projects");
+    expect(screen.queryByRole("button", { name: "show queues" })).toBeNull();
+  });
+
+  it("hides Queues and leaves a saved Queues tab for the front page when agents are off", async () => {
+    localStorage.setItem("automatic.activeTab", "all-queues");
+    await mountApp(false);
+    expect(screen.queryByTestId("all-queues")).toBeNull();
+    expect(screen.queryByRole("button", { name: "show queues" })).toBeNull();
+    await waitFor(() => expect(localStorage.getItem("automatic.activeTab")).toBe("projects"));
   });
 
   it("hides the Map button and leaves a saved Agent Map tab when the map setting is off", async () => {

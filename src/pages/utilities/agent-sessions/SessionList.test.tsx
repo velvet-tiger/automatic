@@ -702,6 +702,19 @@ describe("SessionList holds", () => {
     expect(order).toEqual(["s-lost", "s-says", "s-asked"]);
   });
 
+  it.each([false, true])("lists a queued session under Waiting on others with its place (UI 2.0: %s)", async (ui2) => {
+    setUi2(ui2);
+    const wait = { on: "queue", queueId: "q", name: "Tests and builds", since: "2026-12-07T00:00:00Z" } as const;
+    const { container } = renderList([
+      session({ running: true, activity: "waiting", activitySince: "2026-12-07T00:00:00Z", wait, queuePlace: 1 }),
+    ]);
+    await screen.findByText("Fix the build");
+    expect(screen.getByText("Waiting on others")).toBeInTheDocument();
+    expect(screen.queryByText("Your turn")).toBeNull();
+    expect(container.querySelector("[data-session-wait]")?.textContent).toBe("First in Tests and builds");
+    expect(container.querySelector('[data-session-state="onOthers"]')).not.toBeNull();
+  });
+
   it("colours the On hold heading and keeps the row free of visible On hold text", async () => {
     const { container } = renderList([session({ onHold: true })]);
     await screen.findByText("Fix the build");

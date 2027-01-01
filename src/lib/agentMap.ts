@@ -20,6 +20,7 @@ import {
   type SessionWorkStage,
 } from "./agentSessions";
 import type { OrchestratorSummary } from "./orchestrators";
+import { queuePlaceLabel } from "./queues";
 
 // ── Thresholds ───────────────────────────────────────────────────────────────
 
@@ -165,6 +166,8 @@ export interface MapSession {
   need: MapNeed | null;
   /** The ids of the subagents running now. */
   subagents: string[];
+  /** The session's place in the queue it waits in, such as "First in Tests and builds", or null. */
+  queuePlace: string | null;
   /** Milliseconds since the epoch. */
   startedAt: number;
 }
@@ -391,6 +394,7 @@ function toMapSession(k: KeptSession, onMap: ReadonlySet<string>, running: MapIn
     workStage,
     need,
     subagents: s.running ? [...(running.get(s.id) ?? [])] : [],
+    queuePlace: s.wait?.on === "queue" ? queuePlaceLabel(s.wait.name, s.queuePlace ?? null) : null,
     startedAt,
   };
 }
@@ -1193,7 +1197,7 @@ export function statusLine(s: MapSession): string {
     const n = s.subagents.length;
     return n > 0 ? `Working · ${n} subagent${n === 1 ? "" : "s"}` : "Working";
   }
-  return s.activity === "onOthers" ? "Waiting on others" : "Your turn";
+  return s.activity === "onOthers" ? (s.queuePlace ?? "Waiting on others") : "Your turn";
 }
 
 /** Cut `s` to `n` characters, ending in an ellipsis when cut. */
