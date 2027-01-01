@@ -37,6 +37,8 @@ export const LIST_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   // The list groups by the work state and the complete mark, so a change to either moves a session.
   "workStateChanged",
   "completeMarked",
+  // The list carries the task a session is linked to.
+  "taskLinkChanged",
   // What an idle session waits for decides its group.
   "waitChanged",
   // An orchestrator may not message a session in Allow all, so the mode can end a wait.
@@ -935,6 +937,8 @@ export type SessionEvent =
   /** The user marked the session complete or not, or cleared the mark.
    * Null follows the detected state again. Not shown in the chat. */
   | { type: "completeMarked"; complete: boolean | null }
+  /** The user linked the session to a tracker task, or removed the link. */
+  | { type: "taskLinkChanged"; link: TaskLink | null }
   /** The session messaged an orchestrator, or its agent said what it waits
    * for. The list shows it. Not shown in the chat. */
   | { type: "waitChanged"; wait: SessionWait }
@@ -1053,6 +1057,17 @@ export interface SavedEvent {
   event: SessionEvent;
 }
 
+/** The tracker task a session is linked to. Mirrors `TaskLink` in
+ * `core/tasks/link.rs`. It holds no text of the task. */
+export interface TaskLink {
+  /** `linear` is the only tracker so far. */
+  tracker: string;
+  account: string;
+  taskId: string;
+  /** The key people use, such as `SHOP-142`. */
+  key: string;
+}
+
 /** A saved session. Mirrors `SessionSummary` in `commands/agent_sessions.rs`. */
 export interface SessionSummary {
   id: string;
@@ -1124,6 +1139,8 @@ export interface SessionSummary {
   orchestratorId?: string | null;
   /** The orchestrator's reference for the work, such as a task id. */
   externalRef?: string | null;
+  /** The tracker task the session is linked to. Absent when it has none. */
+  taskLink?: TaskLink | null;
   /** For a review worker: the id of the session whose work it reviews. */
   reviews?: string | null;
   /** For an orchestrator's worker: its work stage when it waits for a
@@ -4183,6 +4200,7 @@ export function applyEvent(view: SessionView, event: SessionEvent): SessionView 
     case "backgroundTasksChanged":
     case "workStateChanged":
     case "completeMarked":
+    case "taskLinkChanged":
     case "waitChanged":
       // The title, the background tasks, the work state, the complete
       // mark and the wait live in the session list, not in the conversation.

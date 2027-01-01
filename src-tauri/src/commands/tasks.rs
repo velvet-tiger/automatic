@@ -3,6 +3,7 @@
 //!
 //! No command returns a key, and nothing here logs an argument.
 
+use crate::agent_sessions::task_links::user_read_tasks;
 use crate::core;
 use crate::core::integrations::{KeyAccount, KeyAccounts};
 use crate::core::tasks::linear::{self, LinearClient, LinearProjects, RemovedKeyAccount};
@@ -78,15 +79,21 @@ pub fn save_project_task_tracker(
 /// A project's tasks. An error never means that there are none.
 #[tauri::command]
 pub async fn list_project_tasks(project: String) -> Result<TaskList, TaskError> {
-    tasks::list_project_tasks(&LinearClient::new()?, &ident(&project)?).await
+    let ident = ident(&project)?;
+    let list = tasks::list_project_tasks(&LinearClient::new()?, &ident).await?;
+    user_read_tasks(&ident);
+    Ok(list)
 }
 
 /// One task with its description and comments.
 #[tauri::command]
 pub async fn read_project_task(project: String, task_id: String) -> Result<TaskDetail, TaskError> {
-    tasks::read_project_task(&LinearClient::new()?, &ident(&project)?, &task_id).await
+    let ident = ident(&project)?;
+    let detail = tasks::read_project_task(&LinearClient::new()?, &ident, &task_id).await?;
+    user_read_tasks(&ident);
+    Ok(detail)
 }
 
-fn ident(project: &str) -> Result<String, TaskError> {
+pub(super) fn ident(project: &str) -> Result<String, TaskError> {
     core::canonical_project_ident(project).map_err(TaskError::failed)
 }

@@ -94,4 +94,4 @@ pub fn remove_api_key(id: &str) -> Result<RemovedKeyAccount, TaskError> {
 }
 
 #[cfg(test)]
-pub(super) mod test_server;
+pub(crate) mod test_server;

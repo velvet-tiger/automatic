@@ -578,6 +578,10 @@ pub enum SessionEvent {
     /// (`Some(false)`), or cleared the mark (`None`), so it follows the
     /// detected state again. Automatic makes this event itself.
     CompleteMarked { complete: Option<bool> },
+    /// The user linked the session to a tracker task, or removed the link
+    /// (`None`). Automatic makes this event itself, as
+    /// [`SessionEvent::CompleteMarked`]. It holds no text of the task.
+    TaskLinkChanged { link: Option<crate::core::tasks::TaskLink> },
     /// What the session waits for between turns changed: it messaged an
     /// orchestrator, or its agent called `set_waiting`. Automatic makes
     /// this event itself. The end of a wait has no event of its own: the
@@ -1529,6 +1533,19 @@ mod tests {
                 SessionEvent::WorkStateChanged { state: NextStepState::Finished },
                 json!({ "type": "workStateChanged", "state": "finished" }),
             ),
+            (
+                SessionEvent::TaskLinkChanged {
+                    link: Some(crate::core::tasks::TaskLink {
+                        tracker: "linear".into(),
+                        account: "a1".into(),
+                        task_id: "t1".into(),
+                        key: "SHOP-142".into(),
+                    }),
+                },
+                json!({ "type": "taskLinkChanged",
+                        "link": { "tracker": "linear", "account": "a1", "taskId": "t1", "key": "SHOP-142" } }),
+            ),
+            (SessionEvent::TaskLinkChanged { link: None }, json!({ "type": "taskLinkChanged", "link": null })),
             (
                 SessionEvent::ArchiveChanged { archived: true, by: ArchiveSource::SessionList },
                 json!({ "type": "archiveChanged", "archived": true, "by": "sessionList" }),

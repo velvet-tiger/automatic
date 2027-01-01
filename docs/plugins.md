@@ -316,12 +316,15 @@ Scripts (`src-tauri/src/plugins/scripts/`, `src/plugins/scripts/`) lists the com
 
 ## Tasks
 
-The Tasks plugin adds a **Tasks** area to each project. It shows the project's Linear tasks in a list or a table, and is read-only. It is off by default. While it is off, nothing is read from Linear.
+The Tasks plugin adds a **Tasks** area to each project. It shows the project's Linear tasks in a list or a table, and does not change them. A session can be linked to one task, and its agent can then read that task. The plugin is off by default. While it is off, nothing is read from Linear.
 
 **Where the code is**
 
 - `src-tauri/src/core/tasks/`: the reads, and which Linear project a project uses.
 - `src-tauri/src/core/integrations/api_keys.rs`: the accounts and their keys.
+- `src-tauri/src/agent_sessions/task_links.rs`: links between sessions and tasks, and the linked task for an agent.
+- `src-tauri/src/agent_sessions/session_work.rs`: whether a session's work is merged.
+- `src-tauri/src/commands/session_tasks.rs`: the commands for both.
 - `src/plugins/tasks/`: the screens. `tasksStore.ts` decides when to read.
 - `src/components/integrations/LinearKeys.tsx`: adding, replacing and removing a key.
 
@@ -329,13 +332,59 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 
 **Rules to keep**
 
-- Tasks are held in memory only. Nothing about a task is written to disk or browser storage. Only the last layout, List or Table, is saved.
+- Tasks are held in memory only. No text of a task is written to disk or browser storage. Only the last layout, List or Table, and the link on a session are saved.
 - A failed read keeps the last list, with its age and the reason. It never shows as an empty list. This includes a failed read of the project's tracker setting.
 - Automatic reads when Tasks opens, when the window gets focus, on Refresh, and every minute while Tasks shows. It does not read before a rate limit ends. After a keychain failure, only the user starts the next read, because a read can show the keychain dialog again.
 - An answer for a tracker, account or key that is no longer in use is dropped.
 - `integrations-changed` is sent when a key command fails too. It may only reload the list of accounts.
 - A key exists in the screens only as the value of one password field. Never put it in React state, a store, a log, an error or a URL. `toTaskError` replaces every error it does not know, because Tauri's own text can repeat an argument.
 - Task text is untrusted. Show it with `LimitedMarkdown` and `webLinksOnly`: no raw HTML, no images loaded, and links only to `http` and `https`, in the system browser. The app's CSP allows remote images, so this component is the only barrier. A task's comments share one size limit, so many costly ones cannot freeze the window. Text over the limit shows as written.
+
+### Sessions linked to a task
+
+`taskLink` on a session's record holds the tracker, the account, the task's id and its key, such as `SHOP-142`. A session has at most one task, and a task can have many sessions. The link is separate from `externalRef`, which names a pull request. Only the user makes or removes a link. The transcript records it as `taskLinkChanged`, with the same four fields.
+
+- A link needs the plugin on, and the tracker and account the project uses now. Removing one always works. Runs of an orchestrator cannot be linked.
+- Nothing about the task goes into the session's instructions. A first message may name the key, never the task's text.
+
+**Out of step.** `project_task_sessions` compares the tasks a screen shows with the project's sessions. `src-tauri/src/core/tasks/out_of_step.rs` holds the rules. They use the kind of a status, never its name, and nothing is stored.
+
+| In the tracker | In Automatic | Reason |
+|---|---|---|
+| Started | At least one linked session is merged, and no other holds it back | `merged` |
+| Started and assigned to the user | No linked session, archived ones included | `no_session` |
+| Done or canceled | A linked session that is not archived has unmerged work | `session_open` |
+
+- A session with unmerged or unknown work holds `merged` back, archived or not. A session with no work holds it back until it is archived.
+- A status type this version does not know gives no result.
+- Work that cannot be read, or whose branch is gone without proof of a merge, is unknown. Unknown work is never reported as merged.
+- While the session's branch exists, its work is merged only when the main branch has every commit the branch was ever at. Commits that a reset, an amend or a rebase took off the branch make it unknown, even when their replacements are merged. The branch the worktree was made on counts too, when another one is checked out.
+- Once the branch is gone, the proof is a merge Automatic recorded in the session, or the reflog of the branch it merged into. Git keeps the reflog for 90 days by default. The merge must still be in that branch's history. A saved work state of merged is no proof.
+- A resume makes a branch that is gone again, under the same name. Each earlier version of the branch then needs its own proof, or the session's work is unknown. A merge made after the branch was made again proves nothing about an earlier version.
+- Work committed before the session started counts only when the main branch got it after the start. When git does not say, it is unknown.
+- The merge time is when the main branch got the last commit that added work. For a merge that was undone with a reset and made again, it is the second time. It is left out when it is not known.
+
+Known limits. This list may not be complete, because git does not record which session did what. A merged result is a suggestion: nothing may change a task's status from it alone.
+
+- Commits added to a branch after its merge, and then force-deleted with it, still read as merged.
+- Work that a reset or a rebase took off a branch can show as merged. This happens once a later merge of that branch is cleaned up, because git deletes the branch's reflog with the branch.
+- When a branch was made again more than once, or is gone again, only merges Automatic recorded in the session prove its versions. The reflog does not say which version a merge was of. So versions merged by hand, and a last version with no work, are then unknown.
+- A resume that makes the branch again and then stops, such as for a trust review, leaves no record of it. While the branch exists, its age shows that it was made again. Once it is gone, or was made again once more, one merge can stand for the work of two versions. The same holds in a repository that was added to the session later, even while the branch exists.
+- Squash merges do not count as merged. The session shows unmerged work while its branch exists, and unknown work after that.
+- A merge undone with `git revert` still reads as merged, because it stays in the history. One undone with a reset does not.
+- Git can drop the record of commits taken off a branch after 30 days. They are not noticed after that.
+- Work committed straight to the main branch counts as no work. So does work on a branch that is no longer checked out in the project folder, on another branch than the worktree's first and current ones, or in the project a session was moved from. The session can then show as merged while that work is not.
+- A session in the project folder is judged by one worktree: of those made since it started, the one with the latest commit. The user or another session may have made that worktree. Unmerged work in the other worktrees, uncommitted files in the project folder, and the unmerged branch of a removed worktree are not noticed. The session can then show as merged while its own work is not, or when it did none.
+- Some unfinished work is not read: worktrees made by the subagents of a session that has its own worktree, stashes, work inside a submodule, files git ignores, and uncommitted changes to agent config files Automatic manages. The session can show as merged while it has such work.
+- Work of others can count as the session's: a branch it merged into its own, or a branch it has checked out that others worked on, merged or pulled into the main branch during the session. The session can then show as merged with no work of its own.
+- Once the session's branch is gone, a merge of any branch with the same name counts, such as one made again by hand or a new one. The session can then show as merged while its own work was lost.
+
+**`read_task`.** An agent reads its session's task with this tool of the `automatic-sessions` MCP server. Every session that gets `start_session` gets it. It takes no arguments, so it reads no other task, and it asks the user nothing.
+
+- The task is JSON between two lines with a random code made for that reply, so text in the task cannot end or fake the marking. Characters that do not show are escaped. `src-tauri/src/core/tasks/agent_text.rs` builds it.
+- One reply is at most 40,000 bytes. The newest comments are kept, and the reply says what was cut.
+- A failed read gives a fixed sentence. It never repeats the tracker's answer, a key or a path.
+- After a keychain failure, agents do not read with that account until the user's own read works. Each session can read 60 times an hour.
 
 ## Dev Servers: agent sessions
 

@@ -403,7 +403,7 @@ fn check_merge_setting_in(project: &Project, folder: &Path) -> Result<(), String
 }
 
 /// [`session_next_step`] for a project already read.
-fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, String> {
+pub(super) fn next_step_for(record: &SessionRecord, project: &Project) -> Result<NextStep, String> {
     if !record.repositories.is_empty() {
         return repositories_next_step(record, project);
     }

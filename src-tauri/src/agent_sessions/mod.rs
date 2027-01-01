@@ -28,6 +28,8 @@
 //!   time, and [`queued_merge`] does the git part of each.
 //! - [`session_requests`] lets an agent ask the user to start a new
 //!   session.
+//! - [`task_links`] links sessions to tasks of a tracker, and compares the
+//!   two. [`session_work`] tells it whether a session's work is merged.
 //! - [`naming`] asks a small model to name a new session after its first
 //!   message.
 //! - [`attachments`] copies the files the user attaches to a message.
@@ -97,7 +99,9 @@ pub mod session_merge_queue;
 pub mod set_merge;
 pub mod server_tools;
 pub mod session_requests;
+pub mod session_work;
 pub mod setup;
+pub mod task_links;
 pub mod transcript;
 pub mod trust;
 pub mod usage;
