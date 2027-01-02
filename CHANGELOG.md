@@ -2,10 +2,18 @@
 
 All notable changes to Automatic are documented here.
 
-## [Unreleased]
+## [1.56.0] - 2027-01-02
 
 ### Added
 
+- Tasks shows each project's Linear tasks as a list, a table or a board, with filters and search. Start a session from a task, or link an open session to one, and its agent can read the task. Change a task's status by hand, or let it move when a session starts, opens a pull request or merges. It uses your own Linear API key. It is off by default. Turn it on in Settings > Plugins.
+- Queues let sessions take turns at work that slows this computer, such as full test suites and builds. You create a queue and say when agents should use it. A limit covers all heavy runs on the computer.
+- An archive page lists every archived session, with search and bulk delete. Settings > Workspace can delete archived sessions you have not used for 14, 30 or 90 days. This is off by default.
+- Sessions can list and message the orchestrators of their project. A built-in Test manager playbook gives sessions turns to run builds and tests.
+- The All sessions bar has Pause All and Stop All. Both ask first.
+- The Git area has a Sync button, which pulls with a merge and then pushes.
+- The project problems check lists skills that are missing from your library. You can restore one from the project's own copy, or remove it from the project.
+- Sub-agents have an effort picker. Codex gets the value as its reasoning effort. Notes show settings that an agent ignores.
 - The Git area's History panel lists the repository's tags under the branches. Choose one to see the history up to that tag.
 - An agent can propose moving a session you opened in the wrong project. A card in the chat shows the project, its folder and the agent's reason, and the session moves with its conversation only when you press Move session. You can still move a session yourself from its right-click menu.
 - An agent can ask to change its session's work type, for example when a question turns into a bug to fix. A card in the chat shows both types and the agent's reason, and the type changes only when you press Change work type.
@@ -20,6 +28,10 @@ All notable changes to Automatic are documented here.
 
 ### Changed
 
+- The bundled library is 0.4.0. New default profiles include its QA and security reviewer sub-agents.
+- You can set a default work type for new sessions.
+- New sessions start in the project you viewed last, and session names start with the ticket ids they mention.
+- You can dismiss the update banner. It comes back when a different version is ready.
 - Claude sessions start faster. Automatic's MCP server no longer repeats the app's start-up work for each session the app starts.
 - The Skills list in a session has a Context box, where you can tell a skill what to work on before you run it. It starts with the text from the message box.
 - You can switch the work type of an open session from the message box. Its agent gets a message with the new instructions. Effort and worktree stay as they are.
@@ -34,6 +46,9 @@ All notable changes to Automatic are documented here.
 
 ### Fixed
 
+- Rebuilding a project from its agent files keeps the settings of your custom sub-agents, also when a library sub-agent has the same name.
+- An orchestrator can message sessions it did not start, when its settings allow it.
+- A message you have not sent stays in the message box when you leave the chat.
 - A running session you move to another project can take your next message. The chat said the session had ended, and Resume failed with "This session is already running".
 - Opening a session that says it has ended while its agent still runs now restarts the agent, so the chat takes messages again.
 - A session you moved to another project, or switched to another agent, resumes when Automatic restarts, also before your next message.
