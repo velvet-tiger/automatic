@@ -462,6 +462,11 @@ pub trait QueueWork: Send + Sync + 'static {
     /// go. It never waits for the tracker.
     fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>, archives: bool) -> impl Future<Output = ()> + Send;
 
+    /// As [`Self::work_merged`], when the save that takes the item out of the
+    /// queue failed, or it had left already. Its box changes nothing then, and
+    /// the session says so. Returns at once.
+    fn box_unused(&self, session_id: &str, tick: MoveTask);
+
     /// Tell the windows the project's queue changed.
     fn changed(&self);
 }
@@ -623,10 +628,14 @@ async fn finish_step<W: QueueWork>(
     }
     let settled = queue.settle(project, item, conflicts);
     work.changed();
-    let left = settled?;
-    if let (true, Some(left)) = (merged, &left) {
-        work.work_merged(&item.session_id, &events, left.move_task.clone(), left.archive_after).await;
+    match (&settled, &item.move_task) {
+        (Ok(Some(left)), _) if merged => {
+            work.work_merged(&item.session_id, &events, left.move_task.clone(), left.archive_after).await;
+        }
+        (_, Some(tick)) if merged => work.box_unused(&item.session_id, tick.clone()),
+        _ => {}
     }
+    let left = settled?;
     let archive_after = left.is_some_and(|left| left.archive_after);
     if merged && archive_after && !queue.holds(project, &item.session_id)? {
         work.archive(&item.session_id).await;

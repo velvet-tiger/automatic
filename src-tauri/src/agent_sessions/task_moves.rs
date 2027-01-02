@@ -22,10 +22,10 @@ use std::sync::{Mutex, MutexGuard};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use super::events::{SessionEvent, SessionGitAction};
+use super::events::{GitStopReason, SessionEvent, SessionGitAction};
 use super::session_work::session_work;
 use super::task_links::{is_locked, note_failure, tasks_are_on};
-use super::task_move_log::{find_move, is_dealt_with, moves, pending_press, press_is_current, same_issue, same_task, MoveStep, MoveTask, TaskMove};
+use super::task_move_log::{find_move, is_dealt_with, moves, pending_press, press_is_current, same_issue, same_task, unproven_merge, MoveStep, MoveTask, PressedCommit, TaskMove};
 use super::task_press::{are_merged, commits_to_merge, leftovers};
 use super::transcript::{SessionRecord, TranscriptStore};
 use crate::core::github::PullSummary;
@@ -73,6 +73,13 @@ impl TaskMoves {
     pub fn has_no_press(&self, session_id: &str) -> bool {
         lock(&self.presses).get(session_id).is_some_and(|known| known.none)
     }
+
+    /// Session `session_id`'s transcript has a new press.
+    pub fn press_saved(&self, session_id: &str) {
+        let mut presses = lock(&self.presses);
+        let known = presses.entry(session_id.to_string()).or_default();
+        *known = KnownPress { version: known.version + 1, none: false };
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -93,6 +100,18 @@ struct Request {
     asked: Asked,
     /// What the session itself has left, when that was read before.
     own: Option<Option<MoveReason>>,
+}
+
+/// Where to get the work the session itself has left.
+#[derive(Debug, Clone)]
+enum OwnWork {
+    /// It was read before.
+    Known(Option<MoveReason>),
+    /// Its files. Before a merge, its commits are what the button is about.
+    Files,
+    /// Its files and commits, compared with the branches that the commits
+    /// of a press were to be merged into.
+    All(Vec<PressedCommit>),
 }
 
 /// Who asked for a change, and what must still hold for it.
@@ -153,6 +172,9 @@ pub struct ShownMove {
     pub can_undo: bool,
     /// It waits for [`Moves::answer`].
     pub can_answer: bool,
+    /// It is a press of Merge that still counts, so the change comes once
+    /// the agent has merged. A press without this changes nothing any more.
+    pub is_waiting: bool,
 }
 
 /// The change of one task's status by hand.
@@ -182,8 +204,35 @@ impl<L: MoveLog> Moves<'_, L> {
         let id = session_id.to_string();
         let Ok(Some(link)) = read(move || linked_task(&id)).await else { return };
         let entry = TaskMove::new(new_id(), MoveTrigger::Start, link, MoveStep::Sending);
-        // A refusal by the settings is no news: nothing was asked for.
-        let _ = self.run(session_id, Request { entry, tick, asked: Asked::Event, own: None }).await;
+        self.run_event(session_id, Request { entry, tick, asked: Asked::Event, own: None }).await;
+    }
+
+    /// [`Self::run`] for something that happened. A refusal is no news, unless
+    /// the user ticked a box: then the session says why nothing changed.
+    async fn run_event(&self, session_id: &str, request: Request) {
+        let (entry, tick, asked) = (request.entry.clone(), request.tick.clone(), request.asked);
+        let (Err(reason), Some(tick)) = (self.run(session_id, request).await, tick) else { return };
+        let _turn = self.state.locks.hold(&entry.link.task_id).await;
+        // The same event can have been dealt with before.
+        if let Ok(None) = self.still_open(session_id, entry.clone(), asked).await {
+            return;
+        }
+        self.log.record(session_id, TaskMove { tick: Some(tick), ..refused(&entry, reason) }).await;
+    }
+
+    /// All of session `session_id`'s work is merged, but no merge by
+    /// Automatic is proven: an earlier run of the app, the agent or someone
+    /// else made it, or the merge queue could not save that it did. So the box
+    /// `tick` changes nothing by itself. Tells the user, who can try again.
+    pub async fn merge_unproven(&self, session_id: &str, tick: MoveTask) {
+        let id = session_id.to_string();
+        let Ok(Some(link)) = read(move || linked_task(&id)).await else { return };
+        let _turn = self.state.locks.hold(&link.task_id).await;
+        let (id, about) = (session_id.to_string(), link.clone());
+        let Ok(Some(merge_commit)) = read(move || Ok(unproven_merge(&events_of(&id)?, &about))).await else { return };
+        let reason = self.allowed(session_id, &link).await.err().unwrap_or(MoveReason::Failed);
+        let entry = TaskMove { merge_commit, tick: Some(tick), ..TaskMove::new(new_id(), MoveTrigger::Merge, link, MoveStep::Sending) };
+        self.log.record(session_id, refused(&entry, reason)).await;
     }
 
     /// Automatic merged all of session `session_id`'s work with one of its
@@ -193,7 +242,7 @@ impl<L: MoveLog> Moves<'_, L> {
         let id = session_id.to_string();
         let Ok(Some(link)) = read(move || linked_task(&id)).await else { return };
         let entry = TaskMove { merge_commit: Some(commit), ..TaskMove::new(new_id(), MoveTrigger::Merge, link, MoveStep::Sending) };
-        let _ = self.run(session_id, Request { entry, tick, asked: Asked::Event, own }).await;
+        self.run_event(session_id, Request { entry, tick, asked: Asked::Event, own }).await;
     }
 
     /// Why the work session `session_id` itself has left holds its merge
@@ -209,7 +258,7 @@ impl<L: MoveLog> Moves<'_, L> {
             _ => return Some(MoveReason::WorkUnread),
         }
         let id = session_id.to_string();
-        let found = tokio::time::timeout(GIT_LIMIT, read(move || own_work_left(&id, true))).await;
+        let found = tokio::time::timeout(GIT_LIMIT, read(move || own_work_left(&id, &OwnWork::All(Vec::new())))).await;
         or_unread(found.unwrap_or_else(|_| Err("git took too long".into())))
     }
 
@@ -225,41 +274,29 @@ impl<L: MoveLog> Moves<'_, L> {
     }
 
     /// The user pressed the bar's Merge button, which asks the agent to
-    /// merge. `tick` is the box, when it was ticked. Call it right before
-    /// the message goes to the agent. A press takes the place of any before
-    /// it. Returns the press's id when there is a change to make later.
-    pub async fn merge_pressed(&self, session_id: &str, tick: Option<MoveTask>) -> Option<String> {
-        let id = session_id.to_string();
+    /// merge. `tick` is the box, when it was ticked. Returns the press when
+    /// there is a change to make later. Nothing is saved yet: send it with
+    /// the message, as [`super::session::SessionCommand::MergePress`]. When a
+    /// ticked box can change nothing, the session says so.
+    pub async fn merge_pressed(&self, session_id: &str, tick: Option<MoveTask>) -> Option<TaskMove> {
+        let (id, asked) = (session_id.to_string(), tick.clone());
         // The message waits for this, so a slow disk may not hold it for long.
-        let found = tokio::time::timeout(GIT_LIMIT, read(move || read_press(&id, tick))).await;
-        let (pressed, before) = match found.unwrap_or_else(|_| Err("git took too long".into())) {
-            Ok(found) => found,
+        let found = tokio::time::timeout(GIT_LIMIT, read(move || read_press(&id, asked))).await;
+        let refused = match found.unwrap_or_else(|_| Err("git took too long".into())) {
+            Ok(Ok(press)) => return press,
+            Ok(Err(refused)) => refused,
             Err(e) => {
                 eprintln!("[automatic] could not keep a press of Merge in session {}: {}", session_id, e);
-                // An older press must not stand in for this one.
                 let id = session_id.to_string();
-                (None, read(move || Ok(pending_press(&events_of(&id)?))).await.ok().flatten())
+                let Ok(Some(link)) = read(move || linked_task(&id)).await else { return None };
+                // Not one to try again: nothing is merged yet.
+                TaskMove { tick, ..TaskMove::new(new_id(), MoveTrigger::Merge, link, MoveStep::Skipped) }.because(MoveReason::WorkUnread)
             }
         };
-        if let (None, Some(before)) = (&pressed, &before) {
-            self.log.record(session_id, before.next(MoveStep::Withdrawn)).await;
+        if refused.tick.is_some() {
+            self.log.record(session_id, refused).await;
         }
-        let entry = pressed?;
-        let id = entry.id.clone();
-        self.log.record(session_id, entry).await;
-        let mut presses = lock(&self.state.presses);
-        let known = presses.entry(session_id.to_string()).or_default();
-        *known = KnownPress { version: known.version + 1, none: false };
-        Some(id)
-    }
-
-    /// The message of press `id` did not reach the agent.
-    pub async fn press_failed(&self, session_id: &str, id: &str) {
-        let (session, press) = (session_id.to_string(), id.to_string());
-        let found = read(move || Ok(pending_press(&events_of(&session)?).filter(|found| found.id == press))).await;
-        if let Ok(Some(press)) = found {
-            self.log.record(session_id, press.next(MoveStep::Withdrawn)).await;
-        }
+        None
     }
 
     /// Make the change of session `session_id`'s press, if its commits are
@@ -275,7 +312,7 @@ impl<L: MoveLog> Moves<'_, L> {
             Ok(PressState::Waiting) => return,
             Ok(PressState::Merged(press)) => {
                 let tick = press.tick.clone();
-                let _ = self.run(session_id, Request { entry: *press, tick, asked: Asked::Press, own: None }).await;
+                self.run_event(session_id, Request { entry: *press, tick, asked: Asked::Press, own: None }).await;
             }
             Err(e) => {
                 eprintln!("[automatic] could not check a press of Merge in session {}: {}", session_id, e);
@@ -413,7 +450,13 @@ impl<L: MoveLog> Moves<'_, L> {
     /// that waits for its merge is among them.
     pub async fn shown(&self, session_id: &str) -> Result<Vec<ShownMove>, String> {
         let id = session_id.to_string();
-        let found = read(move || Ok(moves(&events_of(&id)?))).await?;
+        let (found, waiting) = read(move || {
+            let events = events_of(&id)?;
+            // A press that cannot be checked waits for nothing that is known.
+            let waiting = current_press(&id, &events).unwrap_or_default().map(|press| press.id);
+            Ok((moves(&events), waiting))
+        })
+        .await?;
         Ok(found
             .into_iter()
             .map(|entry| {
@@ -422,6 +465,7 @@ impl<L: MoveLog> Moves<'_, L> {
                     can_retry: entry.can_retry() && !(runs && entry.step == MoveStep::Sending),
                     can_undo: entry.can_undo() && !(runs && entry.step == MoveStep::Undoing),
                     can_answer: entry.step == MoveStep::Offered,
+                    is_waiting: waiting.as_ref() == Some(&entry.id),
                     entry,
                 }
             })
@@ -471,7 +515,7 @@ impl<L: MoveLog> Moves<'_, L> {
                 "Automatic could not get the tracker's API key from the system's secret store. Open Tasks to try again.",
             ));
         }
-        let held = self.held_back(session_id, link, trigger, false, None).await;
+        let held = self.held_back(session_id, link, trigger, OwnWork::Files).await;
         let standing = self.client.task_standing(&allowed.account, &link.task_id).await.inspect_err(|e| note_failure(&allowed.account, e.kind))?;
         let found = target_of(trigger, allowed.updates.target(trigger), &standing.team).map(|target| target.status.clone());
         let (to, reason) = match found {
@@ -526,22 +570,37 @@ impl<L: MoveLog> Moves<'_, L> {
             self.log.record(session_id, entry.next(MoveStep::Failed).because(MoveReason::SecretStore)).await;
             return Ok(());
         }
+        // A try before this one that may have arrived. If it did, that was
+        // Automatic's change, and can be undone.
+        let sent = (asked == Asked::Retry && matches!(entry.step, MoveStep::Sending | MoveStep::Unconfirmed))
+            .then(|| entry.from.clone().zip(entry.to.clone()))
+            .flatten();
+        let arrived = |now: &TaskStatus| sent.as_ref().is_some_and(|(_, to)| to.id == now.id);
+        let unread = if sent.is_some() { MoveStep::Unconfirmed } else { MoveStep::Failed };
+        let own = own.map_or_else(|| OwnWork::All(entry.commits.clone()), OwnWork::Known);
         // Kept with every step, so a retry knows what the user agreed to.
         let entry = TaskMove { tick: tick.clone().filter(|_| asked != Asked::Retry || entry.tick.is_some()), ..entry };
         let accepted = tick.as_ref().is_some_and(|tick| tick.even_if_others_open);
         // Before the task is read, because git can take longer than a read
         // stays fresh.
-        let held = if accepted { None } else { self.held_back(Some(session_id), &link, trigger, true, own).await };
+        let held = if accepted { None } else { self.held_back(Some(session_id), &link, trigger, own).await };
         let never_asked = allowed.updates.mode == StatusUpdateMode::Offer && tick.is_none();
         let offers = asked == Asked::EventOffer || (asked == Asked::Retry && (never_asked || held.is_some()));
-        let decide = |standing: &TaskStanding| decide(standing, trigger, &target, tick.as_ref(), held.filter(|_| !offers));
+        let decide = |standing: &TaskStanding| match arrived(&standing.status) {
+            true => Err(MoveReason::AlreadyThere.into()),
+            false => decide(standing, trigger, &target, tick.as_ref(), held.filter(|_| !offers)),
+        };
+        let stopped_entry = |entry: &TaskMove, stopped: Stopped, now: &TaskStatus| match &sent {
+            Some((from, to)) if arrived(now) => Some(TaskMove { from: Some(from.clone()), to: Some(to.clone()), ..entry.next(MoveStep::Done) }),
+            _ => stopped_entry(entry, stopped, now),
+        };
         if offers {
             // An answer to this question is a new consent.
             let entry = TaskMove { tick: None, ..entry };
             let asks = match self.client.task_standing(&link.account, &link.task_id).await {
                 Err(error) => {
                     note_failure(&link.account, error.kind);
-                    Some(entry.next(MoveStep::Failed).because(error.kind.into()))
+                    Some(entry.next(unread).because(error.kind.into()))
                 }
                 Ok(standing) => match decide(&standing) {
                     Ok(to) => Some(TaskMove { reason: held, ..entry.next(MoveStep::Offered).between(Some(&standing.status), Some(&to)) }),
@@ -570,7 +629,7 @@ impl<L: MoveLog> Moves<'_, L> {
             StatusChange::Unread(error) => {
                 note_failure(&link.account, error.kind);
                 // Keeps the statuses of the try before this one.
-                Some(entry.next(MoveStep::Failed).because(error.kind.into()))
+                Some(entry.next(unread).because(error.kind.into()))
             }
             StatusChange::Failed { error, from, to } => {
                 note_failure(&link.account, error.kind);
@@ -643,22 +702,12 @@ impl<L: MoveLog> Moves<'_, L> {
 
     /// Why other work says the task may not be there yet: a session other
     /// than `session_id` with the same task, or for a merge, what the session
-    /// itself has left: its files, and once it is `merged`, its commits too.
-    /// Before the merge, those are what the button is about.
-    /// `own` is the second of those, when the caller has read it.
-    async fn held_back(
-        &self,
-        session_id: Option<&str>,
-        link: &TaskLink,
-        trigger: MoveTrigger,
-        merged: bool,
-        own: Option<Option<MoveReason>>,
-    ) -> Option<MoveReason> {
+    /// itself has left, from `own`.
+    async fn held_back(&self, session_id: Option<&str>, link: &TaskLink, trigger: MoveTrigger, own: OwnWork) -> Option<MoveReason> {
         let (session, link) = (session_id.map(str::to_string), link.clone());
         let held = read(move || {
-            let own = match (own, &session, trigger) {
-                (Some(own), ..) => own,
-                (None, Some(session), MoveTrigger::Merge) => own_work_left(session, merged)?,
+            let own = match (&session, trigger) {
+                (Some(session), MoveTrigger::Merge) => own_work_left(session, &own)?,
                 _ => None,
             };
             if own.is_some() {
@@ -670,6 +719,12 @@ impl<L: MoveLog> Moves<'_, L> {
     }
 }
 
+/// The last step of `entry`, which `reason` kept from being tried.
+fn refused(entry: &TaskMove, reason: MoveReason) -> TaskMove {
+    let step = if reason == MoveReason::Failed { MoveStep::Failed } else { MoveStep::Skipped };
+    entry.next(step).because(reason)
+}
+
 /// `found`, or that it could not be read, which holds a change back too.
 fn or_unread(found: Result<Option<MoveReason>, String>) -> Option<MoveReason> {
     found.unwrap_or_else(|e| {
@@ -678,12 +733,17 @@ fn or_unread(found: Result<Option<MoveReason>, String>) -> Option<MoveReason> {
     })
 }
 
-/// What session `session_id` has left: files, and once it is `merged`,
-/// commits. Blocks on git.
-fn own_work_left(session_id: &str, merged: bool) -> Result<Option<MoveReason>, String> {
+/// Why what session `session_id` itself has left holds its merge back. Blocks
+/// on git, unless `own` is known.
+fn own_work_left(session_id: &str, own: &OwnWork) -> Result<Option<MoveReason>, String> {
+    let (pressed, with_commits) = match own {
+        OwnWork::Known(reason) => return Ok(*reason),
+        OwnWork::Files => (&[][..], false),
+        OwnWork::All(pressed) => (pressed.as_slice(), true),
+    };
     let record = TranscriptStore::default_location()?.load_record(session_id)?;
-    let left = leftovers(&record, &project_of(&record)?)?;
-    Ok((left.files || (merged && left.commits)).then_some(MoveReason::OwnWorkLeft))
+    let left = leftovers(&record, &project_of(&record)?, pressed)?;
+    Ok((left.files || (with_commits && left.commits)).then_some(MoveReason::OwnWorkLeft))
 }
 
 /// The status an event moves the task of `standing` to. `held` is why other
@@ -707,10 +767,10 @@ fn decide(
 }
 
 /// The entry for a change that was not sent, or `None` when nothing was
-/// chosen for it, which is not worth a line.
+/// chosen for it, which is worth a line only after a ticked box.
 fn stopped_entry(entry: &TaskMove, stopped: Stopped, now: &TaskStatus) -> Option<TaskMove> {
     let step = match stopped.reason {
-        MoveReason::NoChange => return None,
+        MoveReason::NoChange if entry.tick.is_none() => return None,
         MoveReason::AlreadyThere => MoveStep::AlreadyThere,
         // "Sending" could not be saved.
         MoveReason::Failed => MoveStep::Failed,
@@ -734,6 +794,23 @@ pub fn merged_commit(events: &[SessionEvent]) -> Option<String> {
             _ => None,
         }
     })
+}
+
+/// Whether `events`, from a merge by Automatic, say that all of the work was
+/// merged before. A merge that stopped for another reason says so itself.
+pub fn was_merged_before(events: &[SessionEvent]) -> bool {
+    let inner = |event: &'_ SessionEvent| match event {
+        SessionEvent::InRepository { event, .. } => (**event).clone(),
+        other => other.clone(),
+    };
+    !events.is_empty()
+        && events.iter().map(inner).all(|event| {
+            matches!(
+                event,
+                SessionEvent::GitActed { action: SessionGitAction::Merge, commit: None, .. }
+                    | SessionEvent::GitStopped { action: SessionGitAction::Merge, reason: GitStopReason::NothingToDo, .. }
+            )
+        })
 }
 
 // ── Reads of this machine ────────────────────────────────────────────────
@@ -844,38 +921,49 @@ enum PressState {
 }
 
 /// The entry for a press in session `session_id` with the box `tick`, when
-/// it has a change to make later, and the press before it that still counts.
-/// Blocks on git.
-fn read_press(session_id: &str, tick: Option<MoveTask>) -> Result<(Option<TaskMove>, Option<TaskMove>), String> {
-    let before = pending_press(&events_of(session_id)?);
-    let Some(link) = linked_task(session_id)? else { return Ok((None, before)) };
+/// it has a change to make later. `Ok(Err(..))` is the entry that says why a
+/// ticked box changes nothing. Blocks on git.
+fn read_press(session_id: &str, tick: Option<MoveTask>) -> Result<Result<Option<TaskMove>, TaskMove>, String> {
+    let Some(link) = linked_task(session_id)? else { return Ok(Ok(None)) };
     let record = TranscriptStore::default_location()?.load_record(session_id)?;
-    let Ok(allowed) = ident_of(&record).and_then(|ident| settings_for(&ident, &link)) else { return Ok((None, before)) };
-    let asked = match &tick {
-        Some(tick) => tick.task_id == link.task_id,
-        None => allowed.updates.mode == StatusUpdateMode::Always,
+    let entry = TaskMove { tick: tick.clone(), ..TaskMove::new(new_id(), MoveTrigger::Merge, link.clone(), MoveStep::Pressed) };
+    let allowed = match ident_of(&record).and_then(|ident| settings_for(&ident, &link)) {
+        Ok(allowed) => allowed,
+        Err(reason) => return Ok(Err(entry.next(MoveStep::Skipped).because(reason))),
     };
-    if !asked || allowed.updates.on_merge == EventTarget::NoChange {
-        return Ok((None, before));
+    if allowed.updates.on_merge == EventTarget::NoChange {
+        return Ok(Err(entry.next(MoveStep::Skipped).because(MoveReason::NoChange)));
+    }
+    match &tick {
+        Some(tick) if tick.task_id != link.task_id => {
+            return Ok(Err(entry.next(MoveStep::Skipped).because(MoveReason::SettingsChanged)));
+        }
+        None if allowed.updates.mode == StatusUpdateMode::Offer => return Ok(Ok(None)),
+        _ => {}
     }
     let commits = commits_to_merge(&record, &project_of(&record)?)?;
-    if commits.is_empty() {
-        return Ok((None, before));
-    }
-    let press = TaskMove { commits, tick, ..TaskMove::new(new_id(), MoveTrigger::Merge, link, MoveStep::Pressed) };
-    Ok((Some(press), before))
+    Ok(Ok((!commits.is_empty()).then(|| TaskMove { commits, ..entry })))
+}
+
+/// The press in `events`, session `session_id`'s transcript, when it still
+/// counts.
+fn current_press(session_id: &str, events: &[SessionEvent]) -> Result<Option<TaskMove>, String> {
+    let Some(press) = pending_press(events) else { return Ok(None) };
+    let Some(record) = TranscriptStore::default_location()?.find_record(session_id)? else { return Ok(None) };
+    let Some(link) = record.task_link.clone() else { return Ok(None) };
+    let Ok(allowed) = ident_of(&record).and_then(|ident| settings_for(&ident, &link)) else { return Ok(None) };
+    let linked_at = record.task_linked_at.as_deref().and_then(parsed);
+    let counts = same_task(&press.link, &link)
+        && press_is_current(&press, Utc::now(), &[linked_at, allowed.updates.since])
+        // Nothing can prove a merge into a branch whose name was not saved.
+        && press.commits.iter().all(|commit| commit.into.is_some());
+    Ok(counts.then_some(press))
 }
 
 /// The press of session `session_id`, when it still counts. Blocks on git.
 fn merged_press(session_id: &str) -> Result<PressState, String> {
-    let Some(record) = TranscriptStore::default_location()?.find_record(session_id)? else { return Ok(PressState::None) };
-    let Some(link) = record.task_link.clone() else { return Ok(PressState::None) };
-    let Some(press) = pending_press(&events_of(session_id)?) else { return Ok(PressState::None) };
-    let Ok(allowed) = ident_of(&record).and_then(|ident| settings_for(&ident, &link)) else { return Ok(PressState::None) };
-    let linked_at = record.task_linked_at.as_deref().and_then(parsed);
-    if !same_task(&press.link, &link) || !press_is_current(&press, Utc::now(), &[linked_at, allowed.updates.since]) {
-        return Ok(PressState::None);
-    }
+    let Some(press) = current_press(session_id, &events_of(session_id)?)? else { return Ok(PressState::None) };
+    let record = TranscriptStore::default_location()?.load_record(session_id)?;
     Ok(match are_merged(&press.commits, &record, &project_of(&record)?)? {
         true => PressState::Merged(Box::new(press)),
         false => PressState::Waiting,

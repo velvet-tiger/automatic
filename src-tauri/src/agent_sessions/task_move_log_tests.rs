@@ -42,7 +42,6 @@ fn a_press_counts_through_its_own_turn_a_restart_and_a_queue() {
     let events = [
         message(None),
         press("p"),
-        message(None),
         SessionEvent::TurnStarted,
         message(Some(PromptOrigin::Pause)),
         message(Some(PromptOrigin::Automatic)),
@@ -56,7 +55,7 @@ fn a_press_counts_through_its_own_turn_a_restart_and_a_queue() {
 
 #[test]
 fn a_press_stops_counting() {
-    let sent = [press("p"), message(None)];
+    let sent = [message(None), press("p")];
     let stopped = SessionEvent::GitStopped {
         action: SessionGitAction::Merge,
         reason: GitStopReason::NothingToDo,
@@ -83,6 +82,23 @@ fn a_press_stops_counting() {
     }
     assert_eq!(pending(&[&sent[..], &[press("q")]].concat()), Some("q".into()), "the last press counts");
     assert_eq!(pending(&[&sent[..], &[acted(SessionGitAction::Push, None)]].concat()), Some("p".into()));
+}
+
+#[test]
+fn a_typed_message_is_never_taken_for_the_one_of_the_press() {
+    assert_eq!(pending(&[press("p"), message(None)]), None);
+}
+
+#[test]
+fn a_merge_without_proof_is_told_once_for_the_same_work() {
+    let about = |events: &[SessionEvent]| unproven_merge(events, &link("t1"));
+    assert_eq!(about(&[message(None)]), Some(None));
+    assert_eq!(about(&[message(None), merge("m")]), Some(Some("m".into())));
+    assert_eq!(about(&[merge("m"), SessionEvent::TurnStarted]), Some(None), "that merge was of older work");
+    let done = saved(entry("a", MoveTrigger::Merge, MoveStep::Done));
+    assert_eq!(about(&[merge("m"), done.clone()]), None);
+    assert_eq!(about(&[merge("m"), done, message(None)]), Some(None), "there is new work");
+    assert_eq!(about(&[press("p")]), Some(None), "a press that waits changed nothing");
 }
 
 #[test]

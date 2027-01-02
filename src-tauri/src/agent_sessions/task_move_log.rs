@@ -54,6 +54,11 @@ pub struct PressedCommit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub commit: String,
+    /// The branch it was to be merged into, as it was at the press. What a
+    /// later look finds can differ: the project's settings and the branch
+    /// checked out both have a say in it. Without one, nothing is proven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<String>,
 }
 
 /// Where a change stands.
@@ -230,6 +235,27 @@ fn press_covered(events: &[SessionEvent], link: &TaskLink, commit: &str) -> bool
     sent > merged || !events[sent..merged].iter().any(adds_work)
 }
 
+/// The entry to tell the user that a merge with a ticked box changed
+/// nothing because no merge of Automatic's own was proven: `None` when the
+/// task of `link` was dealt with since the last work, else the commit of the
+/// last own merge that holds all of the work, if there is one.
+pub fn unproven_merge(events: &[SessionEvent], link: &TaskLink) -> Option<Option<String>> {
+    let worked = events.iter().rposition(adds_work).map_or(0, |at| at + 1);
+    let since = &events[worked..];
+    let dealt_with = |event: &SessionEvent| {
+        entry_of(event).is_some_and(|entry| {
+            !matches!(entry.step, MoveStep::Pressed | MoveStep::Withdrawn) && entry.is_about(MoveTrigger::Merge, link)
+        })
+    };
+    if since.iter().any(dealt_with) {
+        return None;
+    }
+    Some(since.iter().rev().find_map(|event| match inner(event) {
+        SessionEvent::GitActed { action: SessionGitAction::Merge, commit, .. } => commit.clone(),
+        _ => None,
+    }))
+}
+
 /// Whether more work can have come with `event`.
 fn adds_work(event: &SessionEvent) -> bool {
     matches!(
@@ -251,9 +277,10 @@ fn inner(event: &SessionEvent) -> &SessionEvent {
 /// The press of the bar's Merge button that still counts, if any.
 ///
 /// It stops counting when:
-/// - the user presses again, with or without a tick;
-/// - any other message goes to the agent, by the user or an orchestrator,
-///   because what follows is then no longer only what was pressed;
+/// - any message goes to the agent after it, by the user or an orchestrator,
+///   because what follows is then no longer only what was pressed. Another
+///   press is such a message. The session saves a press right after its own
+///   message, so no later one can be taken for that;
 /// - the user merges with one of Automatic's own buttons, which has a tick
 ///   box of its own;
 /// - the session gets another task or project.
@@ -261,21 +288,13 @@ fn inner(event: &SessionEvent) -> &SessionEvent {
 /// The caller also checks its age, [`PRESS_LIFETIME`], and the settings.
 pub fn pending_press(events: &[SessionEvent]) -> Option<TaskMove> {
     let mut pending: Option<TaskMove> = None;
-    // The press is saved right before its own message goes to the agent.
-    let mut own_message_seen = false;
     for event in events {
         match inner(event) {
             SessionEvent::TaskStatusUpdated(entry) if entry.step == MoveStep::Pressed => {
                 pending = Some((**entry).clone());
-                own_message_seen = false;
             }
             SessionEvent::TaskStatusUpdated(entry) if pending.as_ref().is_some_and(|press| press.id == entry.id) => pending = None,
-            SessionEvent::UserPrompt { origin, .. } if !continues_the_work(origin.as_ref()) => {
-                if own_message_seen {
-                    pending = None;
-                }
-                own_message_seen = true;
-            }
+            SessionEvent::UserPrompt { origin, .. } if !continues_the_work(origin.as_ref()) => pending = None,
             SessionEvent::GitActed { action: SessionGitAction::Merge, .. }
             | SessionEvent::GitStopped { action: SessionGitAction::Merge, .. }
             | SessionEvent::TaskLinkChanged { .. }

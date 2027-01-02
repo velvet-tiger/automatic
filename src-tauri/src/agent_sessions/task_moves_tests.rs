@@ -253,9 +253,13 @@ impl Setup {
 
     /// The user presses the bar's Merge button and the message goes out.
     async fn press(&self, tick: Option<MoveTask>) -> Option<String> {
-        let id = self.moves().merge_pressed(ONE, tick).await;
+        let press = self.moves().merge_pressed(ONE, tick).await;
         save(ONE, message(None));
-        id
+        let press = press?;
+        let id = press.id.clone();
+        save(ONE, SessionEvent::TaskStatusUpdated(Box::new(press)));
+        self.state.press_saved(ONE);
+        Some(id)
     }
 
     /// Merge the session's branch in the project folder, as the agent does.
@@ -382,7 +386,7 @@ async fn nothing_is_sent_when_the_settings_or_the_box_say_no() {
     assert!(s.moves().pick("app", "t1", "done", "todo").await.is_err());
     assert_eq!(s.moves().offer("app", None, &s.link(), MoveTrigger::Start).await, Ok(None));
     assert!(s.asked().is_empty(), "{:?}", s.asked());
-    assert!(s.entries().is_empty());
+    assert_eq!(s.steps(), [(Skipped, Some(MoveReason::Never))], "the ticked box is answered, once");
 }
 
 impl Setup {
@@ -676,7 +680,7 @@ async fn a_press_writes_once_its_commit_is_in_main_even_after_a_clean_up_and_a_r
     let mut s = set_up("doing").await;
     let head = git(&s.wt, &["rev-parse", "HEAD"]);
     s.press(tick("done")).await.expect("kept");
-    assert_eq!(s.entries()[0].commits, [PressedCommit { repository: None, commit: head }]);
+    assert_eq!(s.entries()[0].commits, [PressedCommit { repository: None, commit: head, into: Some("main".into()) }]);
     s.moves().check_press(ONE).await;
     assert!(s.asked().is_empty(), "nothing is merged yet");
     s.merge();
@@ -793,14 +797,16 @@ async fn a_second_press_without_the_tick_takes_the_first_ones_place() {
     s.merge();
     s.moves().check_press(ONE).await;
     assert!(s.asked().is_empty());
-    assert_eq!(s.steps(), [(Withdrawn, None)]);
+    assert!(!s.waits().await);
 }
 
 #[tokio::test]
-async fn a_press_whose_message_was_refused_is_withdrawn() {
+async fn a_press_whose_message_did_not_arrive_is_not_saved() {
     let s = set_up("doing").await;
-    let id = s.moves().merge_pressed(ONE, tick("done")).await.unwrap();
-    s.moves().press_failed(ONE, &id).await;
+    assert!(s.moves().merge_pressed(ONE, tick("done")).await.is_some());
+    assert!(s.entries().is_empty());
+    // The user types something else, and the work is merged.
+    save(ONE, message(None));
     s.merge();
     s.moves().check_press(ONE).await;
     assert!(s.asked().is_empty());
@@ -846,9 +852,9 @@ async fn a_press_and_automatics_own_merge_of_the_same_work_write_once() {
     assert_eq!(s.writes(), 1);
 }
 
-#[tokio::test]
-async fn every_repository_with_commits_at_the_press_has_to_be_merged() {
-    let s = set_up("doing").await;
+/// Make session ONE one over the repositories `api`, `web` and `docs` of the
+/// project `many`, with a commit in the first two. Returns the project folder.
+fn over_repositories(s: &Setup) -> PathBuf {
     let (root, set) = (s._dir.path().canonicalize().unwrap().join("many"), ".automatic/worktrees/.sets/one");
     let mut repositories = Vec::new();
     for name in ["api", "web", "docs"] {
@@ -875,7 +881,13 @@ async fn every_repository_with_commits_at_the_press_has_to_be_merged() {
     save_task_tracker("many", Some(&TaskTracker::Linear { account: s.account.clone(), project: source })).unwrap();
     let record = SessionRecord { project: "many".into(), repositories, ..s.session(ONE, &root.join(set), None) };
     store().save_record(&record).unwrap();
+    root
+}
 
+#[tokio::test]
+async fn every_repository_with_commits_at_the_press_has_to_be_merged() {
+    let s = set_up("doing").await;
+    let root = over_repositories(&s);
     s.press(tick("done")).await.unwrap();
     let asked: Vec<_> = s.entries()[0].commits.iter().map(|commit| commit.repository.clone().unwrap()).collect();
     assert_eq!(asked, ["api", "web"]);
@@ -884,6 +896,251 @@ async fn every_repository_with_commits_at_the_press_has_to_be_merged() {
         s.moves().check_press(ONE).await;
         assert_eq!(s.writes(), writes, "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_press_over_repositories_counts_after_their_worktrees_and_branches_are_gone() {
+    let mut s = set_up("doing").await;
+    let root = over_repositories(&s);
+    s.press(tick("done")).await.unwrap();
+    for (name, writes) in [("api", 0), ("web", 1)] {
+        let repository = root.join(name);
+        git(&repository, &["merge", "-q", "--no-ff", "-m", "merge", BRANCH]);
+        git(&repository, &["worktree", "remove", "--force", &root.join(".automatic/worktrees/.sets/one").join(name).to_string_lossy()]);
+        git(&repository, &["branch", "-q", "-D", BRANCH]);
+        s.restart();
+        s.moves().check_all_presses().await;
+        assert_eq!(s.writes(), writes, "{name}");
+    }
+    assert_eq!(s.status(), "done");
+}
+
+// ── 8b. The branch a press is to be merged into ──────────────────────────
+
+/// Make session ONE one in the project folder, on branch `feature` with a
+/// commit `main` does not have.
+fn in_project_folder(s: &Setup) {
+    git(&s.root, &["checkout", "-q", "-b", "feature"]);
+    store().save_record(&s.session(ONE, &s.root, None)).unwrap();
+    commit(&s.root, "feature.txt");
+}
+
+fn set_merge_branch(name: &str) {
+    let mut project: Project = serde_json::from_str(&crate::core::read_project("app").unwrap()).unwrap();
+    project.merge_branch = Some(name.into());
+    crate::core::save_project("app", &serde_json::to_string(&project).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_merge_branch_setting_does_not_move_a_press_to_it() {
+    let s = set_up("doing").await;
+    in_project_folder(&s);
+    s.press(tick("done")).await.unwrap();
+    set_merge_branch("feature");
+    s.moves().check_press(ONE).await;
+    assert!(s.asked().is_empty());
+    // The branch of the press still proves it.
+    git(&s.root, &["checkout", "-q", "main"]);
+    git(&s.root, &["merge", "-q", "--no-ff", "-m", "merge", "feature"]);
+    s.moves().check_press(ONE).await;
+    assert_eq!((s.writes(), s.status().as_str()), (1, "done"));
+}
+
+#[tokio::test]
+async fn a_third_branch_that_holds_the_work_of_a_worktree_is_no_main_branch() {
+    let s = set_up("doing").await;
+    s.press(tick("done")).await.unwrap();
+    git(&s.root, &["branch", "copy", BRANCH]);
+    set_merge_branch("copy");
+    s.moves().check_press(ONE).await;
+    assert!(s.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_checkout_of_a_branch_started_from_the_work_does_not_move_a_press_to_it() {
+    let s = set_up("doing").await;
+    in_project_folder(&s);
+    s.press(tick("done")).await.unwrap();
+    git(&s.root, &["checkout", "-q", "-b", "session/kept"]);
+    git(&s.root, &["config", "--local", "branch.session/kept.automaticBase", "feature"]);
+    s.moves().check_press(ONE).await;
+    assert!(s.asked().is_empty());
+}
+
+#[tokio::test]
+async fn later_commits_are_compared_with_the_branch_of_the_press_too() {
+    let s = set_up("doing").await;
+    in_project_folder(&s);
+    let pressed = git(&s.root, &["rev-parse", "HEAD"]);
+    s.press(tick("done")).await.unwrap();
+    commit(&s.root, "later.txt");
+    set_merge_branch("feature");
+    git(&s.root, &["branch", "-f", "main", &pressed]);
+    s.moves().check_press(ONE).await;
+    assert!(s.asked().is_empty(), "the later commit is not in main");
+}
+
+#[tokio::test]
+async fn a_press_without_a_branch_or_whose_branch_is_gone_moves_nothing() {
+    let s = set_up("doing").await;
+    s.press(tick("done")).await.unwrap();
+    let press = s.entries().remove(0);
+    let commits = press.commits.iter().cloned().map(|commit| PressedCommit { into: None, ..commit }).collect();
+    save(ONE, SessionEvent::TaskStatusUpdated(Box::new(TaskMove { commits, ..press })));
+    assert!(!s.waits().await);
+    s.merge();
+    s.moves().check_press(ONE).await;
+    assert!(s.asked().is_empty(), "no name");
+
+    let s = set_up("doing").await;
+    s.press(tick("done")).await.unwrap();
+    s.merge();
+    git(&s.root, &["branch", "-m", "main", "trunk"]);
+    set_merge_branch("trunk");
+    s.moves().check_press(ONE).await;
+    assert!(s.asked().is_empty(), "the branch is gone");
+}
+
+// ── 8c. What the user is told ────────────────────────────────────────────
+
+impl Setup {
+    /// Whether a screen shows a press that waits for its merge.
+    async fn waits(&self) -> bool {
+        self.moves().shown(ONE).await.unwrap().iter().any(|shown| shown.is_waiting)
+    }
+}
+
+#[tokio::test]
+async fn only_a_press_that_still_counts_is_shown_as_waiting() {
+    let ends: [(&str, fn(&Setup)); 3] = [
+        ("a typed message", |_| save(ONE, message(None))),
+        ("the settings", |s| s.mode(Always)),
+        ("its age", |s| {
+            let old = s.entries().remove(0);
+            let old = TaskMove { at_ms: (Utc::now() - Duration::hours(25)).timestamp_millis(), ..old };
+            save(ONE, SessionEvent::TaskStatusUpdated(Box::new(old)));
+        }),
+    ];
+    for (why, end) in ends {
+        let s = set_up("doing").await;
+        s.press(tick("done")).await.unwrap();
+        assert!(s.waits().await, "{why}");
+        tokio::time::sleep(StdDuration::from_millis(5)).await;
+        end(&s);
+        assert_eq!(s.entries().last().unwrap().step, Pressed);
+        assert!(!s.waits().await, "{why}");
+    }
+}
+
+#[tokio::test]
+async fn a_ticked_press_that_cannot_be_kept_is_answered() {
+    let s = set_up("doing").await;
+    std::fs::rename(s.root.join(".git"), s.root.join("moved")).unwrap();
+    assert_eq!(s.press(tick("done")).await, None);
+    assert_eq!(s.steps(), [(Skipped, Some(MoveReason::WorkUnread))]);
+    assert!(!s.moves().shown(ONE).await.unwrap()[0].can_retry, "nothing is merged yet");
+    std::fs::rename(s.root.join("moved"), s.root.join(".git")).unwrap();
+    s.mode(Never);
+    assert_eq!(s.press(tick("done")).await, None);
+    assert_eq!(s.steps()[1..], [(Skipped, Some(MoveReason::Never))]);
+    assert_eq!(s.press(None).await, None);
+    assert_eq!(s.entries().len(), 2, "without a tick there is nothing to answer");
+}
+
+#[tokio::test]
+async fn a_ticked_own_merge_that_the_settings_refuse_is_answered_once() {
+    let s = set_up("doing").await;
+    let none = StatusUpdates { on_merge: EventTarget::NoChange, ..Default::default() };
+    save_status_updates("app", &none).unwrap();
+    s.own_merge(tick("done")).await;
+    assert_eq!(s.steps(), [(Skipped, Some(MoveReason::NoChange))]);
+    let made = s.entries()[0].merge_commit.clone().unwrap();
+    s.moves().work_merged(ONE, tick("done"), made, None).await;
+    assert_eq!((s.asked().len(), s.entries().len()), (0, 1));
+}
+
+#[tokio::test]
+async fn a_ticked_box_whose_target_the_team_does_not_have_is_answered() {
+    let s = set_up("todo").await;
+    let none = EventTarget::Statuses { by_team: Default::default() };
+    save_status_updates("app", &StatusUpdates { on_start: none, ..Default::default() }).unwrap();
+    s.moves().session_started(ONE, tick("doing")).await;
+    assert_eq!((s.writes(), s.steps()), (0, vec![(Skipped, Some(MoveReason::NoChange))]));
+}
+
+#[tokio::test]
+async fn a_merge_without_proof_changes_nothing_until_the_user_tries_again() {
+    let s = set_up("doing").await;
+    s.merge();
+    s.moves().merge_unproven(ONE, tick("done").unwrap()).await;
+    assert_eq!((s.asked().len(), s.steps()), (0, vec![(Failed, Some(MoveReason::Failed))]));
+    s.moves().merge_unproven(ONE, tick("done").unwrap()).await;
+    assert_eq!(s.entries().len(), 1, "told once");
+    let id = s.entries()[0].id.clone();
+    s.moves().retry(ONE, &id).await.unwrap();
+    assert_eq!((s.writes(), s.status().as_str()), (1, "done"));
+}
+
+#[tokio::test]
+async fn a_merge_that_was_dealt_with_is_not_reported_or_made_again_after_a_restart() {
+    let mut s = set_up("doing").await;
+    s.own_merge(tick("done")).await;
+    s.set(|task| task.status = "doing".into());
+    s.restart();
+    s.moves().merge_unproven(ONE, tick("done").unwrap()).await;
+    assert_eq!((s.writes(), s.steps()), (1, vec![(Done, None)]));
+}
+
+#[test]
+fn only_a_merge_with_nothing_left_to_do_was_merged_before() {
+    let stopped = |reason| SessionEvent::GitStopped {
+        action: SessionGitAction::Merge,
+        reason,
+        branch: None,
+        into: None,
+        conflicts: 0,
+        nothing_merged: true,
+        error: None,
+    };
+    let nothing = stopped(GitStopReason::NothingToDo);
+    assert!(was_merged_before(&[nothing.clone()]));
+    assert!(was_merged_before(&[nothing.clone().in_repository(Some("web"))]));
+    assert!(!was_merged_before(&[nothing, stopped(GitStopReason::Conflicts)]));
+    assert!(!was_merged_before(&[]));
+}
+
+#[tokio::test]
+async fn a_change_that_arrived_after_all_can_be_undone_when_automatic_sent_it() {
+    for cut_off in [false, true] {
+        let s = set_up("todo").await;
+        s.moves().session_started(ONE, tick("doing")).await;
+        // The app closed, or the answer and the check after it were lost.
+        let step = if cut_off { Sending } else { Unconfirmed };
+        let sent = s.entries()[0].next(step);
+        save(ONE, SessionEvent::TaskStatusUpdated(Box::new(sent.clone())));
+        // A try that cannot read the task does not forget that it was sent.
+        s.set(|task| task.failing_reads = 1);
+        s.moves().retry(ONE, &sent.id).await.unwrap();
+        assert_eq!(s.entries()[0].step, Unconfirmed);
+        s.moves().retry(ONE, &sent.id).await.unwrap();
+        let entry = s.entries().remove(0);
+        assert_eq!((entry.step, entry.from, entry.to), (Done, sent.from, sent.to));
+        s.moves().undo(ONE, &sent.id).await.unwrap();
+        assert_eq!((s.writes(), s.status().as_str()), (2, "todo"));
+    }
+}
+
+#[tokio::test]
+async fn a_status_someone_else_set_cannot_be_undone() {
+    let s = set_up("todo").await;
+    s.set(|task| task.fault = Some(Fault::Status(403)));
+    s.moves().session_started(ONE, tick("doing")).await;
+    assert_eq!(s.entries()[0].step, Failed, "Linear refused it");
+    s.set(|task| task.status = "doing".into());
+    let id = s.entries()[0].id.clone();
+    s.moves().retry(ONE, &id).await.unwrap();
+    assert_eq!(s.steps(), [(AlreadyThere, None)]);
+    assert!(!s.moves().shown(ONE).await.unwrap()[0].can_undo);
 }
 
 // ── 9. Pull requests ─────────────────────────────────────────────────────

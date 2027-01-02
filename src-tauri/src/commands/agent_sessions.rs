@@ -2160,7 +2160,11 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
         super::session_merge_queue::session_moved_on(&app, &origin.project, session_id, &event);
         let signal = super::queues::signal_of(&event);
         let turn_ended = matches!(event, SessionEvent::TurnEnded { .. });
+        let press = matches!(event, SessionEvent::TaskStatusUpdated(_)).then(|| event.clone());
         sink(session_id, event);
+        if let Some(event) = press {
+            super::task_status::event_saved(&app, session_id, &event);
+        }
         if turn_ended {
             super::task_status::check_press(&app, session_id);
         }
@@ -3199,11 +3203,11 @@ pub async fn agent_session_prompt(
         Some(press) => super::task_status::merge_pressed(&app, &session_id, press).await,
         None => None,
     };
-    let sent = send_prompt(&sessions, &session_id, command, taken, &attachments).await;
-    if let (Err(_), Some(press)) = (&sent, press) {
-        super::task_status::press_failed(&app, &session_id, &press).await;
-    }
-    sent
+    let command = match press {
+        Some(press) => SessionCommand::MergePress { message: Box::new(command), press: Box::new(press) },
+        None => command,
+    };
+    send_prompt(&sessions, &session_id, command, taken, &attachments).await
 }
 
 /// Send `command`, a message whose reply comes on `taken`, and wait for

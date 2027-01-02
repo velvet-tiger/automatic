@@ -8,8 +8,8 @@ use tauri::{AppHandle, Manager, State};
 
 use super::agent_sessions::record_in_session;
 use crate::agent_sessions::events::SessionEvent;
-use crate::agent_sessions::task_move_log::{MoveTask, TaskMove};
-use crate::agent_sessions::task_moves::{merged_commit, MoveLog, MoveOffer, Moves, PickedStatus, ShownMove, TaskMoves};
+use crate::agent_sessions::task_move_log::{MoveStep, MoveTask, TaskMove};
+use crate::agent_sessions::task_moves::{merged_commit, was_merged_before, MoveLog, MoveOffer, Moves, PickedStatus, ShownMove, TaskMoves};
 use crate::core::github::PullSummary;
 use crate::core::tasks::linear::LinearClient;
 use crate::core::tasks::{self, MoveReason, MoveTrigger, ProjectStatuses, StatusUpdates, TaskError, TaskLink};
@@ -51,9 +51,10 @@ pub(super) fn session_started(app: &AppHandle, session_id: &str, tick: Option<Mo
 }
 
 /// One of Automatic's own merges finished all of `session_id`'s work and
-/// recorded `events`. Does nothing when they name no new merge.
+/// recorded `events`. When they name no new merge, no status changes, and a
+/// ticked box is answered in the session.
 pub(super) fn work_merged(app: &AppHandle, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
-    let Some(commit) = merged_commit(events) else { return };
+    let Some(commit) = new_merge(app, session_id, events, tick.as_ref()) else { return };
     let id = session_id.to_string();
     in_background!(app, |moves| moves.work_merged(&id, tick, commit, None).await);
 }
@@ -61,12 +62,29 @@ pub(super) fn work_merged(app: &AppHandle, session_id: &str, events: &[SessionEv
 /// [`work_merged`] for a session that is archived right after this, which
 /// can remove its worktree. Waits for a look at that first.
 pub(super) async fn work_merged_before_archive(app: &AppHandle, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>) {
-    let Some(commit) = merged_commit(events) else { return };
+    let Some(commit) = new_merge(app, session_id, events, tick.as_ref()) else { return };
     let id = session_id.to_string();
     let Ok(client) = LinearClient::new() else { return };
     let (state, log) = (app.state::<TaskMoves>(), AppLog(app.clone()));
     let own = Moves { state: &state, client: &client, log: &log }.own_work_left(&id, tick.as_ref()).await;
     in_background!(app, |moves| moves.work_merged(&id, tick, commit, Some(own)).await);
+}
+
+/// The commit of the merge in `events`. Without one, says in the session why
+/// the box `tick` changed nothing.
+fn new_merge(app: &AppHandle, session_id: &str, events: &[SessionEvent], tick: Option<&MoveTask>) -> Option<String> {
+    let commit = merged_commit(events);
+    if let (None, Some(tick), true) = (&commit, tick, was_merged_before(events)) {
+        merge_unproven(app, session_id, tick.clone());
+    }
+    commit
+}
+
+/// All of `session_id`'s work is merged, with the box `tick`, and nothing
+/// proves that Automatic did it now.
+pub(super) fn merge_unproven(app: &AppHandle, session_id: &str, tick: MoveTask) {
+    let id = session_id.to_string();
+    in_background!(app, |moves| moves.merge_unproven(&id, tick).await);
 }
 
 /// An orchestrator is about to merge the branch of `session_id`.
@@ -109,19 +127,19 @@ pub struct MergePress {
     pub move_task: Option<MoveTask>,
 }
 
-/// Keep `press` of session `session_id` before its message goes out. Returns
-/// its id for [`press_failed`], when there is a change to make later.
-pub(super) async fn merge_pressed(app: &AppHandle, session_id: &str, press: MergePress) -> Option<String> {
+/// What to send along with the message of `press` in session `session_id`,
+/// when there is a change to make later.
+pub(super) async fn merge_pressed(app: &AppHandle, session_id: &str, press: MergePress) -> Option<TaskMove> {
     let client = LinearClient::new().ok()?;
     let (state, log) = (app.state::<TaskMoves>(), AppLog(app.clone()));
     Moves { state: &state, client: &client, log: &log }.merge_pressed(session_id, press.move_task).await
 }
 
-/// The message of press `id` was refused, so the agent merges nothing.
-pub(super) async fn press_failed(app: &AppHandle, session_id: &str, id: &str) {
-    let Ok(client) = LinearClient::new() else { return };
-    let (state, log) = (app.state::<TaskMoves>(), AppLog(app.clone()));
-    Moves { state: &state, client: &client, log: &log }.press_failed(session_id, id).await;
+/// `event` was saved in session `session_id`'s transcript.
+pub(super) fn event_saved(app: &AppHandle, session_id: &str, event: &SessionEvent) {
+    if matches!(event, SessionEvent::TaskStatusUpdated(entry) if entry.step == MoveStep::Pressed) {
+        app.state::<TaskMoves>().press_saved(session_id);
+    }
 }
 
 // ── Settings ─────────────────────────────────────────────────────────────

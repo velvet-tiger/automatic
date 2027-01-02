@@ -1101,7 +1101,7 @@ export interface TaskMove {
   from?: TaskStatusName;
   to?: TaskStatusName;
   mergeCommit?: string;
-  commits?: { repository?: string; commit: string }[];
+  commits?: { repository?: string; commit: string; into?: string }[];
   tick?: { taskId: string; statusId: string; evenIfOthersOpen?: boolean };
   atMs: number;
 }

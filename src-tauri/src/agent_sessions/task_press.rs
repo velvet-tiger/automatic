@@ -53,8 +53,8 @@ fn parts(record: &SessionRecord, project: &Project) -> Result<Vec<Part>, String>
 }
 
 /// The commits `record`'s session asks to merge now: the head of each of its
-/// checkouts that has commits the main branch does not. Empty when there is
-/// nothing to merge. Blocks.
+/// checkouts that has commits the main branch does not, with the name of
+/// that branch. Empty when there is nothing to merge. Blocks.
 pub(super) fn commits_to_merge(record: &SessionRecord, project: &Project) -> Result<Vec<PressedCommit>, String> {
     let install = git_install().ok_or("git is not installed")?;
     let mut commits = Vec::new();
@@ -63,78 +63,116 @@ pub(super) fn commits_to_merge(record: &SessionRecord, project: &Project) -> Res
             continue;
         }
         let Some(commit) = GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?.head_commit()? else { continue };
-        if !MainBranch::of(&view, project).has(&commit)? {
-            commits.push(PressedCommit { repository: name, commit });
+        // The one the bar named.
+        let into = step.main_branch.ok_or("no branch to merge into was found")?;
+        if !MainBranch::named(&view, project, into.clone())?.has(&commit)? {
+            commits.push(PressedCommit { repository: name, commit, into: Some(into) });
         }
     }
     Ok(commits)
 }
 
-/// Whether every one of `commits`, from [`commits_to_merge`], is in the main
-/// branch now, and no branch of the session has others that are not. Blocks.
+/// Whether every one of `commits`, from [`commits_to_merge`], is now in the
+/// branch it was to be merged into, and the session has no others that are
+/// not. False when the name of that branch was not saved, or it is gone.
+/// Blocks.
 pub(super) fn are_merged(commits: &[PressedCommit], record: &SessionRecord, project: &Project) -> Result<bool, String> {
     if commits.is_empty() {
         return Ok(false);
     }
-    for PressedCommit { repository, commit } in commits {
+    for PressedCommit { repository, commit, into } in commits {
+        let Some(into) = into else { return Ok(false) };
         let view = record.checkout_view(repository.as_deref())?;
-        if !MainBranch::of(&view, project).has(commit)? {
+        let main = MainBranch::named(&view, project, into.clone())?;
+        if !main.exists()? || !main.has(commit)? {
             return Ok(false);
         }
     }
-    Ok(!leftovers(record, project)?.commits)
+    Ok(!leftovers(record, project, commits)?.commits)
 }
 
-/// What `record`'s session has left. Fails when that cannot be read. Blocks.
-pub(super) fn leftovers(record: &SessionRecord, project: &Project) -> Result<Leftovers, String> {
+/// What `record`'s session has left. A checkout with a commit in `pressed`
+/// is compared with the branch saved there. Fails when that cannot be read.
+/// Blocks.
+pub(super) fn leftovers(record: &SessionRecord, project: &Project, pressed: &[PressedCommit]) -> Result<Leftovers, String> {
     let mut left = Leftovers::default();
-    for Part { view, step, .. } in parts(record, project)? {
+    for Part { name, view, step } in parts(record, project)? {
         left.files |= step.state == NextStepState::Uncommitted;
-        left.commits |= step.ahead_of_main.unwrap_or(0) > 0 || MainBranch::of(&view, project).lacks_branch_of(&view)?;
+        let saved = pressed.iter().find(|commit| commit.repository == name).and_then(|commit| commit.into.clone());
+        left.commits |= match saved {
+            Some(into) => {
+                let main = MainBranch::named(&view, project, into)?;
+                main.lacks_branch_of(&view)? || main.lacks_head_of(&view, &step)?
+            }
+            None => step.ahead_of_main.unwrap_or(0) > 0 || MainBranch::found(&view, project)?.lacks_branch_of(&view)?,
+        };
     }
     Ok(left)
 }
 
 /// The branch a checkout's work merges into, in the repository's main
 /// checkout, which stays when a worktree is removed.
-struct MainBranch<'a> {
+struct MainBranch {
     folder: PathBuf,
-    view: &'a SessionRecord,
-    project: &'a Project,
+    name: String,
 }
 
-impl<'a> MainBranch<'a> {
-    fn of(view: &'a SessionRecord, project: &'a Project) -> Self {
-        let recorded = Path::new(&view.folder);
-        let folder = match view.worktree_branch {
-            Some(_) => crate::core::session_main_checkout(Path::new(&project.directory), recorded),
-            None => recorded.to_path_buf(),
-        };
-        Self { folder, view, project }
-    }
-
-    /// Ask the repository, with the name of its main branch.
-    fn ask(&self, question: impl FnOnce(&GuardedGit, &str) -> Result<bool, String>) -> Result<bool, String> {
+impl MainBranch {
+    /// The one that is the main branch now.
+    fn found(view: &SessionRecord, project: &Project) -> Result<Self, String> {
         let install = git_install().ok_or("git is not installed")?;
-        let git = GuardedGit::open(install, &self.folder, PURPOSE)?;
-        let main = git.merge_branch(self.view.merge_hints(self.project))?.found().ok_or("no branch to merge into was found")?;
-        // The project's settings, which an agent can edit, name this branch.
-        // A session's own branch has all its work, and proves no merge.
-        if [&self.view.worktree_branch, &self.view.worktree_other_branch].into_iter().flatten().any(|own| *own == main) {
-            return Err(format!("{main} is the session's own branch, not one to merge into"));
+        let folder = main_checkout(view, project);
+        let found = GuardedGit::open(install, &folder, PURPOSE)?.merge_branch(view.merge_hints(project))?.found();
+        Self::named(view, project, found.ok_or("no branch to merge into was found")?)
+    }
+
+    /// The branch `name`. Fails for the session's own branch, which has all
+    /// its work and proves no merge: an agent can edit the project's
+    /// settings, which may name it.
+    fn named(view: &SessionRecord, project: &Project, name: String) -> Result<Self, String> {
+        if [&view.worktree_branch, &view.worktree_other_branch].into_iter().flatten().any(|own| *own == name) {
+            return Err(format!("{name} is the session's own branch, not one to merge into"));
         }
-        question(&git, &main)
+        Ok(Self { folder: main_checkout(view, project), name })
     }
 
-    /// Whether the main branch has `commit`.
+    fn git(&self) -> Result<GuardedGit<'_>, String> {
+        GuardedGit::open(git_install().ok_or("git is not installed")?, &self.folder, PURPOSE)
+    }
+
+    fn exists(&self) -> Result<bool, String> {
+        self.git()?.has_local_branch(&self.name)
+    }
+
+    /// Whether this branch has `commit`.
     fn has(&self, commit: &str) -> Result<bool, String> {
-        self.ask(|git, main| git.has_in_history(commit, main))
+        self.git()?.has_in_history(commit, &self.name)
     }
 
-    /// Whether the session's own branch is still there, with commits the main
-    /// branch does not have.
+    /// Whether the session's own branch is still there, with commits this
+    /// one does not have.
     fn lacks_branch_of(&self, view: &SessionRecord) -> Result<bool, String> {
         let Some(branch) = &view.worktree_branch else { return Ok(false) };
-        self.ask(|git, main| Ok(git.has_local_branch(branch)? && !git.is_merged_into(branch, main)?))
+        let git = self.git()?;
+        Ok(git.has_local_branch(branch)? && !git.is_merged_into(branch, &self.name)?)
+    }
+
+    /// Whether what the session has checked out is not in this branch.
+    fn lacks_head_of(&self, view: &SessionRecord, step: &NextStep) -> Result<bool, String> {
+        // `step` is about another folder once the session's own is gone.
+        if !Path::new(&view.folder).is_dir() {
+            return Ok(false);
+        }
+        let install = git_install().ok_or("git is not installed")?;
+        let head = GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?.head_commit()?;
+        head.map_or(Ok(false), |head| Ok(!self.has(&head)?))
+    }
+}
+
+fn main_checkout(view: &SessionRecord, project: &Project) -> PathBuf {
+    let recorded = Path::new(&view.folder);
+    match view.worktree_branch {
+        Some(_) => crate::core::session_main_checkout(Path::new(&project.directory), recorded),
+        None => recorded.to_path_buf(),
     }
 }

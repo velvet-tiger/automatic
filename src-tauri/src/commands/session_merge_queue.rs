@@ -496,6 +496,10 @@ impl QueueWork for AppQueueWork {
         }
     }
 
+    fn box_unused(&self, session_id: &str, tick: MoveTask) {
+        super::task_status::merge_unproven(&self.app, session_id, tick);
+    }
+
     fn changed(&self) {
         announce(&self.app, &self.project);
     }

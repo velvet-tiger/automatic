@@ -23,6 +23,8 @@ struct TestWork {
     /// The sessions with nothing left to merge: whether the merge was a new
     /// one, and whether the box was ticked.
     merged: Mutex<Vec<(String, bool, bool)>>,
+    /// The sessions told that their ticked box changed nothing.
+    unused: Mutex<Vec<String>>,
     /// The queue in which the user presses "Archive when done" during each merge.
     archive_mid_merge: Mutex<Option<Arc<SessionMergeQueue>>>,
 }
@@ -91,6 +93,10 @@ impl QueueWork for TestWork {
         self.merged.lock().unwrap().push((session_id.into(), commit.is_some(), tick.is_some()));
     }
 
+    fn box_unused(&self, session_id: &str, _: MoveTask) {
+        self.unused.lock().unwrap().push(session_id.into());
+    }
+
     fn changed(&self) {}
 }
 
@@ -125,6 +131,7 @@ fn setup(sessions: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<SessionMerg
         sent: Mutex::default(),
         archived: Mutex::default(),
         merged: Mutex::default(),
+        unused: Mutex::default(),
         archive_mid_merge: Mutex::default(),
     };
     (dir, queue, Arc::new(work))
@@ -504,6 +511,8 @@ impl QueueWork for ReleaseBlocked {
 
     async fn work_merged(&self, _: &str, _: &[SessionEvent], _: Option<MoveTask>, _: bool) {}
 
+    fn box_unused(&self, _: &str, _: MoveTask) {}
+
     fn changed(&self) {}
 }
 
@@ -529,6 +538,9 @@ fn set_writable(dir: &std::path::Path, writable: bool) {
 #[tokio::test]
 async fn a_failed_save_is_shown_and_tried_again_without_recording_twice() {
     let (dir, queue, work) = setup(&[("one", "b.txt", "b\n"), ("two", "c.txt", "c\n")]);
+    let tick = MoveTask { task_id: "t1".into(), status_id: "done".into(), even_if_others_open: false };
+    let first = queue.items(PROJECT).unwrap().remove(0);
+    assert!(queue.add(PROJECT, QueueItem { move_task: Some(tick), ..first }).unwrap());
     let folder = dir.path().join("agent-sessions");
     set_writable(&folder, false);
     if fs::write(folder.join("probe"), "").is_ok() {
@@ -548,6 +560,8 @@ async fn a_failed_save_is_shown_and_tried_again_without_recording_twice() {
     set_writable(&folder, true);
     tokio::time::timeout(Duration::from_secs(60), runner).await.expect("the runner ends").unwrap();
     assert_eq!(work.log(), ["one: merged", "two: merged"]);
+    assert_eq!(*work.unused.lock().unwrap(), ["one"], "the lost box is told once");
+    assert_eq!(*work.merged.lock().unwrap(), [("two".to_string(), true, false)]);
     assert_eq!(queue.snapshot(PROJECT).unwrap(), QueueSnapshot { items: Vec::new(), merging: None, problem: None });
 }
 
