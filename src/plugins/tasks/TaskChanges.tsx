@@ -50,6 +50,7 @@ export function TaskChanges({ projectKey, sessions }: { projectKey: string; sess
       setFound((before) => new Map(before).set(id, moves));
       setFailed((before) => (before.has(id) ? new Set([...before].filter((other) => other !== id)) : before));
     } catch (error: unknown) {
+      if (newest.current.get(id) !== run) return;
       setFailed((before) => new Set(before).add(id));
       console.warn("[tasks] could not read a session's task changes", error);
     }

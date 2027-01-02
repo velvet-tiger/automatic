@@ -242,6 +242,35 @@ describe("the Board", () => {
     expect(calls("set_task_status")).toEqual([]);
   });
 
+  it("does not drag a card by a button on it", async () => {
+    const result = taskSessions({
+      outOfStep: [{ taskId: A1.id, reason: "merged", sessionIds: ["s1"], mergedAt: null }],
+      links: [{ sessionId: "s1", link: link("A-1"), archived: false, work: "merged", mergedAt: null }],
+    });
+    show("board", { project_task_sessions: result }, TASKS, { list: [sessionFixture("s1", "key-a", { taskLink: link("A-1") })] });
+    const move = await screen.findByRole("button", { name: `Move A-1 to ${STATUS_NAMES.done}` });
+    const at = layOut();
+    pointer("pointerdown", 150, move);
+    pointer("pointermove", at("Tasting"));
+    pointer("pointerup", at("Tasting"));
+    expect(calls("set_task_status")).toEqual([]);
+  });
+
+  it("sends nothing when a read changed the card's status during the drag, and says so", async () => {
+    let tasks = TASKS;
+    show("board", { list_project_tasks: () => taskList(tasks) });
+    await column("Tasting");
+    const at = layOut();
+    pointer("pointerdown", 150, screen.getByText("A-1"));
+    pointer("pointermove", at("Tasting"));
+    tasks = [{ ...A1, status: teamStatus("to_do") }, TASKS[1]!];
+    fireEvent.focus(window);
+    await waitFor(async () => expect(within(await column(STATUS_NAMES.to_do)).getByText("Fix the cart")).toBeInTheDocument());
+    pointer("pointerup", at("Tasting"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(`A-1 is now ${STATUS_NAMES.to_do} in Linear, so it was not changed.`);
+    expect(calls("set_task_status")).toEqual([]);
+  });
+
   it("gives each team its own row, and refuses the statuses of another team", async () => {
     const other = { ...task("B-1", "to_do", { title: "Rotate logs" }), status: OPS.statuses[0]! };
     show("board", { project_task_statuses: projectStatuses([team(), OPS]) }, [...TASKS, other]);
@@ -367,6 +396,28 @@ describe("the task settings", () => {
     await act(async () => answers[0]!([shownMove({ link: link("A-1"), step: "sending" })]));
     const region = within(screen.getByRole("region", { name: "Changes Automatic made" }));
     expect(region.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("ignores a failure that is older than the newest answer", async () => {
+    const reads: { resolve: (moves: unknown) => void; reject: (error: unknown) => void }[] = [];
+    const sessions = [sessionFixture("s1", "key-a", { title: "One", taskLink: link("A-1") })];
+    await open({ session_task_moves: () => new Promise((resolve, reject) => reads.push({ resolve, reject })) }, { list: sessions });
+    await waitFor(() => expect(reads).toHaveLength(1));
+    const handlers = vi.mocked(listen).mock.calls.filter(([name]) => name === AGENT_SESSION_EVENT).map(([, handler]) => handler);
+    const payload = { sessionId: "s1", seq: 1, event: { type: "taskStatusUpdated", ...shownMove() } };
+    await act(async () => handlers.forEach((handler) => handler({ event: AGENT_SESSION_EVENT, id: 1, payload })));
+    await act(async () => reads[1]!.resolve([shownMove({ link: link("A-1") })]));
+    await act(async () => reads[0]!.reject("gone"));
+    const region = within(screen.getByRole("region", { name: "Changes Automatic made" }));
+    expect(region.getAllByRole("listitem")).toHaveLength(1);
+    expect(region.queryByText(/could not be read/)).toBeNull();
+  });
+
+  it("says when the statuses could not be read again after a save", async () => {
+    let reads = 0;
+    await open({ project_task_statuses: () => (reads++ === 0 ? projectStatuses() : Promise.reject(taskError("unreachable", "Linear cannot be reached."))) });
+    await pick("When its work is merged", "Tasting");
+    expect(await screen.findByText(/could not be read again.*Linear cannot be reached/)).toBeInTheDocument();
   });
 
   it("lists the changes Automatic made, newest first, with Undo", async () => {

@@ -633,20 +633,25 @@ export function noteKeyWorks(key: string): void {
 
 /**
  * Read the statuses of the project's teams, once for each tracker and key.
- * `again` reads them again, for a Refresh or after the settings changed.
+ * `again` reads them again, for a Refresh. If that fails, the next automatic
+ * call tries once more. `settingsChanged` does the same, and forgets at once
+ * where merged tasks go: nobody may press the target of the old settings.
  * `asked` is for a read the user started: only that ends a keychain hold.
  * Without it the read waits for the others with the same account.
  * A held read keeps the reason, so the screens can say it. Never rejects.
  */
-export function readStatuses(key: string, { asked = false, again = false }: { asked?: boolean; again?: boolean } = {}): Promise<void> {
+export function readStatuses(key: string, { asked = false, again = false, settingsChanged = false }: { asked?: boolean; again?: boolean; settingsChanged?: boolean } = {}): Promise<void> {
   const entry = entryOf(key);
   const { state, version } = entry;
   if (state.tracker.status !== "chosen") return Promise.resolve();
+  const anew = again || settingsChanged;
+  if (anew) entry.statusesAt = null;
+  if (settingsChanged) forgetMergedTargets(entry);
   if (entry.readingStatuses !== null) {
     // The one that runs may have read the settings before they changed.
-    return again ? entry.readingStatuses.then(() => (isCurrent(key, entry, version) ? readStatuses(key, { asked, again }) : undefined)) : entry.readingStatuses;
+    return anew ? entry.readingStatuses.then(() => (isCurrent(key, entry, version) ? readStatuses(key, { asked, again, settingsChanged }) : undefined)) : entry.readingStatuses;
   }
-  if (!again && entry.statusesAt === version) return Promise.resolve();
+  if (entry.statusesAt === version) return Promise.resolve();
   const read = async () => {
     if (!isCurrent(key, entry, version)) return;
     const hold = shareAccountHold(entry);
@@ -661,6 +666,13 @@ export function readStatuses(key: string, { asked = false, again = false }: { as
   });
   entry.readingStatuses = run;
   return run;
+}
+
+function forgetMergedTargets(entry: Entry): void {
+  const { statuses } = entry.state;
+  if (statuses.result === null) return;
+  const teams = statuses.result.teams.map((team) => ({ ...team, targets: { ...team.targets, merged: null } }));
+  change(entry, { statuses: { ...statuses, result: { ...statuses.result, teams } } });
 }
 
 async function readStatusesNow(key: string, entry: Entry, version: number): Promise<void> {

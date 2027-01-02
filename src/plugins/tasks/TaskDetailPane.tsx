@@ -130,9 +130,11 @@ function Facts({ projectKey, task, narrow, work }: { projectKey: string; task: T
       )}
       <dl className={`${BOX} px-4 py-2`}>
         <Fact name="Status">
-          <StatusPicker projectKey={projectKey} task={task} explain />
+          <div className="min-w-0 space-y-1">
+            <StatusPicker projectKey={projectKey} task={task} explain />
+            <LastStatusChange task={task} />
+          </div>
         </Fact>
-        <LastStatusChange task={task} />
         <Fact name="Priority">
           <PriorityIcon priority={task.priority} />
           {PRIORITY_LABEL[task.priority]}

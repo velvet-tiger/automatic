@@ -85,7 +85,7 @@ export function StatusSettings({ projectKey }: { projectKey: string }) {
       setSettings(await saveStatusSettings(projectKey, { ...settings, ...patch }));
       setReplacing(false);
       // Where a merged task goes depends on these.
-      void readStatuses(projectKey, { again: true });
+      void readStatuses(projectKey, { settingsChanged: true });
     } catch (raised: unknown) {
       setSaveError(toTaskError(raised));
     }
@@ -131,11 +131,13 @@ export function StatusSettings({ projectKey }: { projectKey: string }) {
           <Setting label="Change a task's status">
             <FooterSelect size="field" label="Change a task's status" value={settings.mode} options={MODES} disabled={saving} onRepick={keep} onChange={(mode) => void save({ mode })} />
           </Setting>
-          {settings.mode !== "never" && teams.length === 0 && (
+          {(teams.length === 0 ? settings.mode !== "never" : unread !== null) && (
             <div className="flex items-center gap-3 text-[12px] text-text-muted">
               <p role="status" className="min-w-0 flex-1 break-words">
                 {unread !== null
-                  ? `The team's statuses could not be read, so no status can be chosen now. ${unread.message}`
+                  ? teams.length > 0
+                    ? `The team's statuses could not be read again, so these can be old. Merged tasks may show no status to move to until they are. ${unread.message}`
+                    : `The team's statuses could not be read, so no status can be chosen now. ${unread.message}`
                   : statuses.loading || listLoading || list === null
                     ? "Reading the team's statuses…"
                     : "This Linear project has no team with statuses."}

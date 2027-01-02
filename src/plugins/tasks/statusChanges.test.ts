@@ -213,6 +213,32 @@ describe("the teams' statuses", () => {
     mockInvoke({ project_task_statuses: fail(taskError("unreachable")) });
     await readStatuses("p", { again: true });
     expect(projectTasks("p").statuses).toMatchObject({ result: projectStatuses(), error: { kind: "unreachable" } });
+    // The next automatic read tries once more, and a good one is the last.
+    mockInvoke({ project_task_statuses: projectStatuses() });
+    await readStatuses("p");
+    await readStatuses("p");
+    expect(calls("project_task_statuses")).toHaveLength(3);
+    expect(projectTasks("p").statuses.error).toBeNull();
+  });
+
+  it("forget where merged tasks go as soon as the settings changed, until a read after that", async () => {
+    await start();
+    await readStatuses("p");
+    const merged = () => projectTasks("p").statuses.result?.teams[0]?.targets.merged;
+    expect(merged()).toBe(DONE.id);
+    const old = deferred<unknown>();
+    mockInvoke({ project_task_statuses: () => old.promise });
+    const refresh = readStatuses("p", { again: true });
+    const saved = readStatuses("p", { settingsChanged: true });
+    expect(merged()).toBeNull();
+    // The read that ran during the save can have the old settings, and the one after it fails.
+    mockInvoke({ project_task_statuses: fail(taskError("unreachable")) });
+    old.resolve(projectStatuses());
+    await Promise.all([refresh, saved]);
+    expect(merged()).toBeNull();
+    mockInvoke({ project_task_statuses: projectStatuses() });
+    await readStatuses("p");
+    expect(merged()).toBe(DONE.id);
   });
 
   it("end a keychain hold also when the user's read fails after the key was read", async () => {
