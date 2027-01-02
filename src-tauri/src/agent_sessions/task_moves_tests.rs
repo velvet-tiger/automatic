@@ -752,9 +752,30 @@ async fn always_covers_the_button_without_a_box() {
 async fn a_press_with_nothing_left_to_merge_writes_nothing() {
     let s = set_up("doing").await;
     s.merge();
-    assert_eq!(s.press(tick("done")).await, None);
+    s.mode(Always);
+    assert_eq!(s.press(None).await, None);
     s.moves().check_press(ONE).await;
-    assert!(s.asked().is_empty() && s.entries().is_empty());
+    assert!(s.asked().is_empty() && s.entries().is_empty(), "nothing was ticked, so there is nothing to answer");
+}
+
+#[tokio::test]
+async fn a_ticked_press_with_no_commits_to_merge_is_answered() {
+    let s = set_up("doing").await;
+    s.merge();
+    assert_eq!(s.press(tick("done")).await, None);
+    // `steps` reads the transcript, so the saved step gives the same reason back.
+    assert_eq!(s.steps(), [(Skipped, Some(MoveReason::NothingToMerge))]);
+    let saved = serde_json::to_value(s.entries().remove(0)).unwrap();
+    assert_eq!(saved["reason"], "nothingToMerge");
+    std::fs::write(s.wt.join("open.txt"), "not committed").unwrap();
+    assert_eq!(s.press(tick("done")).await, None);
+    assert_eq!(s.steps()[1..], [(Skipped, Some(MoveReason::NothingToMerge))]);
+    // Git cannot say any more, which is another reason.
+    s.clean_up();
+    assert_eq!(s.press(tick("done")).await, None);
+    assert_eq!(s.steps()[2..], [(Skipped, Some(MoveReason::WorkUnread))]);
+    s.moves().check_press(ONE).await;
+    assert!(s.asked().is_empty() && !s.waits().await);
 }
 
 #[tokio::test]

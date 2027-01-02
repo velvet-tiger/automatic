@@ -257,17 +257,17 @@ export default function AgentSessions({
       loading={!feed.loaded}
       error={sessionError}
       onDismissError={() => setSessionError(null)}
-      onSend={(text, attachments) =>
+      onSend={(text, attachments, press) =>
         sendFromComposer(text, attachments, {
           agent: feed.view.agent ?? openSession.agent,
-          sendPrompt: (message, files) => sendPrompt(openSession.id, message, files),
+          sendPrompt: (message, files, merge) => sendPrompt(openSession.id, message, files, merge),
           compact: () => compactSession(openSession.id),
           runInTerminal: terminal
             ? // The user typed it, so it runs at once in a command tab of its own.
               (command) => terminal.runCommand({ folder: openSession.folder, command })
             : null,
           setError: setSessionError,
-        })
+        }, press)
       }
       onRunCommand={
         terminal

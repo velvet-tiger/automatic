@@ -52,24 +52,38 @@ fn parts(record: &SessionRecord, project: &Project) -> Result<Vec<Part>, String>
         .collect()
 }
 
-/// The commits `record`'s session asks to merge now: the head of each of its
-/// checkouts that has commits the main branch does not, with the name of
-/// that branch. Empty when there is nothing to merge. Blocks.
-pub(super) fn commits_to_merge(record: &SessionRecord, project: &Project) -> Result<Vec<PressedCommit>, String> {
+/// What a press of Merge asks for.
+#[derive(Debug, Default)]
+pub(super) struct ToMerge {
+    /// The head of each checkout that has commits the main branch does not,
+    /// with the name of that branch.
+    pub commits: Vec<PressedCommit>,
+    /// Git did not say for some checkout, such as one with no main branch. No
+    /// `commits` then does not mean that there is nothing to merge.
+    pub unread: bool,
+}
+
+/// The commits `record`'s session asks to merge now. Blocks.
+pub(super) fn commits_to_merge(record: &SessionRecord, project: &Project) -> Result<ToMerge, String> {
     let install = git_install().ok_or("git is not installed")?;
-    let mut commits = Vec::new();
+    let mut found = ToMerge::default();
     for Part { name, view, step } in parts(record, project)? {
-        if step.ahead_of_main.unwrap_or(0) == 0 {
-            continue;
+        match step.ahead_of_main {
+            Some(0) => continue,
+            None => {
+                found.unread = true;
+                continue;
+            }
+            Some(_) => {}
         }
         let Some(commit) = GuardedGit::open(install, Path::new(&step.folder), PURPOSE)?.head_commit()? else { continue };
         // The one the bar named.
         let into = step.main_branch.ok_or("no branch to merge into was found")?;
         if !MainBranch::named(&view, project, into.clone())?.has(&commit)? {
-            commits.push(PressedCommit { repository: name, commit, into: Some(into) });
+            found.commits.push(PressedCommit { repository: name, commit, into: Some(into) });
         }
     }
-    Ok(commits)
+    Ok(found)
 }
 
 /// Whether every one of `commits`, from [`commits_to_merge`], is now in the

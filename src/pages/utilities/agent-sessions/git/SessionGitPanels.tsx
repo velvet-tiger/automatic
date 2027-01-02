@@ -12,6 +12,7 @@ import { commitFiles, mergeAskNote, sessionFilesToStage } from "./sessionGitLogi
 import { AskInstead, LINK, PLAIN, PRIMARY } from "./panelParts";
 import { SetMergePanel } from "./SetMergePanel";
 import { useOptionalSessionGit, type SessionGit, type SessionGitOrigin } from "./SessionGit";
+import { PanelMoveBox, useOptionalTaskMoves } from "../task/PanelMoveBox";
 
 /**
  * When a panel opens: read the session's git state again, so it does not
@@ -217,7 +218,7 @@ export function useSessionMergePreview(git: SessionGit, enabled = true) {
 
 function RepositoriesMergePanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: SessionGitOrigin; onAsk?: (note: string | null) => void; onDone: () => void }) {
   useOpenAt(git, origin);
-  return <SetMergePanel git={git} onAsk={onAsk} onDone={onDone} />;
+  return <SetMergePanel git={git} origin={origin} onAsk={onAsk} onDone={onDone} />;
 }
 
 function MergePanel({
@@ -234,14 +235,19 @@ function MergePanel({
   const write = useGitWrite();
   useOpenAt(git, origin);
   const read = useSessionMergePreview(git);
+  const moveTask = useOptionalTaskMoves()?.box?.moveTask;
+  // "Ask the agent instead" sends the tick, so its box shows here too.
   const close = (
-    <div className="flex items-center gap-3">
-      <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(null)} />
-      <span className="flex-1" />
-      <button type="button" onClick={onDone} className={PLAIN}>
-        Cancel
-      </button>
-    </div>
+    <>
+      <PanelMoveBox origin={origin} />
+      <div className="flex items-center gap-3">
+        <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(null)} />
+        <span className="flex-1" />
+        <button type="button" onClick={onDone} className={PLAIN}>
+          Cancel
+        </button>
+      </div>
+    </>
   );
   const frame = "space-y-2 rounded-lg border border-border-strong/40 bg-bg-sidebar p-2.5 text-[12px]";
   if (read.status === "loading") {
@@ -273,7 +279,7 @@ function MergePanel({
   const note = mergeAskNote(preview, folder);
   const merge = () =>
     void write
-      .run(`Merging ${preview.branch} into ${preview.current}`, "git_session_merge", { branchHead: preview.branchHead, mainHead: preview.currentHead }, parseIntegrateOutcome, { trustCheckedElsewhere: true })
+      .run(`Merging ${preview.branch} into ${preview.current}`, "git_session_merge", { branchHead: preview.branchHead, mainHead: preview.currentHead, ...(moveTask && { moveTask }) }, parseIntegrateOutcome, { trustCheckedElsewhere: true })
       .then((r) => {
         if (!r.ok) return;
         write.setNotice(integrateNotice(r.value), r.value.kind === "stopped" ? "warn" : "ok");
@@ -314,6 +320,7 @@ function MergePanel({
           {preview.blocked}
         </p>
       )}
+      <PanelMoveBox origin={origin} />
       <div className="flex items-center gap-3">
         <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(note)} prominent={note !== null} />
         <span className="flex-1" />

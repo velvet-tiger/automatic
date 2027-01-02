@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { resetSessionDefaultsForTests } from "../../../lib/sessionDefaultsSetting";
 import { EMPTY_DRAFT, saveDraft, savedDraft, type TaskLink } from "../../../lib/agentSessions";
-import { comment, detailOf, link, task, taskList, TRACKER } from "../../../plugins/tasks/fixtures";
+import { comment, detailOf, link, moveOffer, STATUS_NAMES, task, taskError, taskList, TRACKER } from "../../../plugins/tasks/fixtures";
 import { clearTasks, loadTracker, openTask, refreshTasks } from "../../../plugins/tasks/tasksStore";
 import { refreshPlugins } from "../../../plugins/usePlugin";
 import { agentSetup } from "../../../test/agentSetup";
@@ -196,5 +196,72 @@ describe("a session started from a task", () => {
     await routes({ list_app_plugins: [] });
     await waitFor(() => expect(strip()).toBeNull());
     expect(message()).toHaveValue("");
+  });
+});
+
+describe("the box that moves the task when the session starts", () => {
+  const TO = task("X-1", "started").status;
+  const OFFER = moveOffer({ from: task("X-1", "to_do").status, to: TO, moveTask: { taskId: SECRET.id, statusId: TO.id } });
+  const box = () => screen.findByRole("checkbox", { name: `Move to ${STATUS_NAMES.started} when the session starts` });
+  const sent = () => (starts()[0] as unknown as Record<string, unknown>).moveTask;
+  beforeEach(() => {
+    resetInvokeMock();
+    resetSessionDefaultsForTests();
+    localStorage.clear();
+    sessionStorage.clear();
+    clearTasks();
+  });
+  const start = async () => {
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    send();
+    await waitFor(() => expect(starts()).toHaveLength(1));
+  };
+
+  it.each([true, false])("goes with the start only when ticked: %s", async (ticked) => {
+    await routes({ task_move_offer: OFFER });
+    render(view(draftOf(1)));
+    if (!ticked) fireEvent.click(await box());
+    else expect(await box()).toBeChecked();
+    await start();
+    expect(sent()).toEqual(ticked ? OFFER.moveTask : undefined);
+    expect(invokeMock.mock.calls.find(([name]) => name === "task_move_offer")![1]).toEqual({ project: "key-app", sessionId: null, taskLink: LINK, trigger: "start" });
+  });
+
+  it("keeps the tick through a trust review", async () => {
+    await routes({ task_move_offer: OFFER, agent_session_folder_trust: untrustedFolder("/tmp/app", "f1") });
+    render(view(draftOf(1)));
+    await box();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    send();
+    fireEvent.click(await screen.findByRole("button", { name: /Trust/ }));
+    await waitFor(() => expect(starts()).toHaveLength(1));
+    expect(sent()).toEqual(OFFER.moveTask);
+  });
+
+  it("starts unticked while another session has work, and says so", async () => {
+    await routes({ task_move_offer: { ...OFFER, ticked: false, reason: "otherSessionOpen" } });
+    render(view(draftOf(1)));
+    expect(await box()).not.toBeChecked();
+    expect(screen.getByText("Not ticked: another session has work that is not merged.")).toBeInTheDocument();
+    await start();
+    expect(sent()).toBeUndefined();
+  });
+
+  it("starts the session without waiting for Linear, and when Linear fails", async () => {
+    let answer: (offer: unknown) => void = () => {};
+    await routes({ task_move_offer: () => new Promise((resolve) => (answer = resolve)) });
+    const { unmount } = render(view(draftOf(1)));
+    await start();
+    expect(sent()).toBeUndefined();
+    unmount();
+    // Reads with one account wait for each other, so this one must end.
+    await act(async () => answer(OFFER));
+    resetInvokeMock();
+    clearTasks();
+    await routes({ task_move_offer: () => Promise.reject(taskError("unreachable", "Linear cannot be reached.")) });
+    render(view(draftOf(2)));
+    expect(await screen.findByText(/Linear cannot be reached/)).toBeInTheDocument();
+    await start();
+    expect(sent()).toBeUndefined();
   });
 });

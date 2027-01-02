@@ -1,10 +1,11 @@
 import { ArrowUpRight, Play, TriangleAlert } from "lucide-react";
 import { isWebUrl, openExternalUrl } from "../../lib/externalLinks";
 import { age, commentThreads, cycleLabel, isFinished, PRIORITY_LABEL, type NextStep } from "./logic";
-import { BOX, BUTTON, Fact, PRIMARY_BUTTON, PriorityIcon, SECTION_LABEL, StatusIcon } from "./parts";
+import { BOX, BUTTON, Fact, PRIMARY_BUTTON, PriorityIcon, SECTION_LABEL } from "./parts";
 import { ReadNotice } from "./ReadNotice";
 import { isTaskKey, linkTo, outOfStepWords, sessionsOfTask } from "./sessionLogic";
 import { FixButton, TaskSessionList, type TaskWork } from "./SessionRows";
+import { LastStatusChange, StatusPicker } from "./StatusPicker";
 import { TaskText } from "./TaskText";
 import type { OpenTask } from "./tasksStore";
 import type { Task, TaskComment } from "./types";
@@ -14,6 +15,7 @@ import type { Task, TaskComment } from "./types";
  * already knows, so the facts show before the rest is read.
  */
 export function TaskDetailPane({
+  projectKey,
   task,
   open,
   narrow = false,
@@ -21,6 +23,7 @@ export function TaskDetailPane({
   onStep,
   work = null,
 }: {
+  projectKey: string;
   task: Task | null;
   open: OpenTask;
   /** Drawn in the drawer, beside its Close button. */
@@ -47,7 +50,7 @@ export function TaskDetailPane({
       )}
       <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
         <div className={`max-w-[760px] space-y-6 ${narrow ? "px-6 py-5" : "px-8 py-6"}`}>
-          {task !== null && <Facts task={task} narrow={narrow} work={work} />}
+          {task !== null && <Facts projectKey={projectKey} task={task} narrow={narrow} work={work} />}
           {task !== null && work !== null && <TaskSessionList task={task} work={work} />}
           {detail !== null && (
             <>
@@ -85,7 +88,7 @@ export function TaskDetailPane({
   );
 }
 
-function Facts({ task, narrow, work }: { task: Task; narrow: boolean; work: TaskWork | null }) {
+function Facts({ projectKey, task, narrow, work }: { projectKey: string; task: Task; narrow: boolean; work: TaskWork | null }) {
   const found = work?.outOfStep.get(task.id);
   const live = work === null ? undefined : sessionsOfTask(task.id, work.sessions, work.tracker).find((s) => s.archived !== true);
   const { openSession, startSession } = work ?? {};
@@ -127,9 +130,9 @@ function Facts({ task, narrow, work }: { task: Task; narrow: boolean; work: Task
       )}
       <dl className={`${BOX} px-4 py-2`}>
         <Fact name="Status">
-          <StatusIcon status={task.status} />
-          {task.status.name}
+          <StatusPicker projectKey={projectKey} task={task} explain />
         </Fact>
+        <LastStatusChange task={task} />
         <Fact name="Priority">
           <PriorityIcon priority={task.priority} />
           {PRIORITY_LABEL[task.priority]}

@@ -995,6 +995,42 @@ fn status_settings_need_a_tracker() {
     assert_eq!(error.kind, TaskErrorKind::NotSetUp);
 }
 
+/// The reply for the Linear project's teams: one, with three statuses and a
+/// rule for reviews.
+fn team_statuses() -> Answer {
+    let state = |id: &str, kind: &str, at: u32| json!({ "id": id, "name": format!("Our {id}"), "color": "#fff", "type": kind, "position": at });
+    let team = json!({
+        "id": "team", "name": "Sh\u{202e}op",
+        "states": {
+            "nodes": [state("todo", "unstarted", 1), state("doing", "started", 2), state("review", "started", 3), state("done", "completed", 4)],
+            "pageInfo": { "hasNextPage": false },
+        },
+        "gitAutomationStates": { "nodes": [{ "event": "review", "targetBranch": null, "state": { "id": "review" } }] },
+    });
+    let teams = json!({ "nodes": [team], "pageInfo": { "hasNextPage": false } });
+    Answer::json(200, json!({ "data": { "source": { "nodes": [{ "teams": teams }] } } }))
+}
+
+#[test]
+fn the_teams_statuses_come_with_where_tasks_go_even_when_the_settings_cannot_be_read() {
+    let setup = set_up(vec![team_statuses(), team_statuses(), team_statuses()]);
+    let read = || serde_json::to_value(run(project_statuses(&setup.client, "app")).expect("read")).expect("json");
+    let first = read();
+    assert_eq!((&first["teams"][0]["id"], &first["teams"][0]["statuses"][0]["name"]), (&json!("team"), &json!("Our todo")));
+    assert_eq!(first["teams"][0]["name"], json!("Shop"), "a name that could pass for another team's is cleaned");
+    let defaults = json!({ "default_start": "doing", "default_pull_request": "review", "default_merge": "done", "merged": "done" });
+    assert_eq!(first["teams"][0]["targets"], defaults);
+
+    let by_team = [("team".to_string(), "review".to_string())].into();
+    let chosen = StatusUpdates { mode: StatusUpdateMode::Never, on_merge: EventTarget::Statuses { by_team }, ..Default::default() };
+    save_status_updates("app", &chosen).expect("save");
+    assert_eq!(read()["teams"][0]["targets"]["merged"], json!("review"));
+    edit_pointer(|pointer| pointer["local_task_tracker"]["status_updates"]["mode"] = json!("sometimes"));
+    let unreadable = read();
+    assert_eq!(unreadable["teams"][0]["targets"]["merged"], Value::Null);
+    assert_eq!(unreadable["teams"][0]["targets"]["default_merge"], json!("done"));
+}
+
 // ── 8. Writes ────────────────────────────────────────────────────────────────
 
 fn standing() -> Answer {

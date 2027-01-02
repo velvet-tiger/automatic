@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ListChecks, Loader2, PanelLeft, RefreshCw, Search, Settings2, Table2, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { ListChecks, Loader2, SquareKanban, PanelLeft, RefreshCw, Search, Settings2, Table2, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { FooterSelect } from "../../components/FooterSelect";
 import { loadTaskLayout, saveTaskLayout, type TaskLayout } from "./layoutSetting";
-import { age, matchesSearch, moreTasksNotices, newestTask, TASK_VIEWS, taskGroups, type NextStep, type TaskView } from "./logic";
-import { BUTTON, ICON_BUTTON } from "./parts";
+import { age, boardTasks, matchesSearch, moreTasksNotices, newestTask, TASK_VIEWS, taskGroups, type NextStep, type TaskView } from "./logic";
+import { BUTTON, ICON_BUTTON, SMALL_BUTTON } from "./parts";
 import { ReadNotice } from "./ReadNotice";
+import { TaskBoard } from "./TaskBoard";
 import { TaskDetailPane } from "./TaskDetailPane";
 import { outOfStepNow, sessionTitle, sessionsWithoutTask } from "./sessionLogic";
 import type { TaskWork } from "./SessionRows";
@@ -12,14 +13,15 @@ import { useTaskRequestedToShow } from "./showTask";
 import type { AreaSessions } from "./TasksArea";
 import { LooseRows, TaskRows } from "./TaskRows";
 import { TaskTable } from "./TaskTable";
-import { compareSessions, openTask, refreshTasks, retryOpenTask, useProjectTasks, type Comparison } from "./tasksStore";
+import { compareSessions, openTask, readStatuses, refreshTasks, retryOpenTask, useProjectTasks, type Comparison, type KnownStatuses } from "./tasksStore";
 import type { TaskTracker } from "./types";
 import { useLinearAccounts } from "./useLinearAccounts";
-import { useComparison, useSlow, useTasksRefresh, useTick } from "./useTasksRefresh";
+import { useComparison, useSlow, useStatuses, useTasksRefresh, useTick } from "./useTasksRefresh";
 
 const LAYOUTS: { id: TaskLayout; label: string; icon: LucideIcon }[] = [
   { id: "list", label: "List", icon: PanelLeft },
   { id: "table", label: "Table", icon: Table2 },
+  { id: "board", label: "Board", icon: SquareKanban },
 ];
 
 /** How often the ages on screen are worked out again. */
@@ -38,7 +40,7 @@ function emptyText(view: TaskView, other: boolean): string {
   }
 }
 
-/** A project's tasks as a list or a table, read again while they show. */
+/** A project's tasks as a list, a table or a board, read again while they show. */
 export function TasksView({
   projectKey,
   tracker,
@@ -55,7 +57,8 @@ export function TasksView({
   useTasksRefresh(projectKey);
   useTick(AGE_TICK_MS);
   useComparison(projectKey, sessions.list);
-  const { list, loading, error: listError, trackerError, hold, open, comparison } = useProjectTasks(projectKey);
+  const { list, loading, error: listError, trackerError, hold, open, comparison, statuses } = useProjectTasks(projectKey);
+  useStatuses(projectKey, list?.fetched_at ?? null);
   const limited = hold?.kind === "rate" && hold.until > Date.now();
   // A hold that the open task met stops the list too, so its reason shows here.
   const held = limited || hold?.kind === "keychain" ? (hold?.error ?? null) : null;
@@ -66,7 +69,7 @@ export function TasksView({
   const [search, setSearch] = useState("");
   /** The task beside the list. */
   const [selected, setSelected] = useState<string | null>(null);
-  /** The task in the drawer over the table. */
+  /** The task in the drawer over the table or the board. */
   const [drawer, setDrawer] = useState<string | null>(null);
 
   const show = useCallback((id: string) => {
@@ -81,11 +84,12 @@ export function TasksView({
     [comparison, list, known, tracker, agentsOn],
   );
   const work: TaskWork | null =
-    known === null ? null : { tracker, sessions: known, comparison, outOfStep, openSession: sessions.open, startSession: sessions.start };
+    known === null ? null : { projectKey, tracker, sessions: known, comparison, outOfStep, openSession: sessions.open, startSession: sessions.start };
   // The search applies to both of these groups, and the view to neither.
   const loose = known === null ? [] : sessionsWithoutTask(comparison, known).filter((s) => matchesSearch(sessionTitle(s), search));
   const groups = list === null ? [] : taskGroups(list.tasks, view, search, outOfStep);
-  const noneInView = groups.every((group) => group.kind === "out_of_step");
+  const cards = list === null || layout !== "board" ? [] : boardTasks(list.tasks, view, search, outOfStep);
+  const noneInView = layout === "board" ? cards.length === 0 : groups.every((group) => group.kind === "out_of_step");
   const first = groups[0]?.tasks[0]?.id ?? null;
   // List opens on its first task. It then stays on that one, so typing in
   // the search does not read another task for each letter.
@@ -108,16 +112,18 @@ export function TasksView({
     else if (next === "settings") onOpenSettings();
     else onOpenIntegrations();
   };
-  const refresh = () => void refreshTasks(projectKey, { asked: true });
+  // The list goes first: a keychain that refuses it then holds the second read back.
+  const refresh = () => void refreshTasks(projectKey, { asked: true }).then(() => readStatuses(projectKey, { again: true }));
   const otherAccount = (accounts?.accounts ?? []).some((account) => account.id !== tracker.account);
   const shownTask = open !== null && open.id === shownId ? open : null;
   const row = list?.tasks.find((task) => task.id === shownId) ?? null;
   const detail = shownTask !== null && (
     <TaskDetailPane
       key={shownTask.id}
+      projectKey={projectKey}
       task={newestTask(row, list, shownTask.detail)}
       open={shownTask}
-      narrow={layout === "table"}
+      narrow={layout !== "list"}
       otherAccount={otherAccount}
       onStep={step(() => retryOpenTask(projectKey))}
       work={work}
@@ -132,12 +138,25 @@ export function TasksView({
         {layout === "list" && <TaskRows groups={groups} selected={selected} onSelect={setSelected} work={work} />}
         {layout === "list" && work !== null && <LooseRows loose={loose} work={work} list={list} />}
         {layout === "table" && (groups.length > 0 || loose.length > 0) && (
-          <TaskTable groups={groups} opened={drawer} onOpen={setDrawer} work={work} loose={loose} list={list} />
+          <TaskTable projectKey={projectKey} groups={groups} opened={drawer} onOpen={setDrawer} work={work} loose={loose} list={list} />
         )}
-        {noneInView && <NoTasks view={view} other={groups.length > 0} search={search} onShowAll={() => setView("open")} />}
+        {layout === "board" && (cards.length > 0 || loose.length > 0) && (
+          <TaskBoard
+            projectKey={projectKey}
+            tasks={cards}
+            statuses={statuses}
+            opened={drawer}
+            onOpen={setDrawer}
+            onDragStart={closeDrawer}
+            work={work}
+            loose={loose}
+            list={list}
+          />
+        )}
+        {noneInView && <NoTasks view={view} other={layout !== "board" && groups.length > 0} search={search} onShowAll={() => setView("open")} />}
       </>
     );
-  const notices = list === null ? [] : moreTasksNotices(list, search);
+  const notices = list === null ? [] : moreTasksNotices(list, search, layout === "board");
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-bg-base">
@@ -192,6 +211,7 @@ export function TasksView({
           onStep={step(refresh)}
         />
       )}
+      {list !== null && <StatusesNotice statuses={statuses} limited={limited} onRetry={() => void readStatuses(projectKey, { asked: true })} />}
       {list !== null && known !== null && (
         <ComparisonNotice comparison={comparison} onRetry={() => void compareSessions(projectKey)} />
       )}
@@ -202,6 +222,7 @@ export function TasksView({
       )}
       <div className="relative flex min-h-0 flex-1">
         <div
+          data-drop-area
           className={`overflow-auto custom-scrollbar pb-6 ${
             layout === "list" ? "w-[380px] shrink-0 border-r border-border-strong/40 ui2:border-line" : "min-w-0 flex-1"
           }`}
@@ -214,12 +235,25 @@ export function TasksView({
           ))}
         </div>
         {layout === "list" && detail}
-        {layout === "table" && shownTask !== null && (
+        {layout !== "list" && shownTask !== null && (
           <Drawer key={shownId} taskId={drawer} title={row?.title ?? shownTask.detail?.task.title ?? "Task"} onClose={closeDrawer}>
             {detail}
           </Drawer>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Says why no status can be changed while the teams' statuses are not known. The tasks stay on screen. */
+function StatusesNotice({ statuses: { result, loading, error }, limited, onRetry }: { statuses: KnownStatuses; limited: boolean; onRetry: () => void }) {
+  if (result !== null || error === null) return null;
+  return (
+    <div role="status" className="flex items-center gap-3 px-3 pt-2 text-[11px] text-text-muted">
+      <p className="min-w-0 break-words">The statuses of the team could not be read, so no status can be changed here. {error.message}</p>
+      <button type="button" aria-label="Read the statuses again" className={`${SMALL_BUTTON} shrink-0`} disabled={loading || limited} onClick={onRetry}>
+        Try again
+      </button>
     </div>
   );
 }

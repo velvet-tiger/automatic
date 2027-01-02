@@ -1,6 +1,6 @@
 /** The shapes `core::tasks` sends. Times are RFC 3339 text. */
 
-import type { TaskLink } from "../../lib/agentSessions";
+import type { MoveTask, TaskLink, TaskMove } from "../../lib/agentSessions";
 
 /** Where a status sits in the flow of work. Rules use this and never the status's name. */
 export type TaskStatusKind = "backlog" | "to_do" | "started" | "done" | "canceled";
@@ -164,4 +164,83 @@ export interface TaskSessions {
   links: SessionTaskLink[];
   /** The ids of the sessions with no task that could have one. */
   withoutTask: string[];
+}
+
+// ── Changing a status ────────────────────────────────────────────────────────
+
+/** One status of a team. */
+export interface TeamStatus extends TaskStatus {
+  /** Its place in the flow of work. */
+  order: number;
+  /** False for a status the tracker keeps to itself. */
+  selectable: boolean;
+}
+
+/** Where a team's tasks go, as status ids. The engine works them out. A screen never does. */
+export interface TeamTargets {
+  default_start: string | null;
+  default_pull_request: string | null;
+  default_merge: string | null;
+  /** Where the button on a merged task moves it. */
+  merged: string | null;
+}
+
+export interface ProjectTeam {
+  id: string;
+  name: string;
+  /** In the order of the work. */
+  statuses: TeamStatus[];
+  targets: TeamTargets;
+}
+
+/** The statuses of each team in the tracker's project. */
+export interface ProjectStatuses {
+  teams: ProjectTeam[];
+  /** Whether the project has more teams than `teams` holds. */
+  more: boolean;
+}
+
+export type StatusUpdateMode = "offer" | "always" | "never";
+
+/** The status an event moves a task to. */
+export type EventTarget = { to: "default" } | { to: "no_change" } | { to: "statuses"; by_team: Record<string, string> };
+
+/** When a project's tasks change status by themselves. */
+export interface StatusUpdates {
+  mode: StatusUpdateMode;
+  on_start: EventTarget;
+  on_pull_request: EventTarget;
+  on_merge: EventTarget;
+  /** When they were last changed. The engine sets it. */
+  since: string | null;
+}
+
+/** What came of a change by hand. */
+export type PickedStatus =
+  | { outcome: "changed"; from: TaskStatus; to: TaskStatus }
+  | { outcome: "unchanged"; reason: string; now: TaskStatus }
+  | { outcome: "unconfirmed"; from: TaskStatus; to: TaskStatus };
+
+/** What a tick box beside a button needs. */
+export interface MoveOffer {
+  /** Whether to show a box. */
+  show: boolean;
+  mode: StatusUpdateMode;
+  from: TaskStatus;
+  to: TaskStatus | null;
+  ticked: boolean;
+  /** Why there is no move, or why the box starts unticked. */
+  reason: string | null;
+  /** What to send with the button when the box is ticked. */
+  moveTask: MoveTask | null;
+}
+
+/** A change of a session's task at its last step, and what the user can do with it. */
+export interface ShownMove extends TaskMove {
+  canRetry: boolean;
+  canUndo: boolean;
+  /** It is a question that waits for an answer. */
+  canAnswer: boolean;
+  /** It is a press of Merge that still counts. */
+  isWaiting: boolean;
 }

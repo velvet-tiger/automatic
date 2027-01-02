@@ -316,7 +316,7 @@ Scripts (`src-tauri/src/plugins/scripts/`, `src/plugins/scripts/`) lists the com
 
 ## Tasks
 
-The Tasks plugin adds a **Tasks** area to each project. It shows the project's Linear tasks in a list or a table, and can change their status. A session can be linked to one task, and its agent can then read that task. The plugin is off by default. While it is off, nothing is read from Linear or sent to it.
+The Tasks plugin adds a **Tasks** area to each project. It shows the project's Linear tasks in a list, a table or a board, and can change their status. A session can be linked to one task, and its agent can then read that task. The plugin is off by default. While it is off, nothing is read from Linear or sent to it.
 
 **Where the code is**
 
@@ -327,7 +327,8 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 - `src-tauri/src/commands/session_tasks.rs`: the commands for both.
 - `src-tauri/src/agent_sessions/task_moves.rs`: status changes when a session starts, opens a pull request or merges. `task_move_log.rs` beside it is what the transcript keeps, and `task_press.rs` reads git for the Merge button.
 - `src-tauri/src/commands/task_status.rs`: the commands for status changes, and the calls from the three events.
-- `src/plugins/tasks/`: the screens. `tasksStore.ts` decides when to read. `sessionLogic.ts` holds the rules for tasks and their sessions. `taskLinks.ts` changes links and holds the one change that Undo takes back.
+- `src/plugins/tasks/`: the screens. `tasksStore.ts` decides when to read. `sessionLogic.ts` holds the rules for tasks and their sessions. `taskLinks.ts` changes links and holds the one change that Undo takes back. `statusChanges.ts` does the same for statuses changed by hand. `moveWords.ts` has the words for every result and reason. `boardLogic.ts` and `useCardDrag.ts` are the Board's.
+- `src/pages/utilities/agent-sessions/task/`: the box beside Merge, the results and the pull request question in a session.
 - `src/pages/utilities/agent-sessions/rail/TaskPanel.tsx`: the Task panel in a session. `chips.tsx` beside it has the chip.
 - `src/components/integrations/LinearKeys.tsx`: adding, replacing and removing a key.
 
@@ -335,7 +336,7 @@ The Tasks plugin adds a **Tasks** area to each project. It shows the project's L
 
 **Rules to keep**
 
-- Tasks are held in memory only. No text of a task is written to disk or browser storage. Only the last layout, List or Table, and the link on a session are saved.
+- Tasks are held in memory only. No text of a task is written to disk or browser storage. Only the last layout (List, Table or Board) and the link on a session are saved.
 - A failed read keeps the last list, with its age and the reason. It never shows as an empty list. This includes a failed read of the project's tracker setting.
 - Automatic reads when Tasks opens, when the window gets focus, on Refresh, and every minute while Tasks shows. It does not read before a rate limit ends. After a keychain failure, only the user starts the next read, because a read can show the keychain dialog again.
 - A session also reads the task it is linked to: when the session opens, when its Task panel opens, when the window gets focus, and when a rate limit ends. It reads in the background, so the session does not wait for it. It reads only when the last read is over a minute old, and never while any project with the same account has a hold. A link of another tracker or account is not read. Until the read works, the chip shows the key alone.
@@ -428,9 +429,19 @@ The user can set a status by hand. Three events can also move a linked task: a s
 - A pull request counts only when it was opened, or marked ready, after the link was made and the settings were last changed.
 - Undo puts the old status back while the task still has the one Automatic set. There is no time limit.
 
+**The screens**
+
+- No screen works out a status. The targets come with `project_task_statuses`, and a box sends the `moveTask` of the offer that was on screen. `targets.merged` is where "Move to Done" on a merged task goes. It follows the project's choice, also with Never, and uses the default when that choice is no change.
+- The teams' statuses are read once for each tracker and key, after the tasks, and again on Refresh and after the settings change. They follow the same rules for holds as the tasks. Without them the tasks still show, and the status list and the Board say why they cannot be used.
+- A change by hand shows at once. A second one of the same task is refused while it runs. A read that started before the tracker confirmed the change does not bring the old status back (`underChange` in `tasksStore.ts`).
+- The last change by hand of each task can be undone from the task, also after its message closed. It is kept in memory only. It cannot be undone after the project's Linear project, account or user changed.
+- The Board has a column for each status of a team, in the team's order, and a row for each team. A card moves inside its own team only. It uses pointer events, because the app's window takes the browser's drag and drop. The status list is the way in for the keyboard. A drop counts only in the column that is marked, in the part of the board that shows.
+- The box beside Merge shows only while the session has commits to merge, and not while it is queued. The bar sends `mergePress` with "Merge", "Commit and merge" and "Ask the agent instead", ticked or not, because Always needs it. Squash and merge never sends it. An untick stays when a new offer is read, and when the user leaves the session and comes back. It is kept in memory only. A tick stays only while the offer is the same.
+- "Changes Automatic made" in the task settings reads the transcripts of the sessions that are linked to a task now. Changes of deleted sessions, and of sessions linked to another tracker's task or unlinked since, are missing.
+
 **What counts as a merge.** A merge Automatic made and recorded, by its own button or the merge queue, that names a new commit. Or a press of the bar's Merge button, which asks the agent to merge. `session_work.rs` and a next step of merged never change a status alone.
 
-A press is saved with the commits that were not in the main branch yet, and the name of that branch for each. Nothing is saved when there were none. The session saves it right after its own message, and only when it takes that message, so no later message is taken for it. The task moves once every one of those commits, in every repository, is in the history of the branch named there. A change of the merge branch setting or of the branch checked out does not change that. A press without a name, or whose branch is gone, moves nothing. That is read from the main checkout, so it works after the worktree and the branch are gone. It is checked after each turn of the session, each time the next step is read, and once after the app starts. A press stops counting when:
+A press is saved with the commits that were not in the main branch yet, and the name of that branch for each. When there were none, nothing can prove a later merge. A ticked box then leaves a skipped step with the reason `nothingToMerge`, or `workUnread` when git could not say. Without a tick nothing is saved. The session saves a press right after its own message, and only when it takes that message, so no later message is taken for it. The task moves once every one of those commits, in every repository, is in the history of the branch named there. A change of the merge branch setting or of the branch checked out does not change that. A press without a name, or whose branch is gone, moves nothing. That is read from the main checkout, so it works after the worktree and the branch are gone. It is checked after each turn of the session, each time the next step is read, and once after the app starts. A press stops counting when:
 
 - the user presses Merge again, with or without the tick
 - any other message goes to the agent, except one Automatic, a pause or the session's own queue sends
@@ -451,7 +462,8 @@ Known limits:
 - Two running copies of the app do not share the lock.
 - Pull requests are seen only while the Pull Requests plugin is on and its list refreshes.
 - Squash merges do not move a task. Nor does a merge after a typed message, by an orchestrator, or on GitHub, also with Always.
-- A box ticked beside "Commit and merge", when the session has no commits yet, is not kept, and the session does not say so.
+- "Commit and merge" shows no box while the session has no commits yet, because no commit could prove the merge. With Always, that merge does not move the task either.
+- Try again after an unclear result can take a teammate's identical change for Automatic's own, and then offer Undo.
 - A ticked box is not answered when the session's task link is removed before the change.
 - An older version of the app skips `taskStatusUpdated` and shows the rest of the session. When it saves a session, it drops the time of the link, and that session's pull request then moves nothing until the task is linked again.
 

@@ -3,15 +3,16 @@ import { sessionsForProject, type TaskLink } from "../../../../lib/agentSessions
 import { isWebUrl, openExternalUrl } from "../../../../lib/externalLinks";
 import { compareTasks, toTaskError } from "../../../../plugins/tasks/api";
 import { age } from "../../../../plugins/tasks/logic";
-import { StatusIcon } from "../../../../plugins/tasks/parts";
 import { factsOf, linkTo, outOfStepNow, outOfStepWords, usesTracker } from "../../../../plugins/tasks/sessionLogic";
+import { MoveMerged } from "../../../../plugins/tasks/SessionRows";
+import { LastStatusChange, StatusPicker } from "../../../../plugins/tasks/StatusPicker";
 import { requestShowTask } from "../../../../plugins/tasks/showTask";
 import { useLinkChange, type LinkChanger } from "../../../../plugins/tasks/taskLinks";
 import { TaskPicker } from "../../../../plugins/tasks/TaskPicker";
 import { loadTracker, NO_COMPARISON, readLinkedTask, readTasksToLink, type Comparison } from "../../../../plugins/tasks/tasksStore";
 import { TaskText } from "../../../../plugins/tasks/TaskText";
 import type { Task, TaskDetail, TaskError, TaskTracker } from "../../../../plugins/tasks/types";
-import { useSlow } from "../../../../plugins/tasks/useTasksRefresh";
+import { useSlow, useStatuses } from "../../../../plugins/tasks/useTasksRefresh";
 import { useReadLink, useTasksToLink, type SessionTask } from "../../../../plugins/tasks/useSessionTask";
 import { useAgentSessions } from "../AgentSessionsProvider";
 import { useRail } from "./RailContext";
@@ -145,7 +146,7 @@ function LinkedTask({ task, link, tracker }: { task: SessionTask; link: TaskLink
   const detail = read?.detail ?? null;
   return (
     <>
-      {detail === null ? key : <Summary task={detail.task} />}
+      {detail === null ? key : <Summary projectKey={projectKey} task={detail.task} readAt={detail.fetched_at} />}
       {read?.error != null && (
         <>
           {detail !== null && <Muted>Showing this task from {age(detail.fetched_at)}.</Muted>}
@@ -163,15 +164,16 @@ function LinkedTask({ task, link, tracker }: { task: SessionTask; link: TaskLink
   );
 }
 
-function Summary({ task }: { task: Task }) {
+function Summary({ projectKey, task, readAt }: { projectKey: string; task: Task; readAt: string }) {
+  useStatuses(projectKey, readAt);
   return (
     <div className="space-y-1.5 px-2 pt-1 text-[12px]">
       <p className="break-words font-medium leading-snug text-text-base">{task.title}</p>
-      <p className="flex items-center gap-2 text-text-muted">
+      <div className="flex items-center gap-2 text-text-muted">
         {task.key}
-        <StatusIcon status={task.status} />
-        {task.status.name}
-      </p>
+        <StatusPicker projectKey={projectKey} task={task} explain />
+      </div>
+      <LastStatusChange task={task} />
     </div>
   );
 }
@@ -237,7 +239,16 @@ function Mismatch({ projectKey, projectName, task, readAt, tracker }: { projectK
   const found = outOfStepNow(comparison, [task], sessions, tracker, true).get(task.id);
   return (
     <>
-      {found !== undefined && <Note tone="warn">{outOfStepWords(found, task).long}</Note>}
+      {found !== undefined && (
+        <>
+          <Note tone="warn">{outOfStepWords(found, task).long}</Note>
+          {found.reason === "merged" && (
+            <div className="px-2 py-1">
+              <MoveMerged task={task} projectKey={projectKey} />
+            </div>
+          )}
+        </>
+      )}
       {turnActive ? (
         <Muted>This task is compared with its sessions when the turn ends.</Muted>
       ) : (

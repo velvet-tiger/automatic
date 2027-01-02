@@ -1,12 +1,13 @@
 /** The layout Tasks opens in: Table at first, then the one used last. Kept for the whole app. */
 
-export type TaskLayout = "list" | "table";
+export type TaskLayout = "table" | "list" | "board";
 
 export const LAYOUT_STORAGE_KEY = "automatic.tasksLayout";
 
 export function loadTaskLayout(): TaskLayout {
   try {
-    return localStorage.getItem(LAYOUT_STORAGE_KEY) === "list" ? "list" : "table";
+    const saved = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    return saved === "list" || saved === "board" ? saved : "table";
   } catch (error: unknown) {
     console.warn("[tasks] could not read the saved layout", error);
     return "table";

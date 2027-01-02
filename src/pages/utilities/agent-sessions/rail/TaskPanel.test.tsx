@@ -6,8 +6,9 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { sessionFixture } from "../../../../test/agentMapFixtures";
 import type { SessionSummary, TaskLink } from "../../../../lib/agentSessions";
 import { setUi2 } from "../../../../lib/ui2";
-import { comment, detailOf, link, sessionLink, task, taskError, taskList, taskSessions, TRACKER } from "../../../../plugins/tasks/fixtures";
+import { comment, detailOf, link, projectStatuses, sessionLink, STATUS_NAMES, task, taskError, taskList, taskSessions, TRACKER } from "../../../../plugins/tasks/fixtures";
 import { onShowTaskRequested } from "../../../../plugins/tasks/showTask";
+import { forgetStatusChanges } from "../../../../plugins/tasks/statusChanges";
 import { forgetLastLink } from "../../../../plugins/tasks/taskLinks";
 import { TaskLinkToast } from "../../../../plugins/tasks/TaskLinkToast";
 import { clearTasks, compareSessions, loadTracker, projectTasks, refreshTasks } from "../../../../plugins/tasks/tasksStore";
@@ -39,6 +40,7 @@ const ROUTES: Record<string, InvokeRoute> = {
   list_project_tasks: taskList([SHOP, task("SHOP-7", "to_do", { title: "Add a coupon" }), task("SHOP-1", "done")]),
   read_project_task: DETAIL,
   project_task_sessions: taskSessions(),
+  project_task_statuses: projectStatuses(),
 };
 const mock = (over: Record<string, InvokeRoute> = {}) => act(() => mockRail({ ...ROUTES, ...over }));
 const chip = () => document.querySelector<HTMLElement>('button[data-chip="task"]');
@@ -55,6 +57,7 @@ describe.each([false, true])("the session's task, UI 2.0 %s", (ui2) => {
     resetInvokeMock();
     clearTasks();
     forgetLastLink();
+    forgetStatusChanges();
     localStorage.clear();
     vi.mocked(openUrl).mockClear();
     provider.sessions = [sessionFixture(SESSION_ID, PROJECT_KEY, { taskLink: LINK })];
@@ -72,6 +75,22 @@ describe.each([false, true])("the session's task, UI 2.0 %s", (ui2) => {
     expect(chip()).toHaveTextContent("Task SHOP-142Cooking");
     // The list is not read for a linked session.
     expect(calls("list_project_tasks")).toEqual([]);
+  });
+
+  it("changes the status, and takes it back from the panel", async () => {
+    const done = task("X-1", "done").status;
+    await mock({ set_task_status: { outcome: "changed", from: SHOP.status, to: done } });
+    const panel = await openPanel(LINK);
+    fireEvent.click(await panel.findByRole("button", { name: "Status of SHOP-142" }));
+    fireEvent.click(screen.getByRole("option", { name: STATUS_NAMES.done }));
+    await waitFor(() => expect(chip()).toHaveTextContent(`Task SHOP-142${STATUS_NAMES.done}`));
+    await mock({ set_task_status: { outcome: "unchanged", reason: "statusChanged", now: task("X-1", "to_do").status } });
+    fireEvent.click(await panel.findByRole("button", { name: "Undo the change of SHOP-142" }));
+    await waitFor(() => expect(chip()).toHaveTextContent(`Task SHOP-142${STATUS_NAMES.to_do}`));
+    expect(calls("set_task_status")).toEqual([
+      { project: PROJECT_KEY, taskId: SHOP.id, statusId: done.id, shownStatusId: SHOP.status.id },
+      { project: PROJECT_KEY, taskId: SHOP.id, statusId: SHOP.status.id, shownStatusId: done.id },
+    ]);
   });
 
   it("shows the key alone when the read fails, and the reason with Try again in the panel", async () => {
@@ -99,7 +118,8 @@ describe.each([false, true])("the session's task, UI 2.0 %s", (ui2) => {
     await mock({ project_task_sessions: MERGED });
     const panel = await openPanel(LINK);
     expect(await panel.findByText("Fix the cart")).toBeInTheDocument();
-    for (const text of ["SHOP-142Cooking", "First part.", "Newest words"]) expect(panel.getByText(text)).toBeInTheDocument();
+    expect(panel.getByRole("button", { name: "Status of SHOP-142" })).toHaveTextContent("Cooking");
+    for (const text of ["SHOP-142", "First part.", "Newest words"]) expect(panel.getByText(text)).toBeInTheDocument();
     for (const text of ["Second part.", "Older words"]) expect(panel.queryByText(text)).toBeNull();
     expect(await panel.findByText("Merged. Linear still says Cooking.")).toBeInTheDocument();
     fireEvent.click(panel.getByRole("button", { name: "Open in Linear" }));

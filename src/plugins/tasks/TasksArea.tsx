@@ -58,6 +58,7 @@ export default function TasksArea({
         projectName={projectName}
         tracker={chosen}
         problem={tracker.status === "failed" ? tracker.error : null}
+        sessions={sessions.list}
         onDone={editing ? () => setEditing(false) : undefined}
         onOpenIntegrations={onOpenIntegrations}
       />

@@ -1,7 +1,12 @@
 import type { TaskLink } from "../../lib/agentSessions";
 import type {
   KeyAccount,
+  MoveOffer,
+  ProjectStatuses,
+  ProjectTeam,
   SessionTaskLink,
+  ShownMove,
+  StatusUpdates,
   Task,
   TaskComment,
   TaskDetail,
@@ -11,6 +16,7 @@ import type {
   TaskSessions,
   TaskStatusKind,
   TaskTracker,
+  TeamStatus,
 } from "./types";
 
 /** Names a team could choose. None of them says what kind the status is. */
@@ -78,4 +84,69 @@ export function sessionLink(sessionId: string, key: string, over: Partial<Sessio
 
 export function taskSessions(over: Partial<TaskSessions> = {}): TaskSessions {
   return { outOfStep: [], links: [], withoutTask: [], ...over };
+}
+
+// ── Changing a status ────────────────────────────────────────────────────────
+
+/** A status as {@link task} has it, or another one of the same kind with its own `id` and `name`. */
+export function teamStatus(kind: TaskStatusKind, over: Partial<TeamStatus> = {}): TeamStatus {
+  return { ...task("X-1", kind).status, order: 0, selectable: true, ...over };
+}
+
+/** A team with the statuses {@link task} uses, in the order of the work, and a second started one: "Tasting". */
+export function team(over: Partial<ProjectTeam> = {}): ProjectTeam {
+  const statuses = [
+    teamStatus("backlog"),
+    teamStatus("to_do"),
+    teamStatus("started"),
+    teamStatus("started", { id: "s-review", name: "Tasting" }),
+    teamStatus("done"),
+    teamStatus("canceled"),
+  ].map((status, order) => ({ ...status, order }));
+  return {
+    id: "team-1",
+    name: "Shop",
+    statuses,
+    targets: { default_start: "s-started", default_pull_request: "s-review", default_merge: "s-done", merged: "s-done" },
+    ...over,
+  };
+}
+
+export function projectStatuses(teams: ProjectTeam[] = [team()], over: Partial<ProjectStatuses> = {}): ProjectStatuses {
+  return { teams, more: false, ...over };
+}
+
+export function statusUpdates(over: Partial<StatusUpdates> = {}): StatusUpdates {
+  return { mode: "offer", on_start: { to: "default" }, on_pull_request: { to: "default" }, on_merge: { to: "default" }, since: null, ...over };
+}
+
+/** An offer to move a started task to done, with its box ticked. */
+export function moveOffer(over: Partial<MoveOffer> = {}): MoveOffer {
+  return {
+    show: true,
+    mode: "offer",
+    from: task("X-1").status,
+    to: task("X-1", "done").status,
+    ticked: true,
+    reason: null,
+    moveTask: { taskId: "id-SHOP-142", statusId: "s-done", evenIfOthersOpen: false },
+    ...over,
+  };
+}
+
+export function shownMove(over: Partial<ShownMove> = {}): ShownMove {
+  return {
+    id: "move-1",
+    trigger: "merge",
+    link: link("SHOP-142"),
+    step: "done",
+    from: { id: "s-started", name: STATUS_NAMES.started },
+    to: { id: "s-done", name: STATUS_NAMES.done },
+    atMs: 1_000,
+    canRetry: false,
+    canUndo: false,
+    canAnswer: false,
+    isWaiting: false,
+    ...over,
+  };
 }

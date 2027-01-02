@@ -61,10 +61,31 @@ impl TeamStatuses {
     }
 }
 
+/// Where a team's tasks go, as status ids. Worked out for each answer from
+/// the team's statuses and the project's settings, and never stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TeamTargets {
+    /// What the choice "default" stands for when a session starts. `None`
+    /// when the team has no status for it. The same for the next two.
+    pub default_start: Option<String>,
+    pub default_pull_request: Option<String>,
+    pub default_merge: Option<String>,
+    /// Where the button on a merged task moves it by hand.
+    pub merged: Option<String>,
+}
+
+/// A team's statuses, with where its tasks go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectTeam {
+    #[serde(flatten)]
+    pub team: TeamStatuses,
+    pub targets: TeamTargets,
+}
+
 /// The statuses of each team in the tracker's project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectStatuses {
-    pub teams: Vec<TeamStatuses>,
+    pub teams: Vec<ProjectTeam>,
     /// Whether the project has more teams than `teams` holds.
     pub more: bool,
 }

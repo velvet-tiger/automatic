@@ -29,7 +29,7 @@ function show(where: "description" | "comment") {
   const detail =
     where === "description" ? detailOf(from, { description: HOSTILE }) : detailOf(from, { comments: [comment("c1", { body: HOSTILE })] });
   return render(
-    <TaskDetailPane
+    <TaskDetailPane projectKey="key-a"
       task={from}
       open={{ id: from.id, detail, loading: false, error: null }}
       otherAccount={false}
@@ -44,7 +44,7 @@ describe("a task with many costly comments", () => {
   const showComments = (bodies: string[]) => {
     const detail = detailOf(task("A-1"), { comments: bodies.map((body, index) => comment(`c${index}`, { body })) });
     return render(
-      <TaskDetailPane task={null} open={{ id: "id-A-1", detail, loading: false, error: null }} otherAccount={false} onStep={() => {}} />,
+      <TaskDetailPane projectKey="key-a" task={null} open={{ id: "id-A-1", detail, loading: false, error: null }} otherAccount={false} onStep={() => {}} />,
     );
   };
 
@@ -97,7 +97,7 @@ describe.each(["description", "comment"] as const)("hostile markdown in a %s", (
     const from = task("A-1");
     const deep = ">".repeat(5000) + " deep";
     const detail = detailOf(from, where === "description" ? { description: deep } : { comments: [comment("c", { body: deep })] });
-    render(<TaskDetailPane task={from} open={{ id: from.id, detail, loading: false, error: null }} otherAccount={false} onStep={() => {}} />);
+    render(<TaskDetailPane projectKey="key-a" task={from} open={{ id: from.id, detail, loading: false, error: null }} otherAccount={false} onStep={() => {}} />);
     expect(screen.getByText((text) => text.endsWith("deep"))).toBeInTheDocument();
   });
 });

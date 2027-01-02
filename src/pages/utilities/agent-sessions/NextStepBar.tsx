@@ -31,6 +31,8 @@ import { GitChip } from "./NoticeLine";
 import { useOptionalRail } from "./rail/RailContext";
 import { SessionCommitBox, SessionGitResult, SessionMergePanel } from "./git/SessionGitPanels";
 import { withNote } from "./git/sessionGitLogic";
+import { MoveBoxRow } from "../../../plugins/tasks/MoveBoxRow";
+import { useOptionalTaskMoves } from "./task/useTaskMoves";
 
 /**
  * The session's next step, read from git each time `enabled` turns on,
@@ -118,6 +120,7 @@ function SplitActionButton({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const moves = useOptionalTaskMoves();
 
   useEffect(() => {
     if (!open) return;
@@ -183,6 +186,9 @@ function SplitActionButton({
               >
                 {choice.kind === "send" && <AgentMark />}
                 {choice.label}
+                {choice.id === "squash" && moves?.box?.offer != null && (
+                  <span className="block text-[11px]">Does not move {moves.link.key}</span>
+                )}
               </button>
             ))}
           </div>
@@ -377,6 +383,7 @@ export default function NextStepBar({
   onClose: () => void;
 }) {
   const rail = useOptionalRail();
+  const moves = useOptionalTaskMoves();
   const [commitChoice, setCommitChoice] = useState(() => savedCommitChoice(project));
   const actions = withCommitChoice(offered, commitChoice);
   const summary = nextStepSummary(step, sessionFolder);
@@ -445,6 +452,7 @@ export default function NextStepBar({
           ))}
         </div>
       )}
+      {moves !== null && moves.box !== null && <MoveBoxRow box={moves.box} trigger="merge" taskKey={moves.link.key} className="mt-2 pl-[21px]" />}
     </section>
   );
 

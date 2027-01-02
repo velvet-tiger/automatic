@@ -72,7 +72,7 @@ import MaildevOverview from "./plugins/maildev/MaildevOverview";
 import PullRequests from "./plugins/github-prs/PullRequests";
 import { InboxPoller } from "./plugins/github-prs/useInboxPoller";
 import { onShowTaskRequested } from "./plugins/tasks/showTask";
-import { TaskLinkToast } from "./plugins/tasks/TaskLinkToast";
+import { TaskToasts } from "./plugins/tasks/StatusToast";
 import { useForgetTasksWhenOff } from "./plugins/tasks/useTasksRefresh";
 import { InboxTaskLog } from "./plugins/github-prs/InboxTaskLog";
 import { clearInbox } from "./plugins/github-prs/inboxStore";
@@ -838,7 +838,7 @@ function App() {
     <RightPanelShortcut />
     <AnalyticsBootstrap />
     <Snowfall />
-    {tasksEnabled && <TaskLinkToast />}
+    {tasksEnabled && <TaskToasts />}
     {githubPrsEnabled && <InboxPoller />}
     {githubPrsEnabled && <InboxTaskLog />}
     <NewSessionShortcut enabled={sessionsColumnShown} />

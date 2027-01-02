@@ -409,6 +409,19 @@ const withChanges = (steps: readonly RepositoryStep[]) => steps.filter((r) => r.
 const withCommits = (steps: readonly RepositoryStep[]) =>
   steps.filter((r) => r.state === "unmerged" || (r.state === "uncommitted" && (r.aheadOfMain ?? 0) > 0));
 
+/** Whether `step` has commits on a branch of its own that are not merged. Without them no press of Merge can change a task. */
+export function hasCommitsToMerge(step: NextStep): boolean {
+  const steps: readonly Omit<NextStep, "repositories" | "leftAlone">[] = repositoriesOf(step).length > 0 ? withCommits(repositoriesOf(step)) : [step];
+  return steps.some(
+    (r) => r.branch !== null && r.branch !== r.mainBranch && (r.state === "unmerged" || (r.state === "uncommitted" && (r.aheadOfMain ?? 0) > 0)),
+  );
+}
+
+/** Whether the message of `action` asks the agent for a merge that Automatic can follow. A squash leaves no commit to look for. */
+export function asksToMerge(action: Pick<NextStepSend, "id">): boolean {
+  return action.id === "merge" || action.id === "commitMerge";
+}
+
 /** The files from before the session in each of `steps`, for the agent to leave alone. */
 function repositoryFilesToLeave(steps: readonly RepositoryStep[]): string {
   return steps

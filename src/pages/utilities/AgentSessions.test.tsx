@@ -21,6 +21,7 @@ import { agentInPicker, choose, chooseAgent, chooseEffort, chooseModel, openMode
 import { agentSetup } from "../../test/agentSetup";
 import { hook, NO_REPOSITORY, scannedGit, sshSetting, untrustedFolder } from "../../test/folderTrust";
 import { refreshPlugins } from "../../plugins/usePlugin";
+import { detailOf, link, moveOffer, projectStatuses, task, TRACKER } from "../../plugins/tasks/fixtures";
 
 const SESSION_ID = "0e3f5a52-6d7a-4a43-9c3c-0b3a8f1f2c11";
 const RUN_ID = "7c1d2e3f-0a1b-4c5d-8e9f-a0b1c2d3e4f5";
@@ -147,6 +148,33 @@ describe("AgentSessions", () => {
     expect(await shownWith({})).toBe(true);
     expect(await shownWith({ archived: true })).toBe(true);
     expect(await shownWith({ project: "key-other" })).toBe(true);
+  });
+
+  it("sends the mark of a merge request, with its tick, along with the message", async () => {
+    const offer = moveOffer();
+    mockInvoke(
+      railRoutes(
+        routes({
+          list_app_plugins: [{ id: "tasks", enabled: true }],
+          agent_session_list: [summary({ running: true, taskLink: link("SHOP-142") })],
+          agent_session_transcript: transcript.slice(0, 2),
+          agent_session_next_step: { state: "unmerged", folder: "/work/app", inWorktree: true, branch: "fix/x", mainBranch: "main", aheadOfMain: 1 },
+          agent_session_prompt: "sent",
+          read_project_task_tracker: TRACKER,
+          read_project_task: detailOf(task("SHOP-142", "started")),
+          project_task_statuses: projectStatuses(),
+          task_move_offer: offer,
+          session_task_moves: [],
+        }),
+      ),
+    );
+    await refreshPlugins();
+    render(page());
+    fireEvent.click(await screen.findByText("Fix the build"));
+    expect(await screen.findByRole("checkbox", { name: /^Also move SHOP-142/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Merge to main" }));
+    await waitFor(() => expect(callsTo("agent_session_prompt")).toHaveLength(1));
+    expect(callsTo("agent_session_prompt")[0][1]).toMatchObject({ mergePress: { moveTask: offer.moveTask } });
   });
 
   it("leaves read-only projects out of the All sessions form, as a project's own area refuses them", async () => {

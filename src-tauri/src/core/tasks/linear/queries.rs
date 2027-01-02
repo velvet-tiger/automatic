@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::core::integrations::{KeyOwner, NamedId};
 use crate::core::tasks::agent_text::without_hidden;
 use crate::core::tasks::types::{
-    ProjectStatuses, ReadAt, Task, TaskAssignee, TaskComment, TaskCycle, TaskDetail, TaskList, TaskPriority,
+    ReadAt, Task, TaskAssignee, TaskComment, TaskCycle, TaskDetail, TaskList, TaskPriority,
     TaskStanding, TaskStatus, TaskStatusKind, TeamStatus, TeamStatuses,
 };
 
@@ -380,7 +380,7 @@ impl TeamNode {
         let review = self.git_automation_states.nodes.into_iter().find_map(|rule| {
             (rule.event == "review" && rule.target_branch.is_none()).then_some(rule.state?.id)
         });
-        Some(TeamStatuses { id: self.id, name: self.name, statuses: in_order(self.states.nodes), review })
+        Some(TeamStatuses { id: self.id, name: without_hidden(&self.name), statuses: in_order(self.states.nodes), review })
     }
 }
 
@@ -397,11 +397,11 @@ pub(super) struct ProjectStatusesData {
 impl ProjectStatusesData {
     /// The project's teams. `Ok(None)` when the project is not there, and
     /// `Err` when a team has more statuses than can be read.
-    pub(super) fn into_statuses(self) -> Result<Option<ProjectStatuses>, ()> {
+    pub(super) fn into_statuses(self) -> Result<Option<(Vec<TeamStatuses>, bool)>, ()> {
         let Some(source) = self.source.nodes.into_iter().next() else { return Ok(None) };
         let more = source.teams.page_info.has_next_page;
         let teams: Option<Vec<_>> = source.teams.nodes.into_iter().map(TeamNode::into_statuses).collect();
-        teams.map(|teams| Some(ProjectStatuses { teams, more })).ok_or(())
+        teams.map(|teams| Some((teams, more))).ok_or(())
     }
 }
 
