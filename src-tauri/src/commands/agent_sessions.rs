@@ -1379,7 +1379,9 @@ const SWITCH_STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(15
 
 /// Move a running session to another agent CLI or plan, with the model and
 /// effort in `model` and `effort`. `plan` is the plan of `agent`; `None`
-/// is its Default plan. The permission mode carries over. The new CLI
+/// is its Default plan. The permission mode carries over, or when the new
+/// agent does not offer it, changes as [`PermissionMode::for_new_session`]
+/// says, with a notice in the chat. The new CLI
 /// starts fresh in the same folder and transcript; the user's next message
 /// carries the conversation so far to it.
 ///
@@ -1422,8 +1424,11 @@ pub async fn agent_session_switch_agent(
     .map_err(|e| format!("could not check the agent: {}", e))??;
 
     let _starting = stop_to_start_again(&sessions, &session_id).await?;
-    let changed = SessionEvent::AgentChanged { agent: kind, plan, model: choice.model, effort: choice.effort };
-    launch(&app, &sessions, record, None, vec![changed]).await
+    let mut notices = vec![SessionEvent::AgentChanged { agent: kind, plan, model: choice.model, effort: choice.effort }];
+    if record.permission_mode != old.permission_mode {
+        notices.push(SessionEvent::ModeChanged { mode: record.permission_mode, next_turn: false });
+    }
+    launch(&app, &sessions, record, None, notices).await
 }
 
 /// Stop session `session_id` to start it again in another way. Hold the
@@ -1445,8 +1450,8 @@ fn refuse_orchestrator_run(record: &SessionRecord) -> Result<(), String> {
     Ok(())
 }
 
-/// `old` moved to `kind` on `plan`: a new CLI session, the new choice, and
-/// the conversation still to hand over.
+/// `old` moved to `kind` on `plan`: a new CLI session, the new choice, a
+/// permission mode `kind` offers, and the conversation still to hand over.
 fn switched_record(old: &SessionRecord, kind: AgentKind, plan: Option<String>, choice: &ModelChoice) -> SessionRecord {
     SessionRecord {
         agent: kind,
@@ -1454,6 +1459,7 @@ fn switched_record(old: &SessionRecord, kind: AgentKind, plan: Option<String>, c
         agent_session_id: None,
         model: choice.model.clone(),
         effort: choice.effort.clone(),
+        permission_mode: PermissionMode::for_new_session(kind, old.permission_mode),
         handover_pending: true,
         ..old.clone()
     }
@@ -4349,6 +4355,14 @@ esac
         assert_eq!(switched.choice(), choice);
         assert!(switched.handover_pending);
         assert_eq!((switched.permission_mode, switched.title.as_deref()), (PermissionMode::Auto, Some("Fix the build")));
+    }
+
+    #[test]
+    fn a_switch_to_an_agent_without_the_mode_uses_one_it_offers() {
+        let cursor = switched_record(&claude_record(), AgentKind::Cursor, None, &ModelChoice::default());
+        assert_eq!(cursor.permission_mode, PermissionMode::ReadOnly, "Cursor has no Auto mode");
+        let back = switched_record(&cursor, AgentKind::Claude, None, &ModelChoice::default());
+        assert_eq!(back.permission_mode, PermissionMode::Ask, "Claude has no Read only mode");
     }
 
     #[test]

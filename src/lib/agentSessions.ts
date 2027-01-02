@@ -2283,7 +2283,8 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * Start a session in `project`'s folder, or in `worktree` when given.
  * `project` is a local_key or name. `choice` sets the model and effort;
  * null parts keep the CLI's own. `permissionMode` sets how much the agent
- * asks before it acts. `plan` is the agent's plan; null is its Default plan.
+ * asks before it acts; one `agent` does not offer changes as {@link modeFor} says.
+ * `plan` is the agent's plan; null is its Default plan.
  * `labels.title` names the session instead of its first message, and
  * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
  * `labels.taskLink` is the tracker task it is for.
@@ -2312,7 +2313,7 @@ export function startSession(
     plan,
     model: choice.model,
     effort: choice.effort,
-    permissionMode,
+    permissionMode: modeFor(agent, permissionMode),
     worktree,
     title: labels.title ?? null,
     externalRef: labels.externalRef ?? null,
@@ -3176,7 +3177,7 @@ export function stopConfirmingContextResend(): void {
 const DRAFT_TEXT_KEY = "automatic.agentSessions.draft";
 const DRAFT_FILES_KEY = "automatic.agentSessions.draftFiles";
 
-/** A message the user started in a new chat and has not sent. */
+/** A message the user started and has not sent. */
 export interface Draft {
   text: string;
   /** Absolute paths of the attached files. */
@@ -3185,8 +3186,14 @@ export interface Draft {
 
 export const EMPTY_DRAFT: Draft = { text: "", files: [] };
 
+/** The key an open session's unsent message is saved under, apart from the new-chat messages, which use the project. */
+export function sessionDraftKey(sessionId: string): string {
+  return `session:${sessionId}`;
+}
+
 /**
- * The unsent new-chat message for `project` (a local_key or name).
+ * The unsent new-chat message for `project` (a local_key or name), or an
+ * open session's for its {@link sessionDraftKey}.
  *
  * The text is kept in localStorage, so it survives a restart. The files are
  * kept in sessionStorage, which lasts as long as this run of the app. That
@@ -3226,7 +3233,7 @@ function savedDraftFiles(project: string): string[] {
   return [];
 }
 
-/** Remember the unsent new-chat message for `project`. An empty one is forgotten. */
+/** Remember the unsent message {@link savedDraft} reads for `project`. An empty one is forgotten. */
 export function saveDraft(project: string, draft: Draft): void {
   const textKey = `${DRAFT_TEXT_KEY}.${project}`;
   const filesKey = `${DRAFT_FILES_KEY}.${project}`;

@@ -1,3 +1,4 @@
+import { invokeMock, mockInvoke, resetInvokeMock } from "../test/tauriMock";
 import { beforeEach, describe, expect, it } from "vitest";
 import { agentSetup } from "../test/agentSetup";
 import { orchestratorFixture, sessionFixture } from "../test/agentMapFixtures";
@@ -18,6 +19,7 @@ import {
   defaultModeFor,
   holdsMessage,
   modeFor,
+  startSession,
   modeNoteFor,
   modesFor,
   queueMessage,
@@ -2610,6 +2612,15 @@ describe("Cursor", () => {
     expect(modeFor("cursor", "auto")).toBe("readOnly");
     expect(modeFor("cursor", "plan")).toBe("plan");
     expect(modeFor("claude", "readOnly")).toBe("ask");
+  });
+
+  it("starts in a mode the agent offers when the wanted one is not", async () => {
+    resetInvokeMock();
+    mockInvoke({ agent_session_start: "session-1" });
+    await startSession("p", "cursor", undefined, "auto");
+    await startSession("p", "claude", undefined, "auto");
+    const modes = invokeMock.mock.calls.map(([, args]) => (args as Record<string, unknown>).permissionMode);
+    expect(modes).toEqual(["readOnly", "auto"]);
   });
 
   it("tells the New session form that Cursor cannot ask before edits", () => {
