@@ -184,8 +184,7 @@ describe("nextStepActions", () => {
     const merge = choices?.[1]?.message;
     expect(merge).toContain(`Commit this session's changes in the worktree ${WORKTREE} on fix/scroll.`);
     expect(merge).toContain("Then merge fix/scroll into main.");
-    expect(merge).toContain(`delete the worktree ${WORKTREE} and the branch fix/scroll`);
-    expect(merge).toContain("If it has any, keep the worktree and the branch");
+    expect(merge).not.toContain("delete");
     const pr = choices?.[2]?.message;
     expect(pr).toContain("Then push fix/scroll and open a pull request from fix/scroll into main");
     expect(pr).toContain("stop after the commit and tell me why");
@@ -261,11 +260,11 @@ describe("nextStepActions", () => {
     }
   });
 
-  it("offers merge first for unmerged commits, and deletes the worktree after", () => {
+  it("offers merge first for unmerged commits, and leaves the worktree alone", () => {
     const actions = nextStepActions(step());
     expect(first(actions)).toMatchObject({ id: "merge", label: "Merge to main" });
     expect(message(first(actions))).toContain("Merge fix/scroll into main");
-    expect(message(first(actions))).toContain(`delete the worktree ${WORKTREE}`);
+    expect(message(first(actions))).not.toContain("delete");
     expect(actions?.actions.map((a) => [a.id, a.label])).toEqual([
       ["merge", "Merge to main"],
       ["explain", "Explain changes"],
@@ -293,8 +292,7 @@ describe("nextStepActions", () => {
     expect(choices?.[0]?.message).toBe(message(merge));
     const squash = choices?.[1]?.message;
     expect(squash).toContain("Squash-merge fix/scroll into main as one commit");
-    expect(squash).toContain(`delete the worktree ${WORKTREE} and the branch fix/scroll`);
-    expect(squash).toContain("confirm that main has its changes before you force-delete it");
+    expect(squash).not.toContain("delete");
   });
 
   it("does not ask to delete anything after a squash merge in the project folder", () => {

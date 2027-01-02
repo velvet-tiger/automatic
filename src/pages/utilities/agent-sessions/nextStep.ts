@@ -353,17 +353,12 @@ function deleteWorktreeMessage(step: NextStep, branch: string, reason: string): 
  * and its menu also offers a squash merge.
  */
 function mergeAction(step: NextStep, branch: string, main: string): NextStepSend {
-  const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
   const merge = mergeRequest(step);
   const squash: NextStepSend = {
     id: "squash",
     label: "Squash and merge",
     kind: "send",
-    message:
-      `Squash-merge ${branch} into ${main} as one commit, with a message that sums up the branch's commits.` +
-      (step.inWorktree
-        ? `${cleanUp} Git will not see a squashed branch as merged, so confirm that ${main} has its changes before you force-delete it.`
-        : ""),
+    message: `Squash-merge ${branch} into ${main} as one commit, with a message that sums up the branch's commits.`,
   };
   return { ...merge, label: `Merge to ${main}`, choices: [merge, squash] };
 }
@@ -371,17 +366,17 @@ function mergeAction(step: NextStep, branch: string, main: string): NextStepSend
 /**
  * The plain "Merge" request to the agent for `step`'s branch, with a merge
  * commit. The Next Step bar, the rail and the chat's git cards all send it.
+ * It leaves the worktree alone: deleting one is a separate button.
  */
 export function mergeRequest(step: NextStep): NextStepSend {
   if (repositoriesOf(step).length > 0) return mergeEachRequest(withCommits(repositoriesOf(step)));
   const branch = step.branch ?? "the current branch";
   const main = step.mainBranch ?? "main";
-  const cleanUp = step.inWorktree ? ` Then delete the worktree ${step.folder} and the branch ${branch}.` : "";
   return {
     id: "merge",
     label: "Merge",
     kind: "send",
-    message: `Merge ${branch} into ${main}.${cleanUp}`,
+    message: `Merge ${branch} into ${main}.`,
   };
 }
 
@@ -554,18 +549,11 @@ function commitAction(step: NextStep, branch: string, main: string): NextStepSen
   const commit = commitRequest(step);
   if (step.branch === null || step.branch === step.mainBranch) return commit;
 
-  // Files from before the session stay uncommitted, so deleting the
-  // worktree unchecked would lose them.
-  const cleanUp = step.inWorktree
-    ? ` Then delete the worktree ${step.folder} and the branch ${branch}. ` +
-      "First check that the worktree has no uncommitted or untracked files. " +
-      "If it has any, keep the worktree and the branch, and tell me which files are left."
-    : "";
   const commitAndMerge: NextStepSend = {
     id: "commitMerge",
     label: `Commit and merge to ${main}`,
     kind: "send",
-    message: `${commitFirst} Then merge ${branch} into ${main}.${cleanUp}${leave}`,
+    message: `${commitFirst} Then merge ${branch} into ${main}.${leave}`,
   };
   const commitAndPr: NextStepSend = {
     id: "commitPr",

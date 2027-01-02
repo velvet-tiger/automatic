@@ -94,10 +94,8 @@ describe("commitRequest", () => {
 });
 
 describe("mergeRequest", () => {
-  it("merges the branch, runs the checks, and deletes a worktree after", () => {
-    expect(mergeRequest(step).message).toBe(
-      `Merge session/s1 into main. Then delete the worktree ${step.folder} and the branch session/s1.`,
-    );
+  it("asks only for the merge, with or without a worktree", () => {
+    expect(mergeRequest(step).message).toBe("Merge session/s1 into main.");
     expect(mergeRequest({ ...step, inWorktree: false }).message).toBe("Merge session/s1 into main.");
   });
 });
