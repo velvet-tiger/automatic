@@ -405,7 +405,7 @@ describe("Next Step bar with the Git plugin on", () => {
     const ask = within(panel).getByRole("button", { name: "Ask the agent instead" });
     expect(ask.className).toContain("underline");
     fireEvent.click(ask);
-    expect(onSend).toHaveBeenCalledWith(`Merge session/s1 into main. Then delete the worktree ${WORKTREE} and the branch session/s1.`, []);
+    expect(onSend).toHaveBeenCalledWith("Merge session/s1 into main.", []);
   });
 
   it("keeps sending messages for a worktree the agent made itself", async () => {
