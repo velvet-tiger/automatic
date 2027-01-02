@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use super::events::{is_format_or_separator, GitStopReason, SessionEvent, SessionGitAction};
 use super::queued_merge::{conflict_event, MergeWait, QueueStep, QueuedBranch, WaitScope};
 use super::set_merge::{conflict_files, RepositoryWork};
+use super::task_move_log::MoveTask;
 use crate::orchestrators::untrusted::fence_as;
 
 /// How long a runner waits before it tries a blocked item again.
@@ -51,6 +52,10 @@ pub struct QueueItem {
     /// before this existed has none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archive_after: bool,
+    /// The ticked box that changes the status of the session's task once all
+    /// of its branch is merged. A queue saved before this existed has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_task: Option<MoveTask>,
     /// The work in each repository, for a session that works on several and
     /// merges them together. `work` is then the first of them. Empty for any
     /// other session, and in a queue saved before this existed.
@@ -246,13 +251,12 @@ impl SessionMergeQueue {
     }
 
     /// Add `item` at the end of `project`'s queue. A session that is in it
-    /// already keeps its place: the same work, with the same choice to
-    /// archive, changes nothing, and anything else replaces the old. Returns
+    /// already keeps its place: the same work, with the same choices, changes nothing, and anything else replaces the old. Returns
     /// whether the queue changed.
     pub fn add(&self, project: &str, item: QueueItem) -> Result<bool, String> {
         let _guard = self.lock();
         self.change(project, |items| match items.iter_mut().find(|i| i.session_id == item.session_id) {
-            Some(queued) if queued.same_work(&item) && queued.archive_after == item.archive_after => {}
+            Some(queued) if queued.same_work(&item) && queued.archive_after == item.archive_after && queued.move_task == item.move_task => {}
             Some(queued) => *queued = item,
             None => items.push(item),
         })
@@ -451,6 +455,18 @@ pub trait QueueWork: Send + Sync + 'static {
     /// chat: the merge stands either way.
     fn archive(&self, session_id: &str) -> impl Future<Output = ()> + Send;
 
+    /// Session `session_id` has nothing left to merge, after a merge that
+    /// recorded `events`. Its task may get another status, which `tick`, the
+    /// box of the queued item, can ask for. When `archives`, [`Self::archive`]
+    /// follows, so this waits for what has to be read before the worktree can
+    /// go. It never waits for the tracker.
+    fn work_merged(&self, session_id: &str, events: &[SessionEvent], tick: Option<MoveTask>, archives: bool) -> impl Future<Output = ()> + Send;
+
+    /// As [`Self::work_merged`], when the save that takes the item out of the
+    /// queue failed, or it had left already. Its box changes nothing then, and
+    /// the session says so. Returns at once.
+    fn box_unused(&self, session_id: &str, tick: MoveTask);
+
     /// Tell the windows the project's queue changed.
     fn changed(&self);
 }
@@ -607,12 +623,20 @@ async fn finish_step<W: QueueWork>(
     if !queue.claim(project, item)? {
         return Ok(());
     }
-    for event in events {
-        work.record(&item.session_id, event).await;
+    for event in &events {
+        work.record(&item.session_id, event.clone()).await;
     }
     let settled = queue.settle(project, item, conflicts);
     work.changed();
-    let archive_after = settled?.is_some_and(|left| left.archive_after);
+    match (&settled, &item.move_task) {
+        (Ok(Some(left)), _) if merged => {
+            work.work_merged(&item.session_id, &events, left.move_task.clone(), left.archive_after).await;
+        }
+        (_, Some(tick)) if merged => work.box_unused(&item.session_id, tick.clone()),
+        _ => {}
+    }
+    let left = settled?;
+    let archive_after = left.is_some_and(|left| left.archive_after);
     if merged && archive_after && !queue.holds(project, &item.session_id)? {
         work.archive(&item.session_id).await;
     }

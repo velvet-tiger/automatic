@@ -1,7 +1,7 @@
-//! Linear, read with a personal API key.
+//! Linear, used with a personal API key.
 //!
 //! - `client` sends the requests and turns every failure into a `TaskError`.
-//! - `queries` holds the fixed queries and maps the answers.
+//! - `queries` holds the fixed requests and maps the answers.
 //! - `rate_limit` works out how long to wait and remembers it.
 
 mod client;
@@ -9,6 +9,9 @@ mod queries;
 mod rate_limit;
 
 pub use client::{LinearClient, LinearProjects};
+pub(crate) use client::Reached;
+#[cfg(test)]
+pub(crate) use client::MAX_READ_AGE;
 
 use serde::Serialize;
 

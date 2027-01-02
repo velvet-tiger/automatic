@@ -45,7 +45,7 @@ async fn set_task(sessions: &SessionRegistry, session_id: &str, task_link: Optio
         return Ok(());
     }
     let mark = sessions.try_mark_starting(session_id).ok_or(STARTING)?;
-    change_saved_record(session_id, move |record| SessionRecord { task_link, ..record }).await?;
+    change_saved_record(session_id, move |record| record.linked_to(task_link, &chrono::Utc::now().to_rfc3339())).await?;
     drop(mark);
     // A session that started meanwhile can hold an older copy of its record,
     // and would save it over this.

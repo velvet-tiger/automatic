@@ -316,15 +316,17 @@ Scripts (`src-tauri/src/plugins/scripts/`, `src/plugins/scripts/`) lists the com
 
 ## Tasks
 
-The Tasks plugin adds a **Tasks** area to each project. It shows the project's Linear tasks in a list or a table, and does not change them. A session can be linked to one task, and its agent can then read that task. The plugin is off by default. While it is off, nothing is read from Linear.
+The Tasks plugin adds a **Tasks** area to each project. It shows the project's Linear tasks in a list or a table, and can change their status. A session can be linked to one task, and its agent can then read that task. The plugin is off by default. While it is off, nothing is read from Linear or sent to it.
 
 **Where the code is**
 
-- `src-tauri/src/core/tasks/`: the reads, and which Linear project a project uses.
+- `src-tauri/src/core/tasks/`: the reads, and which Linear project a project uses. `status_rules.rs` has the rules for a status change, and `status_change.rs` makes one.
 - `src-tauri/src/core/integrations/api_keys.rs`: the accounts and their keys.
 - `src-tauri/src/agent_sessions/task_links.rs`: links between sessions and tasks, and the linked task for an agent.
 - `src-tauri/src/agent_sessions/session_work.rs`: whether a session's work is merged.
 - `src-tauri/src/commands/session_tasks.rs`: the commands for both.
+- `src-tauri/src/agent_sessions/task_moves.rs`: status changes when a session starts, opens a pull request or merges. `task_move_log.rs` beside it is what the transcript keeps, and `task_press.rs` reads git for the Merge button.
+- `src-tauri/src/commands/task_status.rs`: the commands for status changes, and the calls from the three events.
 - `src/plugins/tasks/`: the screens. `tasksStore.ts` decides when to read. `sessionLogic.ts` holds the rules for tasks and their sessions. `taskLinks.ts` changes links and holds the one change that Undo takes back.
 - `src/pages/utilities/agent-sessions/rail/TaskPanel.tsx`: the Task panel in a session. `chips.tsx` beside it has the chip.
 - `src/components/integrations/LinearKeys.tsx`: adding, replacing and removing a key.
@@ -398,6 +400,60 @@ Known limits. This list may not be complete, because git does not record which s
 - One reply is at most 40,000 bytes. The newest comments are kept, and the reply says what was cut.
 - A failed read gives a fixed sentence. It never repeats the tracker's answer, a key or a path.
 - After a keychain failure, agents do not read with that account until the user's own read works. Each session can read 60 times an hour.
+
+### Changing a task's status
+
+The user can set a status by hand. Three events can also move a linked task: a session starts for it, the session's pull request opens, or its work merges. A whole team sees the result, so every doubt ends without a change. No agent tool changes a status.
+
+**Settings.** Each project has Offer (the default), Always or Never, and a target for each event: the default status, no change, or one status for each team. They are in `status_updates`, beside the tracker in this machine's registry pointer, and never read from the repository. Another account removes them. Settings this version cannot read stop every change.
+
+| Event | Default status |
+|---|---|
+| Session starts | The first status of the kind started |
+| Pull request opens | The status of the team's own Linear rule for a review, for all branches. Without one, no change |
+| Work merges | The first status of the kind completed |
+
+**Every change**
+
+- It reads the task right before it writes, and sends nothing when that read is over 10 seconds old. It holds a lock for the task from the read to the end.
+- It never sends twice. When the answer is unclear, it reads the task to find out. When that does not settle it, the change stays "unconfirmed" until the user tries again. Trying again reads first. When it finds that Automatic's own change had arrived, the change is done and can be undone. It asks instead of writing when the user never saw the status, or when other open work they did not accept holds the task back.
+- `set_status` in `linear/queries.rs` is the only mutation. It sends a task id and a status id.
+
+**A change by an event**
+
+- It only moves a task forward, by the kind of its status and its order in the team. Names are never compared. A done, canceled or archived task stays where it is.
+- With Offer, it happens only when the user ticked the box of that button. For a pull request, which has no button, the session asks. A draft waits until it is ready for review.
+- Another linked session whose work is not known to be merged makes the box start unticked, and stops Always. For a merge, work the session itself has left does the same.
+- It happens once for each session and task, and for a merge once for each merge. `taskStatusUpdated` in the transcript records each step, with ids and the names of statuses only. "Sending" is saved and read back before the write, so a restart never sends again.
+- A pull request counts only when it was opened, or marked ready, after the link was made and the settings were last changed.
+- Undo puts the old status back while the task still has the one Automatic set. There is no time limit.
+
+**What counts as a merge.** A merge Automatic made and recorded, by its own button or the merge queue, that names a new commit. Or a press of the bar's Merge button, which asks the agent to merge. `session_work.rs` and a next step of merged never change a status alone.
+
+A press is saved with the commits that were not in the main branch yet, and the name of that branch for each. Nothing is saved when there were none. The session saves it right after its own message, and only when it takes that message, so no later message is taken for it. The task moves once every one of those commits, in every repository, is in the history of the branch named there. A change of the merge branch setting or of the branch checked out does not change that. A press without a name, or whose branch is gone, moves nothing. That is read from the main checkout, so it works after the worktree and the branch are gone. It is checked after each turn of the session, each time the next step is read, and once after the app starts. A press stops counting when:
+
+- the user presses Merge again, with or without the tick
+- any other message goes to the agent, except one Automatic, a pause or the session's own queue sends
+- Automatic makes a merge of its own, or one of its merges stops
+- an orchestrator starts to merge the session's branch
+- the link, the project or the settings change
+- 24 hours pass.
+
+Commits made after the press hold it until they are merged too. `isWaiting` from `session_task_moves` says whether a press still counts. Its step stays `pressed` when it does not.
+
+**A ticked box that changes nothing** leaves a skipped or failed step in the session, with the reason. This covers settings that refuse the change, git that cannot be read at the press, and a merge that Automatic cannot prove is its own, such as one from just before the app closed. After an unproven merge the user can try again. Without a tick, the transcript says nothing.
+
+**A change by hand** can go in any direction, also out of done or canceled. It changes nothing when the task no longer has the status the screen showed, and says so. Undo is the same command with the two statuses swapped.
+
+Known limits:
+
+- A change someone makes in the gap between the read and the write is overwritten. Linear has no way to change a task only while it is as it was read.
+- Two running copies of the app do not share the lock.
+- Pull requests are seen only while the Pull Requests plugin is on and its list refreshes.
+- Squash merges do not move a task. Nor does a merge after a typed message, by an orchestrator, or on GitHub, also with Always.
+- A box ticked beside "Commit and merge", when the session has no commits yet, is not kept, and the session does not say so.
+- A ticked box is not answered when the session's task link is removed before the change.
+- An older version of the app skips `taskStatusUpdated` and shows the rest of the session. When it saves a session, it drops the time of the link, and that session's pull request then moves nothing until the task is linked again.
 
 ## Dev Servers: agent sessions
 

@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use super::task_status::MergePress;
+use crate::agent_sessions::task_move_log::MoveTask;
 use crate::agent_sessions::archive_retention::{ArchiveFiles, RetentionPreview};
 use crate::agent_sessions::attachments::{self, OfferedFiles};
 use crate::agent_sessions::choice::{self, ModelChoice, ModelOption};
@@ -820,7 +822,8 @@ pub async fn agent_session_default_choice(project: String, agent: String, plan: 
 /// request review; session lists show it before the title. `work_type` is the
 /// id of the work type whose instructions the session gets; `None` adds
 /// none, not even the user's own for General. `task_link`, when given, is the
-/// tracker task the session is for.
+/// tracker task the session is for. `move_task`, when given, is the ticked box
+/// that changes the task's status once the session runs.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_session_start(
@@ -838,6 +841,7 @@ pub async fn agent_session_start(
     external_ref: Option<String>,
     work_type: Option<String>,
     task_link: Option<TaskLink>,
+    move_task: Option<MoveTask>,
 ) -> Result<String, String> {
     let kind = AgentKind::parse(&agent)?;
     let choice = ModelChoice { model, effort };
@@ -874,6 +878,7 @@ pub async fn agent_session_start(
         None => (project_dir, None),
     };
     let id = uuid::Uuid::new_v4().to_string();
+    let for_task = task_link.is_some();
     let new = NewSession {
         id: id.clone(),
         agent: kind,
@@ -891,6 +896,9 @@ pub async fn agent_session_start(
         task_link,
     };
     launch(&app, &sessions, new.record().await?, None, Vec::new()).await?;
+    if for_task {
+        super::task_status::session_started(&app, &id, move_task);
+    }
     Ok(id)
 }
 
@@ -959,7 +967,8 @@ impl NewSession {
         record.external_ref = self.external_ref;
         record.work_type = self.work_type;
         record.requested_by = self.requested_by;
-        record.task_link = self.task_link;
+        let started_at = record.started_at.clone();
+        record = record.linked_to(self.task_link, &started_at);
         record.repositories = match (&self.worktree, self.repositories) {
             (None, found) if found.is_empty() => {
                 let (folder, project) = (self.folder.clone(), self.project.clone());
@@ -2150,7 +2159,15 @@ fn observed_sink(app: AppHandle, record: &SessionRecord, sink: registry::EventSi
         app.state::<Hub>().observe(&origin, &event);
         super::session_merge_queue::session_moved_on(&app, &origin.project, session_id, &event);
         let signal = super::queues::signal_of(&event);
+        let turn_ended = matches!(event, SessionEvent::TurnEnded { .. });
+        let press = matches!(event, SessionEvent::TaskStatusUpdated(_)).then(|| event.clone());
         sink(session_id, event);
+        if let Some(event) = press {
+            super::task_status::event_saved(&app, session_id, &event);
+        }
+        if turn_ended {
+            super::task_status::check_press(&app, session_id);
+        }
         if let Some(signal) = signal {
             super::queues::session_moved_on(&app, session_id, signal);
         }
@@ -3129,14 +3146,17 @@ const PROMPT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(20
 /// Fails, with no copies left behind, when the session does not take the
 /// message. Returns [`PromptStatus::Pending`] when the session has not
 /// answered in time: the message may still arrive, so it must not be
-/// offered for sending again.
+/// offered for sending again. `merge_press` says that the message is the one
+/// of the Next Step bar's Merge button, and whether its task box was ticked.
 #[tauri::command]
 pub async fn agent_session_prompt(
+    app: AppHandle,
     sessions: State<'_, SessionRegistry>,
     offered: State<'_, OfferedFiles>,
     session_id: String,
     text: String,
     attachments: Vec<String>,
+    merge_press: Option<MergePress>,
 ) -> Result<PromptStatus, String> {
     // Attached files alone make a message.
     if text.trim().is_empty() && attachments.is_empty() {
@@ -3177,6 +3197,15 @@ pub async fn agent_session_prompt(
             reply: Some(reply),
             origin: None,
         },
+    };
+    // Before the message, so the commits are the ones the user saw.
+    let press = match merge_press {
+        Some(press) => super::task_status::merge_pressed(&app, &session_id, press).await,
+        None => None,
+    };
+    let command = match press {
+        Some(press) => SessionCommand::MergePress { message: Box::new(command), press: Box::new(press) },
+        None => command,
     };
     send_prompt(&sessions, &session_id, command, taken, &attachments).await
 }
@@ -3647,6 +3676,7 @@ pub async fn agent_session_next_step(
         Ok(false) => {}
         Err(e) => eprintln!("[automatic] could not save the work state of agent session {}: {}", record.id, e),
     }
+    super::task_status::check_press(&app, &record.id);
     Ok(step)
 }
 
@@ -3755,6 +3785,7 @@ pub async fn agent_session_sweep_complete(
     if archived_any {
         announce_sessions_changed(&app);
     }
+    super::task_status::check_all_presses(&app);
     Ok(())
 }
 

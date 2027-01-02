@@ -44,6 +44,7 @@ use crate::core::git_ops::write::{CancelFlag, WriteRepo};
 use crate::core::git_ops::GitRepo;
 use crate::agent_sessions::events::SessionGitAction;
 use crate::agent_sessions::session_git::{self, GitCheckout};
+use crate::agent_sessions::task_move_log::MoveTask;
 use crate::agent_sessions::set_merge::{self, RepositoryMerge, RepositoryWork};
 use crate::agent_sessions::transcript::TranscriptStore;
 use crate::agent_sessions::trust::{FolderTrust, TrustStore};
@@ -1008,12 +1009,15 @@ const NO_SET: &str = "This session does not have a worktree of several repositor
 /// Merge every repository of `session` at the commits `work` names, which
 /// [`git_session_merge_set_preview`] returned. Nothing is merged when one
 /// cannot. The reply says what became of each, and so does the chat.
+/// `move_task`, when given, is the ticked box that changes the status of the
+/// session's task once nothing is left to merge.
 #[tauri::command]
 pub async fn git_session_merge_set(
     app: tauri::AppHandle,
     project: String,
     session: String,
     work: Vec<RepositoryWork>,
+    move_task: Option<MoveTask>,
 ) -> Result<Vec<RepositoryMerge>, String> {
     let (key, id) = (project.clone(), session.clone());
     let merged = run_write(&key, move |cancel| {
@@ -1026,8 +1030,11 @@ pub async fn git_session_merge_set(
         Ok(merged) => {
             // `None` only when the claim refuses, and this one never does.
             let merged = merged.ok_or("The merge did not start.")?;
-            for event in merged.events {
-                super::agent_sessions::record_in_session(&app, &id, event).await;
+            for event in &merged.events {
+                super::agent_sessions::record_in_session(&app, &id, event.clone()).await;
+            }
+            if merged.all_merged {
+                super::task_status::work_merged(&app, &id, &merged.events, move_task);
             }
             Ok(merged.repositories)
         }
@@ -1061,7 +1068,8 @@ pub async fn git_session_merge_preview(project: String, session: String) -> Resu
 /// Merge `session`'s branch, still at `branch_head`, into the main branch,
 /// still at `main_head`, in the folder the main branch is checked out in.
 /// That folder needs its own git trust. The session's chat records a
-/// finished merge.
+/// finished merge. `move_task`, when given, is the ticked box that changes
+/// the status of the session's task then.
 #[tauri::command]
 pub async fn git_session_merge(
     app: tauri::AppHandle,
@@ -1069,6 +1077,7 @@ pub async fn git_session_merge(
     session: String,
     branch_head: String,
     main_head: String,
+    move_task: Option<MoveTask>,
 ) -> Result<IntegrateOutcome, String> {
     let store = TrustStore::default_location()?;
     let key = project.clone();
@@ -1080,7 +1089,8 @@ pub async fn git_session_merge(
     .await;
     match merged {
         Ok(merged) => {
-            super::agent_sessions::record_in_session(&app, &id, merged.event).await;
+            super::agent_sessions::record_in_session(&app, &id, merged.event.clone()).await;
+            super::task_status::work_merged(&app, &id, &[merged.event], move_task);
             Ok(merged.outcome)
         }
         Err(e) => {

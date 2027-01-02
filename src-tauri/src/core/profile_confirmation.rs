@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::project_registry::RegistryEntry;
 use super::remote_sources::fold_name;
-use super::tasks::{StoredTaskTracker, TaskTracker};
+use super::tasks::{StoredTaskTracker, TaskError, TaskTracker};
 use super::*;
 
 // ── Profile confirmation ─────────────────────────────────────────────────────
@@ -868,6 +868,25 @@ pub(crate) fn store_task_tracker(ident: &str, tracker: Option<&TaskTracker>) -> 
         }
     })?;
     merged
+}
+
+/// Replace the task tracker the registry pointer of `ident` holds with what
+/// `edit` makes of it, in one step. Nothing is written when `edit` fails.
+/// Returns what was written.
+pub(crate) fn edit_stored_task_tracker(
+    ident: &str,
+    edit: impl FnOnce(Option<&StoredTaskTracker>) -> Result<StoredTaskTracker, TaskError>,
+) -> Result<StoredTaskTracker, TaskError> {
+    let mut edited = None;
+    edit_decisions(ident, |decisions| {
+        let next = edit(decisions.task_tracker.as_ref());
+        if let Ok(next) = &next {
+            decisions.task_tracker = Some(next.clone());
+        }
+        edited = Some(next);
+    })
+    .map_err(TaskError::failed)?;
+    edited.unwrap_or_else(|| Err(TaskError::failed("The project's settings were not changed.")))
 }
 
 /// The task tracker the registry pointer of `ident` holds. The project's

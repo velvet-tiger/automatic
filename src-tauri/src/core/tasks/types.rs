@@ -30,6 +30,76 @@ pub struct TaskStatus {
     pub recognized: bool,
 }
 
+/// One status of a team, in the order work goes through them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TeamStatus {
+    #[serde(flatten)]
+    pub status: TaskStatus,
+    /// Where it comes in the flow of work: a higher one is further on. Two
+    /// statuses the tracker gives the same place have the same number.
+    pub order: u32,
+    /// Whether a task can be moved here. The tracker keeps some statuses to
+    /// itself, such as the one for duplicates.
+    pub selectable: bool,
+}
+
+/// A team's statuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TeamStatuses {
+    pub id: String,
+    pub name: String,
+    /// In the order of the work.
+    pub statuses: Vec<TeamStatus>,
+    /// The id of the status the team itself moves a task to when its pull
+    /// request is up for review. `None` when it has no such rule.
+    pub review: Option<String>,
+}
+
+impl TeamStatuses {
+    pub fn find(&self, id: &str) -> Option<&TeamStatus> {
+        self.statuses.iter().find(|found| found.status.id == id)
+    }
+}
+
+/// The statuses of each team in the tracker's project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectStatuses {
+    pub teams: Vec<TeamStatuses>,
+    /// Whether the project has more teams than `teams` holds.
+    pub more: bool,
+}
+
+/// What a write needs to know about a task, read right before it.
+#[derive(Debug, Clone)]
+pub struct TaskStanding {
+    pub task_id: String,
+    pub archived: bool,
+    pub status: TaskStatus,
+    pub team: TeamStatuses,
+    /// When the read was started. A write refuses one that is too old.
+    pub(crate) read_at: ReadAt,
+}
+
+/// When a read was started, on two clocks: the steady one stops while the
+/// computer sleeps, and the other can be set back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadAt {
+    pub(crate) steady: std::time::Instant,
+    pub(crate) wall: std::time::SystemTime,
+}
+
+impl ReadAt {
+    pub(crate) fn now() -> Self {
+        Self { steady: std::time::Instant::now(), wall: std::time::SystemTime::now() }
+    }
+
+    /// Whether either clock says that more than `age` went by. A wall clock
+    /// that went back says nothing of the age, so that counts as older.
+    pub(crate) fn is_older_than(&self, age: std::time::Duration) -> bool {
+        self.steady.elapsed() > age || self.wall.elapsed().map_or(true, |passed| passed > age)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskPriority {

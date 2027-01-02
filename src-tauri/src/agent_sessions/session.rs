@@ -20,6 +20,7 @@ use super::mode::PermissionMode;
 use super::next_step::NextStepState;
 use super::pause::{while_paused, WhilePaused, PAUSED_TEXT};
 use super::retry::{RetryTimer, CARRY_ON, RETRY_DELAYS};
+use super::task_move_log::TaskMove;
 
 /// What a protocol wants done after handling an input: events for the GUI
 /// and messages for the CLI, in order.
@@ -92,6 +93,11 @@ pub enum SessionCommand {
         reply: Option<PromptReply>,
         origin: Option<PromptOrigin>,
     },
+    /// `message`, a prompt of the user, sent with the Next Step bar's Merge
+    /// button. `press` is recorded right after that prompt, in the same go,
+    /// and not at all when the session does not take the message. So a later
+    /// message can never be taken for the one of the press.
+    MergePress { message: Box<SessionCommand>, press: Box<TaskMove> },
     Cancel,
     RespondPermission { request_id: String, option_id: String },
     /// `answers` is `None` when the user skipped the question. `origin` and
@@ -421,6 +427,10 @@ where
                     eprintln!("[automatic] agent session: dropped a message about a queue that was read too late");
                     continue;
                 }
+                let (command, press) = match command {
+                    Some(SessionCommand::MergePress { message, press }) => (Some(*message), Some(press)),
+                    command => (command, None),
+                };
                 let command = if retries.paused() {
                     match settle_while_paused(command) {
                         Unsettled::Command(command) => command,
@@ -495,10 +505,16 @@ where
                         let _ = reply.send(());
                         continue;
                     }
+                    // Taken apart above, and never one inside another.
+                    Some(SessionCommand::MergePress { .. }) => Err("This is not a message".into()),
                     Some(SessionCommand::Stop) | None => return SessionEnd::Stopped,
                 };
                 let step = step.unwrap_or_else(|message| Step::event(SessionEvent::Error { message }));
+                let taken_prompt = matches!(step.events.first(), Some(SessionEvent::UserPrompt { .. }));
                 let applied = apply(step, &mut retries, &outbox, &emit);
+                if let (Ok(()), true, Some(press)) = (&applied, taken_prompt, press) {
+                    emit(SessionEvent::TaskStatusUpdated(press));
+                }
                 confirm_prompt(taken, &applied);
                 if let Err(end) = applied {
                     return end;
@@ -1178,6 +1194,38 @@ mod tests {
         drop(theirs);
         let events = events.lock().unwrap().clone();
         (answer.await.unwrap(), events)
+    }
+
+    #[tokio::test]
+    async fn a_press_is_saved_right_after_its_own_message_and_only_when_that_is_taken() {
+        let press = || {
+            let link = serde_json::from_value(serde_json::json!({ "tracker": "linear", "account": "a", "taskId": "t1", "key": "SHOP-1" })).unwrap();
+            use super::super::task_move_log::MoveStep;
+            Box::new(TaskMove::new("p".into(), crate::core::tasks::MoveTrigger::Merge, link, MoveStep::Pressed))
+        };
+        let is_press = |event: &SessionEvent| matches!(event, SessionEvent::TaskStatusUpdated(entry) if entry.id == "p");
+        for (protocol, taken) in [(ClaudeProtocol::new(), true), (ClaudeProtocol::leaving_allow_all(), false)] {
+            let (ours, _theirs) = duplex(64 * 1024);
+            let (read, write) = split(ours);
+            let (commands, receiver) = mpsc::channel(4);
+            // The caller stopped waiting, as after `PromptStatus::Pending`.
+            let (message, answer) = text_from("Merge", None);
+            drop(answer);
+            commands.send(SessionCommand::MergePress { message: Box::new(message), press: press() }).await.unwrap();
+            let (typed, _answer) = text_from("Something else", None);
+            commands.send(typed).await.unwrap();
+            commands.send(SessionCommand::Stop).await.unwrap();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&events);
+            run_session(protocol, read, write, receiver, move |e| seen.lock().unwrap().push(e)).await;
+            let events = events.lock().unwrap();
+            let at = events.iter().position(is_press);
+            assert_eq!(at.is_some(), taken, "{events:?}");
+            if let Some(at) = at {
+                let prompts = |events: &[SessionEvent]| events.iter().filter(|e| matches!(e, SessionEvent::UserPrompt { .. })).count();
+                assert_eq!((prompts(&events[..at]), prompts(&events[at..])), (1, 1), "{events:?}");
+            }
+        }
     }
 
     fn copy_in(dir: &std::path::Path) -> Attachment {

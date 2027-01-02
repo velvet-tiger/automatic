@@ -276,6 +276,13 @@ describe("applyEvent", () => {
     expect(LIST_CHANGING_EVENTS.has("taskLinkChanged")).toBe(true);
   });
 
+  it("leaves the conversation alone when a task's status changes", () => {
+    const before = replay([{ type: "userPrompt", text: "codeword?" }]);
+    const link = { tracker: "linear", account: "a1", taskId: "t1", key: "SHOP-142" };
+    const change = { type: "taskStatusUpdated" as const, id: "m1", trigger: "merge" as const, link, step: "done" as const, atMs: 1 };
+    expect(replay([change], before)).toEqual(before);
+  });
+
   it("joins streamed chunks into one reply and keeps thoughts apart", () => {
     const view = replay(
       [

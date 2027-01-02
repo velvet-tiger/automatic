@@ -544,6 +544,13 @@ impl SessionControl for AppControl {
         Box::pin(async move { sessions_cmd::stop_before_change(&self.sessions(), &session_id).await })
     }
 
+    fn merge_starts(&self, session_id: String) -> Pending<'_, ()> {
+        Box::pin(async move {
+            super::task_status::others_merge(&self.app, &session_id).await;
+            Ok(())
+        })
+    }
+
     fn archive_worker(&self, session_id: String) -> Pending<'_, ()> {
         Box::pin(async move {
             sessions_cmd::set_archived(&self.app, &self.sessions(), &session_id, true, ArchiveSource::Orchestrator).await
