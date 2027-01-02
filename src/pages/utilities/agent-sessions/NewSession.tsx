@@ -59,6 +59,7 @@ import {
 } from "../../../lib/agentSessions";
 import { appendToMessage } from "../../../lib/contextRail";
 import { DraftTask } from "../../../plugins/tasks/DraftTask";
+import { useMoveOffer } from "../../../plugins/tasks/useMoveOffer";
 import { firstMessage } from "../../../plugins/tasks/sessionLogic";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { useSessionDefaultsSettled, useSessionStartLayers } from "../../../lib/sessionDefaultsSetting";
@@ -408,6 +409,17 @@ export default function NewSession({
   }, [taskIsStale]);
   const startingTask = task !== null && !taskIsStale && task.project === chosenProject ? task : null;
 
+  // While the session starts, the box stays as the user left it.
+  const moveBox = useMoveOffer({
+    project: startingTask?.project ?? "",
+    sessionId: null,
+    link: startingTask?.link ?? null,
+    trigger: "start",
+    enabled: startingTask !== null,
+    paused: busy || review !== null || setFolders !== null,
+  });
+  const startMove = useRef(moveBox.moveTask);
+
   /** Projects whose kept files were checked since this screen opened. */
   const checkedFiles = useRef(new Set<string>());
   useEffect(() => {
@@ -653,7 +665,7 @@ export default function NewSession({
   const startAndSend = async (wt: SessionWorktree | null, message: string, set: SessionSet | null = null) => {
     const files = attachments.map((a) => a.path);
     const id = await step("start", () =>
-      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan, { taskLink: startingTask?.link }, workType.id, set),
+      startSession(chosenProject, agent, choice, mode, wt && { folder: wt.folder, branch: wt.branch, startBranch: wt.startBranch ?? null }, plan, { taskLink: startingTask?.link, moveTask: startMove.current }, workType.id, set),
     );
     update((p, now) => finishStep(p, "start", now));
     const problems: string[] = [];
@@ -743,6 +755,8 @@ export default function NewSession({
   /** Send `message`, the text typed so far unless given, showing each start-up step. */
   const send = (message: string = text.trim()) => {
     cancelled.current = false;
+    // The box as the user pressed Start, whatever is read while the steps run.
+    startMove.current = moveBox.moveTask;
     setProgress(newStartProgress(Date.now()));
     return run(async () => {
       const files = attachments.map((a) => a.path);
@@ -944,7 +958,7 @@ export default function NewSession({
           {error && <Problem tone="danger">{error}</Problem>}
 
           <div>
-            {startingTask && <DraftTask projectKey={startingTask.project} link={startingTask.link} disabled={locked} onRemove={dropTask} />}
+            {startingTask && <DraftTask projectKey={startingTask.project} link={startingTask.link} disabled={locked} box={moveBox} onRemove={dropTask} />}
             <Composer
               value={text}
               onChange={setText}

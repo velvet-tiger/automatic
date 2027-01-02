@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { cycleLabel, nextSort, PRIORITY_LABEL, sortTasks, type TaskColumn, type TaskGroup, type TaskSort } from "./logic";
 import type { SessionSummary } from "../../lib/agentSessions";
-import { PriorityIcon, ROW_OFF, ROW_ON, SECTION_LABEL, StatusIcon } from "./parts";
+import { PriorityIcon, ROW_OFF, ROW_ON, SECTION_LABEL } from "./parts";
 import { LinkToTask, LooseState, LooseTitle, RowWork, useLooseSessions, type TaskWork } from "./SessionRows";
+import { StatusPicker } from "./StatusPicker";
 import type { TaskList } from "./types";
 
 /** A column with no `by` cannot be sorted. */
@@ -17,8 +18,14 @@ const COLUMNS: { by: TaskColumn | null; label: string; width: string }[] = [
   { by: "cycle", label: "Cycle", width: "w-[100px]" },
 ];
 
+/** A press on a control inside a row must not open the task too. */
+function keepFromRow(e: MouseEvent) {
+  if (e.target instanceof Element && e.target.closest("button, [role=listbox]") !== null) e.stopPropagation();
+}
+
 /** The Table layout: every task as a row, in groups. A press on a heading sorts inside each group. */
 export function TaskTable({
+  projectKey,
   groups,
   opened,
   onOpen,
@@ -26,6 +33,7 @@ export function TaskTable({
   loose,
   list,
 }: {
+  projectKey: string;
   groups: readonly TaskGroup[];
   opened: string | null;
   onOpen: (id: string) => void;
@@ -80,14 +88,10 @@ export function TaskTable({
                   {task.title}
                 </button>
               </td>
-              <td className="px-2">
-                <span className="flex items-center gap-1.5">
-                  <StatusIcon status={task.status} />
-                  <span className="truncate">{task.status.name}</span>
-                </span>
+              <td className="px-2" onClick={keepFromRow}>
+                <StatusPicker projectKey={projectKey} task={task} />
               </td>
-              {/* A press on a session's own button must not open the task too. */}
-              <td className="px-2" onClick={(e) => e.target instanceof Element && e.target.closest("button") !== null && e.stopPropagation()}>
+              <td className="px-2" onClick={keepFromRow}>
                 {work !== null && <RowWork task={task} work={work} />}
               </td>
               <td className="px-2">

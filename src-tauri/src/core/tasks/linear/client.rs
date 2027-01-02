@@ -22,7 +22,7 @@ use super::INTEGRATION;
 use crate::core::integrations::{load_account_key, ApiKey, KeyOwner, NamedId};
 use crate::core::run_blocking;
 use crate::core::tasks::types::{
-    ProjectStatuses, ReadAt, TaskDetail, TaskError, TaskErrorKind, TaskList, TaskStanding,
+    ReadAt, TaskDetail, TaskError, TaskErrorKind, TaskList, TaskStanding, TeamStatuses,
 };
 
 /// The only address a key is sent to.
@@ -137,8 +137,9 @@ impl LinearClient {
         })
     }
 
-    /// The statuses of every team of the Linear project `project`.
-    pub(crate) async fn project_statuses(&self, account: &str, project: &str) -> Result<ProjectStatuses, TaskError> {
+    /// The statuses of every team of the Linear project `project`, and
+    /// whether it has more teams than these.
+    pub(crate) async fn project_statuses(&self, account: &str, project: &str) -> Result<(Vec<TeamStatuses>, bool), TaskError> {
         let data: ProjectStatusesData = self.read(account, &queries::project_statuses(project)).await?;
         data.into_statuses().map_err(|()| too_many_statuses())?.ok_or_else(|| {
             TaskError::new(

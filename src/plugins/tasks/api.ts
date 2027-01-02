@@ -1,12 +1,17 @@
 /** The task commands, with every failure as a `TaskError`. */
 
 import { invoke } from "@tauri-apps/api/core";
-import type { TaskLink } from "../../lib/agentSessions";
+import type { TaskLink, TaskMoveTrigger } from "../../lib/agentSessions";
 import type {
   KeyAccount,
   KeyAccounts,
   LinearProjects,
+  MoveOffer,
+  PickedStatus,
+  ProjectStatuses,
   RemovedKeyAccount,
+  ShownMove,
+  StatusUpdates,
   TaskDetail,
   TaskError,
   TaskErrorKind,
@@ -80,3 +85,38 @@ export const compareTasks = (project: string, account: string, tasks: readonly T
 /** Link a session to a task in place of any other, or unlink it with null. Rejects with the engine's sentence. */
 export const setSessionTask = (sessionId: string, taskLink: TaskLink | null) =>
   invoke<void>("agent_session_set_task", { sessionId, taskLink });
+
+// ── Changing a status ────────────────────────────────────────────────────────
+
+const badReply = (): TaskError => ({ kind: "bad_reply", message: "Automatic could not read the team's statuses.", retry_at: null });
+
+/** The statuses of each team in the project's tracker project. Reads the tracker. */
+export async function readProjectStatuses(project: string): Promise<ProjectStatuses> {
+  const found = await call<ProjectStatuses | undefined>("project_task_statuses", { project });
+  if (!Array.isArray(found?.teams)) throw badReply();
+  return found;
+}
+
+/** Null without a tracker. Rejects with `unreadable_settings` when this version cannot use what is saved. */
+export const readStatusSettings = (project: string) => call<StatusUpdates | null>("read_task_status_settings", { project });
+export const saveStatusSettings = (project: string, settings: StatusUpdates) =>
+  call<StatusUpdates>("save_task_status_settings", { project, settings });
+/** `shownStatusId` is the status on screen: when the task has another by now, nothing changes. */
+export const setTaskStatus = (project: string, taskId: string, statusId: string, shownStatusId: string) =>
+  call<PickedStatus>("set_task_status", { project, taskId, statusId, shownStatusId });
+/** What the box beside a button needs, or null when the button changes no status. Reads the tracker and git. */
+export const readMoveOffer = async (project: string, sessionId: string | null, taskLink: TaskLink, trigger: TaskMoveTrigger) =>
+  (await call<MoveOffer | null | undefined>("task_move_offer", { project, sessionId, taskLink, trigger })) ?? null;
+
+/** The changes of the status of a session's task, in the order they began. Reads the transcript only. */
+export async function readSessionMoves(sessionId: string): Promise<ShownMove[]> {
+  const found = await invoke<ShownMove[] | undefined>("session_task_moves", { sessionId });
+  if (!Array.isArray(found)) throw new Error("The session's task changes are not a list.");
+  return found;
+}
+
+/** These three reject with the code of a reason. What came of one is a later step of the change. */
+export const answerMove = (sessionId: string, moveId: string, accept: boolean) =>
+  invoke<void>("answer_task_move_offer", { sessionId, moveId, accept });
+export const retryMove = (sessionId: string, moveId: string) => invoke<void>("retry_task_move", { sessionId, moveId });
+export const undoMove = (sessionId: string, moveId: string) => invoke<void>("undo_task_move", { sessionId, moveId });

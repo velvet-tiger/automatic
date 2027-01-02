@@ -2,7 +2,8 @@
 
 import { relativeTime } from "../../pages/workspace/projects/helpers";
 import { isTaskKey } from "./sessionLogic";
-import type { Task, TaskComment, TaskDetail, TaskErrorKind, TaskList, TaskPriority, TaskStatusKind } from "./types";
+import type { KnownStatuses } from "./tasksStore";
+import type { ProjectTeam, Task, TaskComment, TaskDetail, TaskErrorKind, TaskList, TaskPriority, TaskStatusKind } from "./types";
 
 export type TaskView = "mine" | "cycle" | "open";
 
@@ -26,6 +27,8 @@ const GROUPS: readonly { kind: TaskStatusKind; title: string }[] = [
   { kind: "done", title: "Done" },
   { kind: "canceled", title: "Canceled" },
 ];
+
+export const KIND_TITLES = Object.fromEntries(GROUPS.map(({ kind, title }) => [kind, title])) as Readonly<Record<TaskStatusKind, string>>;
 
 const PRIORITY_RANK: Readonly<Record<TaskPriority, number>> = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 };
 
@@ -75,6 +78,31 @@ export function taskGroups(
   return groups.filter((group) => group.tasks.length > 0);
 }
 
+/**
+ * The tasks of the Board, highest priority first. Unlike the groups it holds
+ * finished tasks too. Canceled ones show only while the user searches, or
+ * when they are out of step. Those show whatever the view.
+ */
+export function boardTasks(tasks: readonly Task[], view: TaskView, search: string, outOfStep: { has: (id: string) => boolean }): Task[] {
+  const canceled = search.trim() !== "";
+  return tasks
+    .filter((task) => matchesSearch(`${task.key} ${task.title}`, search))
+    .filter((task) => outOfStep.has(task.id) || (inView(task, view) && (canceled || task.status.kind !== "canceled")))
+    .sort(byPriority);
+}
+
+/**
+ * The team whose statuses hold the one of `task`, or why it is not known.
+ * The engine gives the order and the targets. Nothing is guessed from a name.
+ */
+export function teamOf(task: Task, { result, error }: KnownStatuses): { team: ProjectTeam; why: null } | { team: null; why: string } {
+  const team = result?.teams.find((found) => found.statuses.some((status) => status.id === task.status.id));
+  if (team !== undefined) return { team, why: null };
+  if (result === null) return { team: null, why: error === null ? "Reading the team's statuses…" : `The status cannot be changed here. ${error.message}` };
+  if (result.more) return { team: null, why: "This project has more teams than Automatic reads, so this task's status can only be changed in Linear." };
+  return { team: null, why: "Automatic does not know this status's team. Refresh, or change it in Linear." };
+}
+
 /** Whether `text` holds what the user typed. An empty search matches all. */
 export function matchesSearch(text: string, search: string): boolean {
   return text.toLowerCase().includes(search.trim().toLowerCase());
@@ -103,14 +131,16 @@ export function tasksToLink(tasks: readonly Task[], search: string): Task[] {
 }
 
 /** Which tasks the list leaves out. The counts come from the list, because the caps belong to the engine. */
-export function moreTasksNotices(list: TaskList, search: string): string[] {
+export function moreTasksNotices(list: TaskList, search: string, board = false): string[] {
   const finished = list.tasks.filter(isFinished).length;
   const open = list.tasks.length - finished;
   const notices: string[] = [];
   if (list.more_open) {
     notices.push(`Linear has more open tasks than the ${open} read here, so some may be missing.`);
   }
-  if (list.more_closed && search.trim() !== "") {
+  if (list.more_closed && board) {
+    notices.push(`Only the ${finished} most recently updated finished tasks are shown.`);
+  } else if (list.more_closed && search.trim() !== "") {
     notices.push(`Only the ${finished} most recently updated finished tasks are searched.`);
   }
   return notices;

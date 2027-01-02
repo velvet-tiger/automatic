@@ -7,13 +7,16 @@ import { isWebUrl, openExternalUrl } from "../../lib/externalLinks";
 import SessionDot from "../../pages/utilities/agent-sessions/SessionDot";
 import { BOX, SECTION_LABEL, SMALL_BUTTON } from "./parts";
 import { isTaskKey, linkTo, outOfStepWords, sessionsOfTask, sessionTitle, sessionWords } from "./sessionLogic";
+import { changeStatus } from "./statusChanges";
+import { useMergedTarget } from "./StatusPicker";
 import { useLinkChange } from "./taskLinks";
 import { TaskPicker } from "./TaskPicker";
-import type { Comparison } from "./tasksStore";
+import { isChanging, type Comparison } from "./tasksStore";
 import type { OutOfStep, Task, TaskList, TaskTracker } from "./types";
 
 /** What the task screens know of the project's sessions, and what they can do with them. */
 export interface TaskWork {
+  projectKey: string;
   tracker: TaskTracker;
   /** The project's sessions, archived ones included. */
   sessions: readonly SessionSummary[];
@@ -39,12 +42,7 @@ export function FixButton({ task, found, work }: { task: Task; found: OutOfStep;
   const { openSession, startSession } = work;
   switch (found.reason) {
     case "merged":
-      return isWebUrl(task.url) ? (
-        <button type="button" className={SMALL_BUTTON} aria-label={`Open ${task.key} in Linear`} onClick={() => void openExternalUrl(task.url)}>
-          <ArrowUpRight size={11} aria-hidden="true" />
-          Open in Linear
-        </button>
-      ) : null;
+      return <MoveMerged task={task} projectKey={work.projectKey} />;
     case "no_session":
       return startSession && isTaskKey(task.key) ? (
         <button type="button" className={SMALL_BUTTON} aria-label={`Start session for ${task.key}`} onClick={() => startSession(linkTo(task, work.tracker))}>
@@ -61,6 +59,31 @@ export function FixButton({ task, found, work }: { task: Task; found: OutOfStep;
       ) : null;
     }
   }
+}
+
+/** Moves a merged task by hand to where the engine says. Until that is known, it opens the task in the tracker. */
+export function MoveMerged({ task, projectKey }: { task: Task; projectKey: string }) {
+  const to = useMergedTarget(projectKey, task);
+  if (to !== null) {
+    return (
+      <button
+        type="button"
+        className={SMALL_BUTTON}
+        aria-label={`Move ${task.key} to ${to.name}`}
+        title={`Move to ${to.name}`}
+        disabled={isChanging(task.id)}
+        onClick={() => void changeStatus(projectKey, task, to)}
+      >
+        <span className="max-w-32 truncate">Move to {to.name}</span>
+      </button>
+    );
+  }
+  return isWebUrl(task.url) ? (
+    <button type="button" className={SMALL_BUTTON} aria-label={`Open ${task.key} in Linear`} onClick={() => void openExternalUrl(task.url)}>
+      <ArrowUpRight size={11} aria-hidden="true" />
+      Open in Linear
+    </button>
+  ) : null;
 }
 
 /** Whether a task's row has anything to say about its sessions. */

@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
+import type { SessionSummary } from "../../lib/agentSessions";
 import { toTaskError } from "./api";
 import { BOX, BUTTON, PRIMARY_BUTTON, SECTION_LABEL } from "./parts";
 import { ProjectPicker } from "./ProjectPicker";
+import { StatusSettings } from "./StatusSettings";
+import { TaskChanges } from "./TaskChanges";
 import { chooseTracker } from "./tasksStore";
 import type { KeyAccount, NamedId, TaskError, TaskTracker } from "./types";
 import { useLinearAccounts } from "./useLinearAccounts";
@@ -20,6 +23,7 @@ export function TaskSetup({
   projectName,
   tracker,
   problem,
+  sessions = null,
   onDone,
   onOpenIntegrations,
 }: {
@@ -27,6 +31,8 @@ export function TaskSetup({
   projectName: string;
   tracker: TaskTracker | null;
   problem: TaskError | null;
+  /** The project's sessions, or null while they are not known. */
+  sessions?: readonly SessionSummary[] | null;
   onDone?: () => void;
   onOpenIntegrations: () => void;
 }) {
@@ -73,7 +79,7 @@ export function TaskSetup({
             {existing ? "Task settings" : `Where are the tasks for ${projectName}?`}
           </h2>
           <p className="text-[13px] text-text-muted">
-            Automatic shows this project's tasks here. They stay in Linear, and Automatic does not change them.
+            Automatic shows this project's tasks here. They stay in Linear. Automatic changes only their status, when you ask or as you choose here.
           </p>
         </header>
         {problem !== null && <Problem error={problem} />}
@@ -138,6 +144,14 @@ export function TaskSetup({
             {chosen !== null && <p className="text-[12px] text-text-base">Chosen: {chosen.name}</p>}
             <ProjectPicker key={account.id} account={account.id} chosen={chosen} onChoose={chooseProject} />
           </section>
+        )}
+
+        {/* They belong to the saved tracker, so they go while another one is chosen in the form. */}
+        {tracker !== null && account?.id === tracker.account && chosen?.id === tracker.project.id && (
+          <>
+            <StatusSettings projectKey={projectKey} />
+            {sessions !== null && <TaskChanges projectKey={projectKey} sessions={sessions} />}
+          </>
         )}
 
         {saveError !== null && <Problem error={saveError} />}

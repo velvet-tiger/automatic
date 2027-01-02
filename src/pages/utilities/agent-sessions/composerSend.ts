@@ -4,6 +4,7 @@ import {
   isCompactCommand,
   PROMPT_PENDING_NOTICE,
   type AgentId,
+  type MergePress,
   type PromptStatus,
 } from "../../../lib/agentSessions";
 import { EMPTY_BANG_COMMAND, MULTILINE_BANG_COMMAND, parseBangCommand } from "../../../lib/terminal";
@@ -12,7 +13,7 @@ import { EMPTY_BANG_COMMAND, MULTILINE_BANG_COMMAND, parseBangCommand } from "..
 export interface ComposerSendDeps {
   /** The agent the session runs now. */
   agent: AgentId;
-  sendPrompt: (text: string, attachments: string[]) => Promise<PromptStatus>;
+  sendPrompt: (text: string, attachments: string[], press?: MergePress) => Promise<PromptStatus>;
   compact: () => Promise<PromptStatus>;
   /** Run `command` at once in a new terminal tab in the session's folder, resolving to why it could not start, or null.
    * Null when the app has no terminal panel. */
@@ -36,9 +37,10 @@ export function isAgentPrompt(text: string, attachmentCount: number): boolean {
  * Send a message from an open session's message box, or act on it:
  * `!command` runs in the session's terminal and `/compact` compacts the
  * conversation. Neither reaches the agent as a message. Returns true when
- * the message box should clear.
+ * the message box should clear. `press` marks one of Automatic's own requests
+ * to merge.
  */
-export async function sendFromComposer(text: string, attachments: string[], deps: ComposerSendDeps): Promise<boolean> {
+export async function sendFromComposer(text: string, attachments: string[], deps: ComposerSendDeps, press?: MergePress): Promise<boolean> {
   deps.setError(null);
   const bang = parseBangCommand(text, attachments.length);
   if (bang.kind === "empty" || bang.kind === "multiline") {
@@ -71,7 +73,7 @@ export async function sendFromComposer(text: string, attachments: string[], deps
     }
     // A pending message may still arrive, so it is not offered
     // for sending again.
-    if ((await deps.sendPrompt(text, attachments)) === "pending") {
+    if ((await (press === undefined ? deps.sendPrompt(text, attachments) : deps.sendPrompt(text, attachments, press))) === "pending") {
       deps.setError(PROMPT_PENDING_NOTICE);
     }
     return true;

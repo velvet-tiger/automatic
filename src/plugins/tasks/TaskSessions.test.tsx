@@ -8,7 +8,7 @@ import { deferred } from "../../test/integrationFixtures";
 import { sessionFixture } from "../../test/agentMapFixtures";
 import type { SessionSummary } from "../../lib/agentSessions";
 import { setUi2 } from "../../lib/ui2";
-import { detailOf, keyAccount, link, sessionLink, task, taskError, taskList, taskSessions, TRACKER } from "./fixtures";
+import { detailOf, keyAccount, link, projectStatuses, sessionLink, STATUS_NAMES, task, taskError, taskList, taskSessions, TRACKER } from "./fixtures";
 import { saveTaskLayout } from "./layoutSetting";
 import { requestShowTask } from "./showTask";
 import { forgetLastLink } from "./taskLinks";
@@ -57,6 +57,7 @@ function show(over: Record<string, InvokeRoute> = {}, sessions: Partial<AreaSess
     read_project_task: (args: InvokeArgs) => detailOf(TASKS.find((t) => t.id === args?.taskId)!),
     list_linear_key_accounts: { accounts: [keyAccount("acc-1")], damaged: [] },
     project_task_sessions: RESULT,
+    project_task_statuses: projectStatuses(),
     ...over,
   });
   const open = vi.fn<(id: string) => void>();
@@ -105,15 +106,20 @@ describe.each([
     const rows = group("Out of step");
     expect(rows.getByText("Merged")).toBeInTheDocument();
     expect(rows.getByText("No session")).toBeInTheDocument();
-    fireEvent.click(rows.getByRole("button", { name: "Open A-1 in Linear" }));
-    expect(openUrl).toHaveBeenCalledWith("https://linear.app/acme/issue/A-1");
+    expect(await rows.findByRole("button", { name: `Move A-1 to ${STATUS_NAMES.done}` })).toBeEnabled();
     fireEvent.click(rows.getByRole("button", { name: "Start session for A-2" }));
     expect(start).toHaveBeenCalledExactlyOnceWith(link("A-2"));
     fireEvent.click(rows.getByRole("button", { name: "Open session of A-3" }));
     expect(open).toHaveBeenCalledExactlyOnceWith("s3");
-    expect(screen.queryByText(/Move to/)).toBeNull();
     // No press on a row's own button opened the task as well.
     expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("opens a merged task in Linear while nothing says where it goes", async () => {
+    show({ project_task_statuses: fail(taskError("unreachable")) });
+    fireEvent.click(await screen.findByRole("button", { name: "Open A-1 in Linear" }));
+    expect(openUrl).toHaveBeenCalledWith("https://linear.app/acme/issue/A-1");
+    expect(screen.queryByText(/Move to/)).toBeNull();
   });
 
   it("names the day of a merge when it is known", async () => {

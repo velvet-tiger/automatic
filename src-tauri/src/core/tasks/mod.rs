@@ -35,9 +35,9 @@ pub use settings::{
     StoredTaskTracker, TaskTracker,
 };
 pub use status_change::{change_status, StatusChange, StatusLocks, Stopped};
-pub use status_rules::{check_event_move, check_picked, target_of, MoveReason, MoveTrigger};
+pub use status_rules::{check_event_move, check_picked, target_of, targets_of, MoveReason, MoveTrigger};
 pub use types::{
-    ProjectStatuses, TaskStanding, TeamStatus, TeamStatuses,
+    ProjectStatuses, ProjectTeam, TaskStanding, TeamStatus, TeamStatuses, TeamTargets,
     Task, TaskAssignee, TaskComment, TaskCycle, TaskDetail, TaskError, TaskErrorKind, TaskList,
     TaskPriority, TaskStatus, TaskStatusKind,
 };
@@ -61,10 +61,19 @@ pub async fn read_project_task(
     client.read_task(&account, task_id).await
 }
 
-/// The statuses of every team with tasks in the tracker's project of `ident`.
+/// The statuses of every team with tasks in the tracker's project of `ident`,
+/// with where the project's settings move them. Settings for status changes
+/// that cannot be read do not hide the statuses: they are needed to choose again.
 pub async fn project_statuses(client: &LinearClient, ident: &str) -> Result<ProjectStatuses, TaskError> {
     let TaskTracker::Linear { account, project } = chosen_tracker(ident)?;
-    client.project_statuses(&account, &project.id).await
+    let (teams, more) = client.project_statuses(&account, &project.id).await?;
+    let updates = match read_status_updates(ident) {
+        Ok(found) => found.map(|(_, updates)| updates),
+        Err(error) if error.kind == TaskErrorKind::UnreadableSettings => None,
+        Err(error) => return Err(error),
+    };
+    let with_targets = |team| ProjectTeam { targets: targets_of(&team, updates.as_ref()), team };
+    Ok(ProjectStatuses { teams: teams.into_iter().map(with_targets).collect(), more })
 }
 
 pub fn chosen_tracker(ident: &str) -> Result<TaskTracker, TaskError> {

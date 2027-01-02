@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::settings::{EventTarget, StatusUpdates};
-use super::types::{TaskErrorKind, TaskStanding, TaskStatusKind, TeamStatus, TeamStatuses};
+use super::types::{TaskErrorKind, TaskStanding, TaskStatusKind, TeamStatus, TeamStatuses, TeamTargets};
 
 /// What happened to a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -54,6 +54,8 @@ pub enum MoveReason {
     OwnWorkLeft,
     /// Git could not be read.
     WorkUnread,
+    /// The session had no commits to merge when the user pressed Merge.
+    NothingToMerge,
     // Failures.
     /// The tracker did not accept the key.
     KeyRefused,
@@ -131,6 +133,26 @@ pub fn target_of<'a>(
     Ok(found)
 }
 
+/// Where the tasks of `team` go. `updates` is `None` when the project's
+/// settings cannot be read, and then nothing says where a merged task goes.
+///
+/// The button on a merged task is a change by hand, so it is there whatever
+/// the mode is. A project that chose no status for a merge gets the default.
+pub fn targets_of(team: &TeamStatuses, updates: Option<&StatusUpdates>) -> TeamTargets {
+    let id = |trigger, chosen: &EventTarget| target_of(trigger, chosen, team).map(|found| found.status.id.clone());
+    let default = |trigger| id(trigger, &EventTarget::Default).ok();
+    let merged = updates.and_then(|updates| match id(MoveTrigger::Merge, &updates.on_merge) {
+        Err(MoveReason::NoChange) => default(MoveTrigger::Merge),
+        found => found.ok(),
+    });
+    TeamTargets {
+        default_start: default(MoveTrigger::Start),
+        default_pull_request: default(MoveTrigger::PullRequest),
+        default_merge: default(MoveTrigger::Merge),
+        merged,
+    }
+}
+
 /// Whether an event may move the task of `standing` to `target`: only
 /// forward, and never away from done or canceled.
 pub fn check_event_move(standing: &TaskStanding, target: &TeamStatus) -> Result<(), MoveReason> {
@@ -172,7 +194,7 @@ pub fn check_picked<'a>(standing: &'a TaskStanding, picked: &str, shown: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::tasks::TaskStatus;
+    use crate::core::tasks::{StatusUpdateMode, TaskStatus};
     use std::collections::BTreeMap;
     use TaskStatusKind::*;
 
@@ -258,6 +280,23 @@ mod tests {
         assert_eq!(of(&chosen("team", "gone")), Err(MoveReason::TargetGone));
         assert_eq!(of(&chosen("team", "7")), Err(MoveReason::TargetNotAllowed), "canceled");
         assert_eq!(of(&EventTarget::NoChange), Err(MoveReason::NoChange));
+    }
+
+    #[test]
+    fn a_merged_task_goes_where_the_project_chose_or_to_the_first_done_status() {
+        let team = team(&FLOW);
+        let merged = |mode, on_merge: EventTarget| targets_of(&team, Some(&StatusUpdates { mode, on_merge, ..Default::default() })).merged;
+        let chosen = |team: &str, status: &str| EventTarget::Statuses { by_team: BTreeMap::from([(team.into(), status.into())]) };
+        for mode in [StatusUpdateMode::Offer, StatusUpdateMode::Always, StatusUpdateMode::Never] {
+            assert_eq!(merged(mode, EventTarget::Default).as_deref(), Some("5"));
+            assert_eq!(merged(mode, EventTarget::NoChange).as_deref(), Some("5"));
+            assert_eq!(merged(mode, chosen("team", "6")).as_deref(), Some("6"));
+            assert_eq!(merged(mode, chosen("other", "6")).as_deref(), Some("5"));
+            assert_eq!(merged(mode, chosen("team", "gone")), None, "never another status than the chosen one");
+            assert_eq!(merged(mode, chosen("team", "7")), None);
+        }
+        let unread = targets_of(&team, None);
+        assert_eq!(unread, TeamTargets { default_start: Some("3".into()), default_merge: Some("5".into()), ..Default::default() });
     }
 
     #[test]

@@ -1102,8 +1102,24 @@ export interface TaskMove {
   to?: TaskStatusName;
   mergeCommit?: string;
   commits?: { repository?: string; commit: string; into?: string }[];
-  tick?: { taskId: string; statusId: string; evenIfOthersOpen?: boolean };
+  tick?: MoveTask;
   atMs: number;
+}
+
+/**
+ * A ticked box that changes the task's status: what the user saw. The engine
+ * makes it, and refuses one that no longer fits. Never build one in a screen.
+ */
+export interface MoveTask {
+  taskId: string;
+  statusId: string;
+  evenIfOthersOpen?: boolean;
+}
+
+/** Marks a message as one of Automatic's own requests to merge. Without it a merge never changes the task. */
+export interface MergePress {
+  /** The box beside the button, when it was ticked. */
+  moveTask?: MoveTask;
 }
 
 /** The tracker task a session is linked to. Mirrors `TaskLink` in
@@ -2287,7 +2303,8 @@ export function defaultWorktreeBranch(now: Date = new Date()): string {
  * `plan` is the agent's plan; null is its Default plan.
  * `labels.title` names the session instead of its first message, and
  * `labels.externalRef` names the work it is for, such as `owner/repo#12`.
- * `labels.taskLink` is the tracker task it is for.
+ * `labels.taskLink` is the tracker task it is for, and `labels.moveTask` the
+ * ticked box that changes its status.
  * `workType` is the id of the work type whose instructions the session gets;
  * null adds none, not even the user's own for General.
  * `set` starts it in a folder {@link createSessionSet} made, instead of `worktree`.
@@ -2300,7 +2317,7 @@ export function startSession(
   permissionMode: PermissionMode = DEFAULT_MODE,
   worktree: { folder: string; branch: string; startBranch?: string | null } | null = null,
   plan: string | null = null,
-  labels: { title?: string; externalRef?: string; taskLink?: TaskLink | null } = {},
+  labels: { title?: string; externalRef?: string; taskLink?: TaskLink | null; moveTask?: MoveTask } = {},
   workType: string | null = null,
   set: SessionSet | null = null,
 ): Promise<string> {
@@ -2318,6 +2335,7 @@ export function startSession(
     title: labels.title ?? null,
     externalRef: labels.externalRef ?? null,
     taskLink: labels.taskLink ?? null,
+    ...(labels.moveTask === undefined ? {} : { moveTask: labels.moveTask }),
     workType,
   });
 }
@@ -3260,10 +3278,11 @@ export function hasConversation(view: SessionView): boolean {
  * Send a message. `attachments` are absolute paths of files to attach,
  * each dropped on the window or picked with `pickAttachmentFiles`. The
  * backend copies them into the session's folder first, and refuses any
- * other path, links, folders and files that are too large.
+ * other path, links, folders and files that are too large. `mergePress` is
+ * for Automatic's own request to merge, and for no other message.
  */
-export function sendPrompt(sessionId: string, text: string, attachments: string[] = []): Promise<PromptStatus> {
-  return invoke<PromptStatus>("agent_session_prompt", { sessionId, text, attachments });
+export function sendPrompt(sessionId: string, text: string, attachments: string[] = [], mergePress?: MergePress): Promise<PromptStatus> {
+  return invoke<PromptStatus>("agent_session_prompt", { sessionId, text, attachments, ...(mergePress === undefined ? {} : { mergePress }) });
 }
 
 /**

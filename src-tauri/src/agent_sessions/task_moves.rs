@@ -26,7 +26,7 @@ use super::events::{GitStopReason, SessionEvent, SessionGitAction};
 use super::session_work::session_work;
 use super::task_links::{is_locked, note_failure, tasks_are_on};
 use super::task_move_log::{find_move, is_dealt_with, moves, pending_press, press_is_current, same_issue, same_task, unproven_merge, MoveStep, MoveTask, PressedCommit, TaskMove};
-use super::task_press::{are_merged, commits_to_merge, leftovers};
+use super::task_press::{are_merged, commits_to_merge, leftovers, ToMerge};
 use super::transcript::{SessionRecord, TranscriptStore};
 use crate::core::github::PullSummary;
 use crate::core::run_blocking;
@@ -941,8 +941,16 @@ fn read_press(session_id: &str, tick: Option<MoveTask>) -> Result<Result<Option<
         None if allowed.updates.mode == StatusUpdateMode::Offer => return Ok(Ok(None)),
         _ => {}
     }
-    let commits = commits_to_merge(&record, &project_of(&record)?)?;
-    Ok(Ok((!commits.is_empty()).then(|| TaskMove { commits, ..entry })))
+    let ToMerge { commits, unread } = commits_to_merge(&record, &project_of(&record)?)?;
+    if !commits.is_empty() {
+        return Ok(Ok(Some(TaskMove { commits, ..entry })));
+    }
+    if tick.is_none() {
+        return Ok(Ok(None));
+    }
+    // No commit can prove a later merge, so the box changes nothing.
+    let reason = if unread { MoveReason::WorkUnread } else { MoveReason::NothingToMerge };
+    Ok(Err(entry.next(MoveStep::Skipped).because(reason)))
 }
 
 /// The press in `events`, session `session_id`'s transcript, when it still

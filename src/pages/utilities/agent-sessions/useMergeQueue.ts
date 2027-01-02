@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { MoveTask } from "../../../lib/agentSessions";
 import { MERGE_QUEUE_EVENT, parseMergeQueue, placeInQueue, type QueuedSession, type QueuePlace } from "./mergeQueue";
 
 /** One session's side of its project's merge queue. */
@@ -13,8 +14,8 @@ export interface SessionMergeQueue {
   error: string | null;
   /** An add or a remove is running. */
   busy: boolean;
-  /** Adds the session. With `archiveAfter`, its chat is archived once its branch is merged. */
-  add: (archiveAfter: boolean) => void;
+  /** Adds the session. With `archiveAfter`, its chat is archived once its branch is merged. `moveTask` is the ticked box that moves its task then. */
+  add: (archiveAfter: boolean, moveTask?: MoveTask) => void;
   remove: () => void;
   /** Archives the chat of the queued session once its branch is merged. */
   archiveWhenDone: () => void;
@@ -99,8 +100,8 @@ export function useMergeQueue(project: string, sessionId: string, enabled: boole
     [read],
   );
   const add = useCallback(
-    (archiveAfter: boolean) =>
-      void change(() => invoke("session_merge_queue_add", { project, session: sessionId, archiveAfter })),
+    (archiveAfter: boolean, moveTask?: MoveTask) =>
+      void change(() => invoke("session_merge_queue_add", { project, session: sessionId, archiveAfter, ...(moveTask && { moveTask }) })),
     [change, project, sessionId],
   );
   const remove = useCallback(

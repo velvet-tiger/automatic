@@ -3,7 +3,8 @@ import { Loader2 } from "lucide-react";
 import { RepositoryResults } from "../../../workspace/projects/git/ChangesetView";
 import { useGitRead } from "../../../workspace/projects/git/useGitRead";
 import { useGitWrite } from "../../../workspace/projects/git/useGitWrite";
-import type { SessionGit } from "./SessionGit";
+import { PanelMoveBox, useOptionalTaskMoves } from "../task/PanelMoveBox";
+import type { SessionGit, SessionGitOrigin } from "./SessionGit";
 import { AskInstead, PLAIN, PRIMARY } from "./panelParts";
 import { mergeResults, mergeWork, parseRepositoryMerges, setMergeAskNote, type RepositoryMerge } from "./setMerge";
 
@@ -14,8 +15,9 @@ import { mergeResults, mergeWork, parseRepositoryMerges, setMergeAskNote, type R
  * the panel stays and says which repositories merged. Merge then tries
  * only the others again.
  */
-export function SetMergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?: (note: string | null) => void; onDone: () => void }) {
+export function SetMergePanel({ git, origin, onAsk, onDone }: { git: SessionGit; origin: SessionGitOrigin; onAsk?: (note: string | null) => void; onDone: () => void }) {
   const write = useGitWrite();
+  const moveTask = useOptionalTaskMoves()?.box?.moveTask;
   const [last, setLast] = useState<RepositoryMerge[] | null>(null);
   const read = useGitRead(
     "git_session_merge_set_preview",
@@ -31,7 +33,7 @@ export function SetMergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?:
 
   const merge = () =>
     void write
-      .run(`Merging ${work.map((w) => w.name).join(", ")}`, "git_session_merge_set", { work }, parseRepositoryMerges, { trustCheckedElsewhere: true })
+      .run(`Merging ${work.map((w) => w.name).join(", ")}`, "git_session_merge_set", { work, ...(moveTask && { moveTask }) }, parseRepositoryMerges, { trustCheckedElsewhere: true })
       .then((r) => {
         if (!r.ok) return;
         const merged = r.value.filter((m) => m.state === "merged").map((m) => m.name);
@@ -77,6 +79,7 @@ export function SetMergePanel({ git, onAsk, onDone }: { git: SessionGit; onAsk?:
           {uncommitted.join(", ")} {uncommitted.length === 1 ? "has" : "have"} changes that are not committed. They are not part of the merge.
         </p>
       )}
+      <PanelMoveBox origin={origin} />
       <div className="flex items-center gap-3">
         <AskInstead onAsk={onAsk === undefined ? undefined : () => onAsk(note)} prominent={note !== null} />
         <span className="flex-1" />

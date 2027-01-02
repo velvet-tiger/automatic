@@ -11,17 +11,20 @@
  */
 
 import { useCallback, useSyncExternalStore } from "react";
-import { compareTasks, listTasks, readTask, readTracker, removeKey, replaceKey, toTaskError, writeTracker } from "./api";
+import { compareTasks, listTasks, readProjectStatuses, readTask, readTracker, removeKey, replaceKey, toTaskError, writeTracker } from "./api";
 import { withUniqueTasks } from "./logic";
 import { factsOf, sameFacts } from "./sessionLogic";
 import type {
   KeyAccount,
+  ProjectStatuses,
   RemovedKeyAccount,
+  Task,
   TaskDetail,
   TaskError,
   TaskFacts,
   TaskList,
   TaskSessions,
+  TaskStatus,
   TaskTracker,
 } from "./types";
 
@@ -71,6 +74,17 @@ export interface Comparison {
 
 export const NO_COMPARISON: Comparison = { result: null, facts: [], at: null, loading: false, error: null };
 
+/** The statuses of the project's teams. */
+export interface KnownStatuses {
+  /** The last that were read, or null. A failed read keeps them. */
+  result: ProjectStatuses | null;
+  loading: boolean;
+  /** Why the last read failed, or was held. Null after one that worked. */
+  error: TaskError | null;
+}
+
+const NO_STATUSES: KnownStatuses = { result: null, loading: false, error: null };
+
 export interface ProjectTasks {
   tracker: TrackerState;
   /** Why the chosen tracker could not be read again. It stays in use, with its list, until a read says otherwise. */
@@ -85,8 +99,11 @@ export interface ProjectTasks {
   /** The tasks read for the sessions linked to them, by task id. Separate from `open`, which belongs to the Tasks area. */
   linked: Readonly<Record<string, OpenTask>>;
   comparison: Comparison;
+  statuses: KnownStatuses;
   /** Goes up when what the project reads changes, so a screen that shows it reads at once. */
   epoch: number;
+  /** Goes up when the tasks come from another Linear project, account or user. A change from before cannot be undone then. */
+  source: number;
 }
 
 const EMPTY: ProjectTasks = {
@@ -99,7 +116,9 @@ const EMPTY: ProjectTasks = {
   open: null,
   linked: {},
   comparison: NO_COMPARISON,
+  statuses: NO_STATUSES,
   epoch: 0,
+  source: 0,
 };
 
 interface Entry {
@@ -111,6 +130,12 @@ interface Entry {
   detailRun: number;
   /** When each task of `linked` was last asked for, in ms since the epoch. */
   linkedAt: Map<string, number>;
+  /** The tasks of `linked` that changed while they were read, so must be read once more. */
+  linkedAgain: Set<string>;
+  /** The running read of the statuses, which every caller shares. */
+  readingStatuses: Promise<void> | null;
+  /** The `version` the statuses were read at, or null. */
+  statusesAt: number | null;
   /** The running comparison, which every caller shares. */
   comparing: Promise<void> | null;
   /** Something changed while it ran, so it must run once more. */
@@ -139,6 +164,9 @@ function entryOf(key: string): Entry {
       running: null,
       detailRun: 0,
       linkedAt: new Map(),
+      linkedAgain: new Set(),
+      readingStatuses: null,
+      statusesAt: null,
       comparing: null,
       compareAgain: false,
     };
@@ -165,13 +193,16 @@ function startOver(entry: Entry, patch: Partial<ProjectTasks>): void {
   entry.comparing = null;
   entry.compareAgain = false;
   entry.linkedAt.clear();
-  const { linked, comparison } = entry.state;
+  entry.linkedAgain.clear();
+  entry.readingStatuses = null;
+  const { linked, comparison, statuses } = entry.state;
   change(entry, {
     loading: false,
     hold: null,
     epoch: entry.version,
     linked: Object.fromEntries(Object.entries(linked).map(([id, task]) => [id, { ...task, loading: false }])),
     comparison: { ...comparison, loading: false },
+    statuses: { ...statuses, loading: false },
     ...patch,
   });
 }
@@ -186,6 +217,8 @@ function adoptTracker(entry: Entry, tracker: TaskTracker | null): void {
     open: null,
     linked: {},
     comparison: NO_COMPARISON,
+    statuses: NO_STATUSES,
+    source: entry.state.source + 1,
   });
 }
 
@@ -210,6 +243,112 @@ function holdFor(error: TaskError): Hold | null {
 /** The hold that stops a read now. A rate limit whose time has passed does not. */
 function activeHold({ hold }: ProjectTasks): Hold | null {
   return hold?.kind === "rate" && hold.until <= Date.now() ? null : hold;
+}
+
+// ── Statuses the user changed ────────────────────────────────────────────────
+
+/**
+ * What is known of a task whose status was changed by hand, by task id, for
+ * every project that shows the task. Reads end in any order, so each one is
+ * judged by when it started.
+ */
+interface HeldStatus {
+  /** The status while a change runs. Null without one. */
+  changing: TaskStatus | null;
+  /** The newest status the tracker gave. It shows again when a change fails. */
+  known: TaskStatus;
+  /** The `clock` of `known`. A read that started earlier can bring an older status, so it does not replace it. */
+  knownAt: number;
+}
+
+const held = new Map<string, HeldStatus>();
+/** Orders reads and changes. Goes up with each of them. */
+let clock = 0;
+
+/** `task` as a read that started at `startedAt` found it, under anything newer. */
+function underChange(task: Task, startedAt: number): Task {
+  const change = held.get(task.id);
+  if (change === undefined) return task;
+  if (startedAt >= change.knownAt) {
+    change.known = task.status;
+    change.knownAt = startedAt;
+  }
+  return { ...task, status: change.changing ?? change.known };
+}
+
+/** `list` with {@link underChange} for each of its tasks. The same object when no change by hand touches it. */
+function underChanges(list: TaskList, startedAt: number): TaskList {
+  return list.tasks.some((task) => held.has(task.id)) ? { ...list, tasks: list.tasks.map((task) => underChange(task, startedAt)) } : list;
+}
+
+/** Show `status` for the task `id` wherever it was read. */
+function showStatus(id: string, status: TaskStatus): void {
+  const inTask = (task: Task): Task => (task.id === id ? { ...task, status } : task);
+  const inOpen = <T extends OpenTask | null>(open: T): T =>
+    open?.id === id && open.detail !== null ? { ...open, detail: { ...open.detail, task: inTask(open.detail.task) } } : open;
+  for (const entry of entries.values()) {
+    const { list, open, linked } = entry.state;
+    entry.state = {
+      ...entry.state,
+      list: list?.tasks.some((task) => task.id === id) ? { ...list, tasks: list.tasks.map(inTask) } : list,
+      open: inOpen(open),
+      linked: linked[id] === undefined ? linked : { ...linked, [id]: inOpen(linked[id]) },
+    };
+  }
+  notify();
+}
+
+/** Whether a change by hand of the task `id` runs. Another one must not start. */
+export function isChanging(id: string): boolean {
+  return (held.get(id)?.changing ?? null) !== null;
+}
+
+/** Show `to` for `task` while its change runs. */
+export function beginChange(task: Task, to: TaskStatus): void {
+  const before = held.get(task.id);
+  held.set(task.id, { changing: to, known: before?.known ?? task.status, knownAt: before?.knownAt ?? 0 });
+  showStatus(task.id, to);
+}
+
+/** The tracker said that the task `id` has `status` now. */
+export function confirmChange(id: string, status: TaskStatus): void {
+  clock += 1;
+  held.set(id, { changing: null, known: status, knownAt: clock });
+  showStatus(id, status);
+}
+
+/** The change of the task `id` failed: show the status that is known. */
+export function dropChange(id: string): void {
+  const change = held.get(id);
+  if (change === undefined) return;
+  change.changing = null;
+  showStatus(id, change.known);
+}
+
+/**
+ * Read the task `id` again after a change nobody could confirm, with reads
+ * that start now: one that already runs can be from before the change. Keeps
+ * to the rules of the automatic reads. Never rejects.
+ */
+export async function readAfterDoubt(key: string, id: string): Promise<void> {
+  const entry = entryOf(key);
+  const { version } = entry;
+  if (entry.running !== null) await entry.running;
+  if (!isCurrent(key, entry, version)) return;
+  if (entry.state.list !== null) await refreshTasks(key, { asked: false });
+  if (isCurrent(key, entry, version) && entry.state.linked[id] !== undefined) await readLinkedTask(key, id, { asked: false, changed: true });
+}
+
+// ── Boxes the user unticked ──────────────────────────────────────────────────
+
+/** What each box a user unticked in an open session is for, so that leaving the session does not tick it again. */
+const unticked = new Set<string>();
+
+export const wasUnticked = (about: string): boolean => unticked.has(about);
+
+export function rememberUntick(about: string, off: boolean): void {
+  if (off) unticked.add(about);
+  else unticked.delete(about);
 }
 
 // ── Reading ──────────────────────────────────────────────────────────────────
@@ -256,11 +395,13 @@ export function refreshTasks(key: string, { asked }: { asked: boolean }): Promis
 
 async function readList(key: string, entry: Entry, version: number): Promise<void> {
   change(entry, { loading: true });
+  const startedAt = ++clock;
   try {
-    const list = await listTasks(key);
+    const read = await listTasks(key);
     if (!isCurrent(key, entry, version)) return;
     entry.running = null;
-    change(entry, { list: withUniqueTasks(list), loading: false, error: null, hold: null });
+    const list = underChanges(withUniqueTasks(read), startedAt);
+    change(entry, { list, loading: false, error: null, hold: null });
     endKeychainHolds(entry);
   } catch (raised: unknown) {
     if (!isCurrent(key, entry, version)) return;
@@ -311,8 +452,10 @@ async function readDetail(key: string, entry: Entry, id: string): Promise<void> 
     change(entry, { open: { ...open, ...patch }, ...more });
   };
   update({ loading: true });
+  const startedAt = ++clock;
   try {
-    const detail = await readTask(key, id);
+    const read = await readTask(key, id);
+    const detail = { ...read, task: underChange(read.task, startedAt) };
     update({ detail, loading: false, error: null }, entry.state.hold?.kind === "keychain" ? { hold: null } : {});
     if (isCurrent(key, entry, version)) endKeychainHolds(entry);
   } catch (raised: unknown) {
@@ -338,6 +481,9 @@ function shareAccountHold(entry: Entry): Hold | null {
   return hold;
 }
 
+/** Failures that come after the key was read, so the keychain is not what is wrong. */
+const KEY_WAS_READ: ReadonlySet<TaskError["kind"]> = new Set(["key_refused", "not_found", "no_access", "unreachable", "timed_out", "bad_reply"]);
+
 /** The key of `entry`'s account was read, so no other project with that account needs to wait for the user. */
 function endKeychainHolds(entry: Entry): void {
   const { tracker } = entry.state;
@@ -354,6 +500,8 @@ function endKeychainHolds(entry: Entry): void {
 export interface SessionRead {
   asked: boolean;
   wanted?: () => boolean;
+  /** The task is known to have changed, so the age of the last read does not count. */
+  changed?: boolean;
 }
 
 /** The last automatic read for a session, by account id. Settles when that read ends. */
@@ -384,9 +532,14 @@ function afterOtherSessionReads(entry: Entry, read: () => Promise<void>): Promis
  * again: only a rate limit stops that. The caller reads the tracker first and
  * checks that the link uses it. Never rejects.
  */
-export function readLinkedTask(key: string, id: string, { asked, wanted = () => true }: SessionRead): Promise<void> {
+export function readLinkedTask(key: string, id: string, { asked, wanted = () => true, changed = false }: SessionRead): Promise<void> {
   const entry = entryOf(key);
   if (asked) return readLinkedNow(key, entry, id, true);
+  if (changed) {
+    entry.linkedAt.delete(id);
+    // The read that runs may have started before the change.
+    if (entry.state.linked[id]?.loading) entry.linkedAgain.add(id);
+  }
   const { version } = entry;
   return afterOtherSessionReads(entry, async () => {
     if (isCurrent(key, entry, version) && wanted()) await readLinkedNow(key, entry, id, false);
@@ -409,16 +562,134 @@ async function readLinkedNow(key: string, entry: Entry, id: string, asked: boole
   const last = entry.linkedAt.get(id);
   if (!asked && last !== undefined && Date.now() - last < SESSION_READ_AGE_MS) return;
   entry.linkedAt.set(id, Date.now());
+  entry.linkedAgain.delete(id);
   update({ loading: true });
+  const startedAt = ++clock;
   try {
-    const detail = await readTask(key, id);
+    const read = await readTask(key, id);
+    const detail = { ...read, task: underChange(read.task, startedAt) };
     update({ detail, loading: false, error: null });
     if (isCurrent(key, entry, version)) endKeychainHolds(entry);
   } catch (raised: unknown) {
     const error = toTaskError(raised);
     const next = holdFor(error);
     update({ loading: false, error }, next === null ? {} : { hold: next });
+    if (isCurrent(key, entry, version) && KEY_WAS_READ.has(error.kind)) endKeychainHolds(entry);
   }
+  if (isCurrent(key, entry, version) && entry.linkedAgain.has(id)) {
+    entry.linkedAt.delete(id);
+    await readLinkedNow(key, entry, id, false);
+  }
+}
+
+/**
+ * Run `read`, which asks the tracker for project `key`, under the rules of
+ * the automatic reads: after the others with the same account, and not while
+ * one of its projects has a hold. Null when the project has no tracker or is
+ * no longer `wanted`. Rejects with a `TaskError`, or the one of the hold.
+ */
+export async function readInTurn<T>(key: string, read: () => Promise<T>, wanted: () => boolean = () => true): Promise<T | null> {
+  await loadTracker(key);
+  const entry = entryOf(key);
+  const { version } = entry;
+  let found: T | null = null;
+  let failed: TaskError | null = null;
+  await afterOtherSessionReads(entry, async () => {
+    if (!isCurrent(key, entry, version) || !wanted()) return;
+    const hold = shareAccountHold(entry);
+    if (hold !== null) {
+      failed = hold.error;
+      return;
+    }
+    try {
+      found = await read();
+    } catch (raised: unknown) {
+      failed = toTaskError(raised);
+      if (isCurrent(key, entry, version)) noteFailure(key, failed);
+    }
+  });
+  if (failed !== null) throw failed as TaskError;
+  return found;
+}
+
+/** Hold the project's reads when `error` asks for that. */
+export function noteFailure(key: string, error: TaskError): void {
+  const hold = holdFor(error);
+  if (hold !== null) change(entryOf(key), { hold });
+}
+
+/** Why the tracker refuses requests for project `key` now, or null. A keychain hold does not stop the user's own press. */
+export function rateLimit(key: string): TaskError | null {
+  const hold = shareAccountHold(entryOf(key));
+  return hold?.kind === "rate" ? hold.error : null;
+}
+
+/** The key of the project's account was read by a change, so its projects need not wait for the user. */
+export function noteKeyWorks(key: string): void {
+  endKeychainHolds(entryOf(key));
+}
+
+// ── The teams' statuses ──────────────────────────────────────────────────────
+
+/**
+ * Read the statuses of the project's teams, once for each tracker and key.
+ * `again` reads them again, for a Refresh. If that fails, the next automatic
+ * call tries once more. `settingsChanged` does the same, and forgets at once
+ * where merged tasks go: nobody may press the target of the old settings.
+ * `asked` is for a read the user started: only that ends a keychain hold.
+ * Without it the read waits for the others with the same account.
+ * A held read keeps the reason, so the screens can say it. Never rejects.
+ */
+export function readStatuses(key: string, { asked = false, again = false, settingsChanged = false }: { asked?: boolean; again?: boolean; settingsChanged?: boolean } = {}): Promise<void> {
+  const entry = entryOf(key);
+  const { state, version } = entry;
+  if (state.tracker.status !== "chosen") return Promise.resolve();
+  const anew = again || settingsChanged;
+  if (anew) entry.statusesAt = null;
+  if (settingsChanged) forgetMergedTargets(entry);
+  if (entry.readingStatuses !== null) {
+    // The one that runs may have read the settings before they changed.
+    return anew ? entry.readingStatuses.then(() => (isCurrent(key, entry, version) ? readStatuses(key, { asked, again, settingsChanged }) : undefined)) : entry.readingStatuses;
+  }
+  if (entry.statusesAt === version) return Promise.resolve();
+  const read = async () => {
+    if (!isCurrent(key, entry, version)) return;
+    const hold = shareAccountHold(entry);
+    if (hold !== null && !(asked && hold.kind === "keychain")) {
+      change(entry, { statuses: { ...entry.state.statuses, error: hold.error } });
+      return;
+    }
+    await readStatusesNow(key, entry, version);
+  };
+  const run = (asked ? read() : afterOtherSessionReads(entry, read)).finally(() => {
+    if (entry.readingStatuses === run) entry.readingStatuses = null;
+  });
+  entry.readingStatuses = run;
+  return run;
+}
+
+function forgetMergedTargets(entry: Entry): void {
+  const { statuses } = entry.state;
+  if (statuses.result === null) return;
+  const teams = statuses.result.teams.map((team) => ({ ...team, targets: { ...team.targets, merged: null } }));
+  change(entry, { statuses: { ...statuses, result: { ...statuses.result, teams } } });
+}
+
+async function readStatusesNow(key: string, entry: Entry, version: number): Promise<void> {
+  change(entry, { statuses: { ...entry.state.statuses, loading: true } });
+  let patch: Partial<KnownStatuses>;
+  let hold: Hold | null = null;
+  try {
+    patch = { result: await readProjectStatuses(key), error: null };
+  } catch (raised: unknown) {
+    const error = toTaskError(raised);
+    hold = holdFor(error);
+    patch = { error };
+  }
+  if (!isCurrent(key, entry, version)) return;
+  if (patch.error === null) entry.statusesAt = version;
+  change(entry, { statuses: { ...entry.state.statuses, ...patch, loading: false }, ...(hold === null ? {} : { hold }) });
+  if (patch.error === null) endKeychainHolds(entry);
 }
 
 /** Read the list for a session that can be linked to one of its tasks. Keeps to the same rules as {@link readLinkedTask}. */
@@ -518,8 +789,9 @@ function entriesUsing(id: string): Entry[] {
  */
 export async function replaceAccountKey(account: KeyAccount, apiKey: string): Promise<KeyAccount> {
   const replaced = await replaceKey(account.id, apiKey);
-  const cleared = replaced.user.id === account.user.id ? {} : { list: null, open: null, linked: {}, comparison: NO_COMPARISON };
-  for (const entry of entriesUsing(account.id)) startOver(entry, { error: null, ...cleared });
+  const cleared = replaced.user.id === account.user.id ? {} : { list: null, open: null, linked: {}, comparison: NO_COMPARISON, statuses: NO_STATUSES };
+  const otherUser = replaced.user.id !== account.user.id;
+  for (const entry of entriesUsing(account.id)) startOver(entry, { error: null, ...cleared, source: entry.state.source + Number(otherUser) });
   return replaced;
 }
 
@@ -533,6 +805,8 @@ export async function removeAccount(id: string): Promise<RemovedKeyAccount> {
 /** Forget everything that was read. Answers still under way are ignored. */
 export function clearTasks(): void {
   entries.clear();
+  held.clear();
+  unticked.clear();
   notify();
 }
 

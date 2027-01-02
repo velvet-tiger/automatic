@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { SessionSummary } from "../../lib/agentSessions";
 import { sessionsKey } from "./sessionLogic";
-import { clearTasks, compareSessions, refreshTasks, useProjectTasks } from "./tasksStore";
+import { forgetStatusChanges } from "./statusChanges";
+import { clearTasks, compareSessions, readStatuses, refreshTasks, useProjectTasks } from "./tasksStore";
 
 /** How often the list is read while Tasks is showing. */
 export const REFRESH_INTERVAL_MS = 60 * 1000;
@@ -34,16 +35,19 @@ export function useTasksRefresh(projectKey: string): void {
     };
   }, [projectKey]);
 
+  const afterLimit = useCallback(() => {
+    if (document.visibilityState === "visible") void refreshTasks(projectKey, { asked: false });
+  }, [projectKey]);
+  useAfterLimit(until, afterLimit);
+}
+
+/** Calls `read` once when a rate limit that ends at `until`, in ms since the epoch, is over. Null does nothing. */
+export function useAfterLimit(until: number | null, read: () => void): void {
   useEffect(() => {
     if (until === null) return;
-    const timer = setTimeout(
-      () => {
-        if (document.visibilityState === "visible") void refreshTasks(projectKey, { asked: false });
-      },
-      Math.max(until - Date.now(), 0) + AFTER_LIMIT_MS,
-    );
+    const timer = setTimeout(read, Math.max(until - Date.now(), 0) + AFTER_LIMIT_MS);
     return () => clearTimeout(timer);
-  }, [projectKey, until]);
+  }, [until, read]);
 }
 
 /**
@@ -58,6 +62,22 @@ export function useComparison(projectKey: string, sessions: readonly SessionSumm
   useEffect(() => {
     if (readAt !== null && seen !== null) void compareSessions(projectKey);
   }, [projectKey, epoch, readAt, seen]);
+}
+
+/**
+ * Reads the teams' statuses while mounted, once for each tracker and key. It
+ * waits for a first read of the tasks, so both never show the keychain dialog.
+ * After a failure it tries again when `readAt`, the time of that read, changes,
+ * and when a rate limit ends.
+ */
+export function useStatuses(projectKey: string, readAt: string | null): void {
+  const { epoch, hold } = useProjectTasks(projectKey);
+  const held = hold?.kind ?? null;
+  useEffect(() => {
+    if (readAt !== null) void readStatuses(projectKey);
+  }, [projectKey, epoch, readAt, held]);
+  const again = useCallback(() => void readStatuses(projectKey), [projectKey]);
+  useAfterLimit(readAt !== null && hold?.kind === "rate" ? hold.until : null, again);
 }
 
 /** How long a comparison can run before the screen says so. Most are quicker, and a line that flashes each minute would move the list. */
@@ -77,10 +97,12 @@ export function useSlow(running: boolean): boolean {
   return running && slow;
 }
 
-/** Drops every list while the Tasks plugin is off. The areas, and their timers, are gone by then. */
+/** Drops every list, and the changes Undo could take back, while the Tasks plugin is off. The areas, and their timers, are gone by then. */
 export function useForgetTasksWhenOff(tasksEnabled: boolean): void {
   useEffect(() => {
-    if (!tasksEnabled) clearTasks();
+    if (tasksEnabled) return;
+    clearTasks();
+    forgetStatusChanges();
   }, [tasksEnabled]);
 }
 

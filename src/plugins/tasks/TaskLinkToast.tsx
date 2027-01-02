@@ -34,25 +34,44 @@ export function TaskLinkToast() {
       : change!.error !== null
         ? `Could not undo: ${change!.error}`
         : words(change!);
+  return (
+    <Toast
+      text={text}
+      failed={failed}
+      onHold={setHeld}
+      onDismiss={forgetLastLink}
+      action={refusal === null ? { label: failed ? "Try again" : "Undo", busy: change!.undoing, run: () => void undoLastLink() } : null}
+    />
+  );
+}
+
+/** One message of the task screens, with the button that answers it. `onHold` says whether the pointer or the focus is on it. */
+export function Toast({ text, failed, action, onHold, onDismiss }: {
+  text: string;
+  failed: boolean;
+  action: { label: string; busy: boolean; run: () => void } | null;
+  onHold: (held: boolean) => void;
+  onDismiss: () => void;
+}) {
   const Icon = failed ? TriangleAlert : CircleCheck;
   return (
     <div
-      onMouseEnter={() => setHeld(true)}
-      onMouseLeave={() => setHeld(false)}
-      onFocus={() => setHeld(true)}
-      onBlur={() => setHeld(false)}
-      className="fixed right-5 top-[100px] z-[900] flex max-w-[420px] items-center gap-3 rounded-lg border border-border-strong/40 ui2:border-line bg-bg-sidebar px-4 py-2.5 text-[12px] text-text-base shadow-lg"
+      onMouseEnter={() => onHold(true)}
+      onMouseLeave={() => onHold(false)}
+      onFocus={() => onHold(true)}
+      onBlur={() => onHold(false)}
+      className="pointer-events-auto flex max-w-[420px] items-center gap-3 rounded-lg border border-border-strong/40 ui2:border-line bg-bg-sidebar px-4 py-2.5 text-[12px] text-text-base shadow-lg"
     >
       <Icon size={13} className={`shrink-0 ${failed ? "text-warning" : "text-success"}`} aria-hidden="true" />
       <p role={failed ? "alert" : "status"} className="min-w-0 break-words">
         {text}
       </p>
-      {refusal === null && (
-        <button type="button" disabled={change!.undoing} onClick={() => void undoLastLink()} className="shrink-0 text-brand hover:underline disabled:opacity-40 ui2:text-text-base ui2:underline">
-          {failed ? "Try again" : "Undo"}
+      {action !== null && (
+        <button type="button" disabled={action.busy} onClick={action.run} className="shrink-0 text-brand hover:underline disabled:opacity-40 ui2:text-text-base ui2:underline">
+          {action.label}
         </button>
       )}
-      <button type="button" aria-label="Dismiss" title="Dismiss" onClick={forgetLastLink} className={`-mr-2 shrink-0 ${ICON_BUTTON}`}>
+      <button type="button" aria-label="Dismiss" title="Dismiss" onClick={onDismiss} className={`-mr-2 shrink-0 ${ICON_BUTTON}`}>
         <X size={12} />
       </button>
     </div>

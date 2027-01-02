@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { account, integration } from "../../test/integrationFixtures";
 import { setUi2 } from "../../lib/ui2";
-import { comment, detailOf, keyAccount, task, taskError, taskList, TRACKER } from "./fixtures";
+import { comment, detailOf, keyAccount, projectStatuses, statusUpdates, task, taskError, taskList, TRACKER } from "./fixtures";
 import { LAYOUT_STORAGE_KEY } from "./layoutSetting";
 import TasksArea from "./TasksArea";
 import { clearTasks } from "./tasksStore";
@@ -28,6 +28,8 @@ function show(over: Record<string, InvokeRoute> = {}) {
     list_linear_key_accounts: { accounts: [keyAccount("acc-1")], damaged: [] },
     list_linear_projects: { projects: [TRACKER.project, { id: "p2", name: "Billing" }], more: false },
     save_project_task_tracker: null,
+    project_task_statuses: projectStatuses(),
+    read_task_status_settings: statusUpdates(),
     ...over,
   });
   const onOpenIntegrations = vi.fn();
@@ -57,7 +59,7 @@ describe.each([false, true])("Tasks area, UI 2.0 %s", (ui2) => {
     const groups = screen.getAllByRole("columnheader").filter((cell) => cell.getAttribute("scope") === "colgroup");
     expect(groups.map((cell) => cell.textContent)).toEqual(["In progress1", "Up next1", "Backlog1"]);
     expect(screen.queryByText("Old work")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Board" })).toBeNull();
+    expect(button("Board")).toHaveAttribute("aria-pressed", "false");
 
     fireEvent.click(button("List"));
     expect(screen.queryByRole("table")).toBeNull();
@@ -113,8 +115,8 @@ describe.each([false, true])("Tasks area, UI 2.0 %s", (ui2) => {
       expect(drawer.getByText(text)).toBeInTheDocument();
     }
     expect(drawer.getByText("This task has older comments. Open it in Linear to read them.")).toBeInTheDocument();
-    // Read only: nothing here changes the task, not even a control that is turned off.
-    expect(drawer.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Open in Linear", "Close"]);
+    // Only the status can be changed here.
+    expect(drawer.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Open in Linear", "Status of A-1", "Close"]);
     for (const role of ["textbox", "combobox", "listbox", "checkbox"]) expect(drawer.queryByRole(role)).toBeNull();
     fireEvent.click(drawer.getByRole("button", { name: "Open in Linear" }));
     expect(openUrl).toHaveBeenCalledWith("https://linear.app/acme/issue/A-1");

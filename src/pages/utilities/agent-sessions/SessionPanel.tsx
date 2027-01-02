@@ -58,6 +58,7 @@ import {
   type QueuedMessage,
   type AgentId,
   type AgentSetup,
+  type MergePress,
   type ModelChoice,
   type PendingPermission,
   type PermissionMode,
@@ -103,12 +104,14 @@ import { useFileDrop } from "./useFileDrop";
 import { useSessionDraft } from "./useSessionDraft";
 import { useFollowLatest } from "./useFollowLatest";
 import NextStepBar, { MergeQueueCard, useNextStep } from "./NextStepBar";
-import { beforeSessionIn, commitRequest, directGitApplies, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
+import { asksToMerge, beforeSessionIn, commitRequest, directGitApplies, hasCommitsToMerge, mergeRequest, nextStepActions, withDirectGit, type NextStep, type NextStepAction } from "./nextStep";
 import { MERGE_AND_ARCHIVE, offersMergeQueue, whileQueued, withMergeAndArchive, withMergeQueue } from "./mergeQueue";
 import { useMergeQueue } from "./useMergeQueue";
 import { renderPastSessionCodeBlock, renderSessionCodeBlock } from "./git/GitTaskCard";
 import { keepFirstGitTask, liveGitCardReply, withNote } from "./git/sessionGitLogic";
 import { SessionGitProvider } from "./git/SessionGit";
+import { TaskMoveResults } from "./task/TaskMoveResults";
+import { mergePressOf, TaskMovesProvider, useTaskMoves } from "./task/useTaskMoves";
 import { useRefreshTick } from "../../workspace/projects/git/useRefreshTick";
 import { usePlugin } from "../../../plugins/usePlugin";
 import { requestOpenPull } from "../../../plugins/github-prs/openPull";
@@ -208,8 +211,9 @@ export default function SessionPanel({
   /** Clear `error`. */
   onDismissError: () => void;
   /** Send a message with the absolute paths of its attached files.
+   * `press` marks one of Automatic's own requests to merge.
    * Resolves true once it is sent, false when it failed. */
-  onSend: (text: string, attachments: string[]) => Promise<boolean>;
+  onSend: (text: string, attachments: string[], press?: MergePress) => Promise<boolean>;
   /** Offer a reply's shell command in the terminal panel, which runs it only
    * when the user confirms. Resolves to why it was refused, or null.
    * Undefined hides the Run buttons. */
@@ -567,16 +571,30 @@ export default function SessionPanel({
       return { name, beforeSession: beforeSessionIn(lastStep, name), uncommitted: step?.uncommittedFiles ?? 0 };
     });
   }, [session.repositories, ownBranch, lastStep]);
+  // The box that moves the session's task, and what came of earlier changes.
+  // The queue keeps the tick it got, so a queued session shows no box.
+  const tasksPlugin = usePlugin("tasks");
+  const knownStep = nextStep ?? lastStep;
+  const mergeable = knownStep !== null && hasCommitsToMerge(knownStep) && mergeQueue.place === null;
+  const taskMoves = useTaskMoves({
+    sessionId: session.id,
+    projectKey: taskProjectKey,
+    link: session.taskLink ?? null,
+    enabled: tasksPlugin && hasRail && orchestratorScope === null,
+    mergeable,
+    version: knownStep === null ? "" : `${gitVersion} ${knownStep.state} ${knownStep.head} ${knownStep.aheadOfMain} ${knownStep.uncommittedFiles}`,
+  });
+  const mergePress = useRef<MergePress | undefined>(undefined);
+  mergePress.current = mergePressOf(taskMoves);
+  /** Send `message` by itself. `press` marks a request to merge, and a message without one has no mark at all. */
+  const sendAlone = (message: string, press?: MergePress) => {
+    jumpToLatest();
+    void (press === undefined ? onSend(message, []) : onSend(message, [], press));
+  };
   // Kept in a ref so askCommit changes only with the step and canSend,
   // which keeps the git context, and every git card, from changing each render.
-  const sendRequest = useRef((message: string) => {
-    jumpToLatest();
-    void onSend(message, []);
-  });
-  sendRequest.current = (message: string) => {
-    jumpToLatest();
-    void onSend(message, []);
-  };
+  const sendRequest = useRef(sendAlone);
+  sendRequest.current = sendAlone;
   const askCommit = useMemo(
     () => (lastStep !== null && canSend ? () => sendRequest.current(commitRequest(lastStep).message) : null),
     [lastStep, canSend],
@@ -584,7 +602,7 @@ export default function SessionPanel({
   const askMerge = useMemo(
     () =>
       lastStep !== null && canSend
-        ? (note: string | null) => sendRequest.current(withNote(mergeRequest(lastStep).message, note))
+        ? (note: string | null) => sendRequest.current(withNote(mergeRequest(lastStep).message, note), mergePress.current)
         : null,
     [lastStep, canSend],
   );
@@ -594,7 +612,7 @@ export default function SessionPanel({
   // settles after the turn's end has scrolled, so it would land out of view.
   useEffect(() => {
     follow();
-  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.workTypeRequest, view.serverStarts, view.turnActive, nextStep]);
+  }, [follow, view.entries, view.permissions, view.questions, view.sessionRequests, view.moveRequest, view.workTypeRequest, view.serverStarts, view.turnActive, nextStep, taskMoves?.moves]);
   // An error answers something the user did, and shows below the last
   // message. Out of view, their click would seem to do nothing, so it is
   // shown even when they were reading earlier text.
@@ -623,8 +641,7 @@ export default function SessionPanel({
     switch (action.kind) {
       case "send":
         // Sent on its own: what the user typed or attached stays in the box.
-        jumpToLatest();
-        void onSend(action.message, []);
+        sendAlone(action.message, asksToMerge(action) ? mergePress.current : undefined);
         return;
       case "archive":
         onArchive();
@@ -636,7 +653,7 @@ export default function SessionPanel({
         if (mergeQueue.busy) return;
         // The saved choice is the queue button's own default.
         if (action.id !== MERGE_AND_ARCHIVE.id) saveQueueArchive(session.project, action.archiveAfter);
-        mergeQueue.add(action.archiveAfter);
+        mergeQueue.add(action.archiveAfter, taskMoves?.box?.moveTask);
         return;
       case "commitBox":
       case "mergePreview":
@@ -825,6 +842,7 @@ export default function SessionPanel({
                 </p>
               )}
               {canStartTurn && <BackgroundTasks session={session} />}
+              <TaskMoveResults />
               {nextStep && nextActions && (
                 <div ref={nextStepRef}>
                   <NextStepBar
@@ -1094,22 +1112,24 @@ export default function SessionPanel({
       openSkills={() => setSkillsOpen(true)}
       onPinned={openSidebar}
     >
-      <SessionGitProvider
-        enabled={directGit}
-        projectKey={session.project}
-        sessionId={session.id}
-        repositories={gitRepositories}
-        inSet={ownBranch !== null}
-        turnActive={turnRunning}
-        beforeSession={beforeSession}
-        mainBranch={mainBranch}
-        openGitArea={onOpenGitArea}
-        askCommit={askCommit}
-        askMerge={askMerge}
-        onChanged={gitChanged}
-      >
-        {panel}
-      </SessionGitProvider>
+      <TaskMovesProvider value={taskMoves}>
+        <SessionGitProvider
+          enabled={directGit}
+          projectKey={session.project}
+          sessionId={session.id}
+          repositories={gitRepositories}
+          inSet={ownBranch !== null}
+          turnActive={turnRunning}
+          beforeSession={beforeSession}
+          mainBranch={mainBranch}
+          openGitArea={onOpenGitArea}
+          askCommit={askCommit}
+          askMerge={askMerge}
+          onChanged={gitChanged}
+        >
+          {panel}
+        </SessionGitProvider>
+      </TaskMovesProvider>
     </RailProvider>
   );
 }
